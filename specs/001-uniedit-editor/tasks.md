@@ -1,0 +1,513 @@
+---
+description: "Задачи реализации UniEdit на Go, Qt и Scintilla"
+---
+
+# Задачи: UniEdit
+
+**Ветка**: `codex/001-uniedit-editor` | **Дата**: 2026-11-07 | **Конституция**: 2.0.0
+**Входные документы**: [plan.md](plan.md), [spec.md](spec.md), [research.md](research.md),
+[data-model.md](data-model.md), [contracts/](contracts/), [quickstart.md](quickstart.md).
+
+Тесты обязательны по принципу VIII конституции и плану: сценарии ошибок,
+контракты, конкурентность, большие объёмы и восстановление. Задачи с тестами
+предшествуют связанной реализации; сначала описывается ожидаемый отказ, затем
+проверяется поведение. Ошибка компиляции сама по себе не доказывает корректность теста.
+Отметка задачи означает завершённую работу с результатом проверки, а не намерение.
+
+## Формат и пути
+
+Каждая задача: `- [ ] Tnnn [P?] [USn?] действие с точным путём`.
+`[USn]` соответствует US-0n (для US10 — US-10). `[P]` допускает одновременную
+работу только после всех названных предусловий и в разных файлах. Обычный порядок
+внутри фазы последовательный, если зависимости не разрешили иначе. Указание
+параллельности не разрешает конкурентно менять один файл или обходить приёмку.
+Пути относительны корню репозитория, как в плане; отсутствующие исходные файлы
+должны быть созданы реализацией. Сейчас создаётся только этот список задач.
+Общие native/ABI/модели вводятся в фазе 2; внутри историй новые поля и интеграция
+не создают второго владельца текста/undo. Ограничения модели процитированы в задачах.
+
+
+## Фаза 1. Подготовка проекта
+
+**Цель**: Закрепить инструменты, зависимости и воспроизводимую сборку без изменения пользовательской системы.
+
+**Независимая проверка**: Проверены версии, контрольные суммы и лицензии; средства подготовки и измерений не требуют секретов и не пишут в постоянный профиль пользователя.
+
+- [ ] T001 Инициализировать модуль git.drblez.ru/drblez/uniedit в `go.mod` и `go.sum`: Go 1.27.3, x/text 0.43.0, x/sys 0.49.0; закрепить Staticcheck 0.8.2 как инструмент, не подключать зависимости P2.
+- [ ] T002 [P] Настроить `.gitignore` для build/, временных fixtures и локальных отчётов; сохранить отслеживание спецификаций и существующее исключение .specify/feature.json.
+- [ ] T003 [P] Заполнить `third_party/manifest.json` и `third_party/NOTICES.md` проверенными архивами/хешами Scintilla 5.6.9, Lexilla 5.5.5, Qt 6.12.0 Core/Gui/Widgets/Core5Compat и официального исправления CVE-2026-100140 по research.md; записать лицензии и происхождение, не включать QScintilla.
+- [ ] T004 Получить и проверить закреплённые исходники в `third_party/scintilla/` и `third_party/lexilla/`, Qt kit с исправленным Core5Compat в `build/deps/qt/` либо явно выбранном внешнем SDK; сохранить происхождение/patch/hash в `third_party/qt-build.json`, не считать системный qmake доказательством исправления и не менять системную конфигурацию. Зависит от T003.
+- [ ] T005 Реализовать `scripts/build.py` с проверкой manifest/Qt patch, C++17, qmake6/make или MinGW-w64 15.1, static ScintillaEditBase/наших мостов и динамического Qt; поддержать --mode release, --output, --emit-env sh/powershell и native-only сборку, EXPORT_IMPORT_API пуст; не использовать WidgetGen и не менять глобальные настройки. Зависит от T001, T003, T004.
+- [ ] T006 Добавить проверки ошибочного kit/версии/хеша, отсутствующего исправления и корректного env.sh/env.ps1 в `scripts/tests/test_build.py`; незакреплённая зависимость или смешение MSVC/MinGW блокирует сборку. Зависит от T005.
+- [ ] T007 [P] Реализовать `scripts/make-fixtures.py` и `scripts/check-fixtures.py`: детерминированный acceptance profile из quickstart.md, manifest с SHA-256/позициями; 1 ГиБ = 1048576 строк по 1024 байта и 1000000 ERROR, 4 ГиБ LF, 100 МиБ ASCII/legacy строки, 64 МиБ Edit; большие файлы только вне Git. Зависит от T001.
+- [ ] T008 [P] Создать измеритель в `scripts/acceptance.py` и платформенные сборщики в `scripts/metrics.py`: суммарный RSS родителя+worker, p95 по ≥100 UI-пробам, холодное/повторное чтение, JSON-отчёт с окружением/fixture hashes; неподготовленная среда даёт незапущенную проверку, не PASS. Зависит от T001.
+- [ ] T009 Создать `native/tests/tests.pro` и `scripts/test-native.py` для Qt Test/QSignalSpy, отдельного запуска ASan/UBSan и --suite all; headless-результат не выдавать за проверку нативного ввода/GPU. Зависит от T005.
+
+**Контрольная точка**: Проверены версии, контрольные суммы и лицензии; средства подготовки и измерений не требуют секретов и не пишут в постоянный профиль пользователя.
+
+## Фаза 2. Общая основа и ранние проверки архитектуры
+
+**Цель**: Создать общие контракты, безопасные файловые примитивы, процессы и native-адаптеры; эта фаза блокирует все пользовательские истории.
+
+**Независимая проверка**: Собираются реальные компоненты без поставочных заглушек; проверены владение, координаты, отмена и ограниченные экранные страницы. Полные пользовательские приёмки выполняются в историях.
+
+**Предусловие**: завершены все задачи подготовки (T001, T002, T003, T004, T005, T006, T007, T008, T009). До завершения фазы 2 истории не начинаются.
+
+- [ ] T010 Добавить контрактные тесты координат/версий, состояния операции и освобождения handle в `internal/document/types_test.go` и `internal/app/operation_test.go`; проверить переполнение/пустые значения, повторное завершение и stale revision.
+- [ ] T011 Определить ID/revision/DocPosition/DocRange и native WindowMap-координаты в `internal/document/types.go`: uint64 с проверкой переполнения, строки с 1, offsets с 0; неизвестные UTF-8/line aggregates не равны нулю, native позиция не обязательно глобальная. Зависит от T010.
+- [ ] T012 Реализовать метаданные Document и переходы Browse/EditFull/EditWindowed в `internal/document/document.go`: rootID/historyID, source?, dirty/saveRevision и recovery; Scintilla не является владельцем текста или undo. Document: поля «ID, rootID, historyID, revision, source?, encoding, BOM, insertionEOL, dirty, saveRevision, recoveryState»; инвариант «Текст и undo принадлежат Go на диске; Scintilla не создаёт независимого документа или истории». Зависит от T011.
+- [ ] T013 Реализовать конечные состояния, cancellation/deadline и безопасные ошибки Operation в `internal/app/operation.go` и `internal/app/errors.go`; одно терминальное состояние, публикация не отменяется задним числом. Operation: поля «ID, kind, expectedRevision, state, progress, cancellation, resourcePolicy, checkpoint?, error?»; инвариант «Один терминальный исход; общий объём/время большого файла не ограничены константой». Зависит от T011.
+- [ ] T014 Реализовать MemoryGovernor/рабочие очереди в `internal/worker/budget.go`: безопасная оценка peak по доступной памяти ОС, native text/styles/layout/history/worker/кэш/очереди, запас до аллокации; выбор Full→Windowed, адаптивные порции и backpressure; 512 МиБ — цель SC-003, не предел редактируемого файла. Зависит от T011.
+- [ ] T015 [P] Реализовать `internal/diagnostics/events.go`: ограниченные структурированные события/метрики операций, объёма/длительности/ошибок без текста, запросов и чувствительных путей; никаких слушателей и отправки данных. Зависит от T013.
+- [ ] T016 Реализовать FileSource/SourceVersion и явную валидацию локального файла в `internal/source/identity.go` и `internal/source/path.go`: identity, размер, mtime, хеши; запрет устройств и неявного обхода ссылок; наблюдение не объявлять CAS. FileSource: поля «ID, path, FileIdentity, SourceVersion, size, permissions, volumeType, baseGeneration?»; инвариант «Путь не единственный ID; обычный файл; наблюдаемая версия не является CAS». Зависит от T011.
+- [ ] T017 Реализовать защищённые каталоги/дисковую политику в `internal/platform/state_unix.go`, `internal/platform/state_windows.go` и `internal/platform/quota.go`: 0700/0600 или DACL, фактическое доступное место, без фиксированной 16-ГиБ квоты; root/history/recovery не удалять ради кэша. Зависит от T016.
+- [ ] T018 Добавить `internal/document/root_test.go` и `internal/document/history_test.go`: персистентные страницы/roots, O(log P+K) правка, неизвестные aggregates, atomic Commit/cancel, disk failure, undo/redo и отсутствие полной RAM-копии; refs истории сохраняются. Зависит от T017, T011.
+- [ ] T019 Реализовать `internal/document/root.go`, `internal/document/page_store.go` и `internal/document/transaction.go`: immutable base/add pages и roots, DocPosition/range, ограниченный рабочий кэш, подготовка/Commit/abort без размера-предела; full индекс не обязателен. DocumentRoot: поля «rootPageID, revision, immutable stores, ordered pieces, known/unknown byte and line aggregates, checksum»; инвариант «Персистентный корень неизменяем; правка создаёт новый root, без полной копии текста и обязательного полного индекса». Зависит от T018.
+- [ ] T020 Реализовать `internal/document/history.go`: одна дисковая undo/redo история roots/дельт, группы массовых операций, revision на undo, удержание всех достижимых страниц, native undo отключён; файлы/история не ограничены константой. EditHistory: поля «historyID, transactionID, beforeRoot, afterRoot, groupID, cursor, redoBranch, durableSeq»; инвариант «Одна глобальная история во всех проекциях; native undo отключён; прежние roots не теряются при смене буфера». Зависит от T019.
+- [ ] T021 [P] Добавить тесты всех FR-005 кодировок, invalid UTF-8/UTF-16, суррогатных пар, непредставимого символа, BOM, смешанных EOL и разреза символа/CRLF на границе блока в `internal/source/codec_test.go` и `internal/source/lines_test.go`. Зависит от T011.
+- [ ] T022 Реализовать строгие декодирование/кодирование и перенос EOL в `internal/source/codec.go` и `internal/source/lines.go`: UTF-8/BOM, UTF-16 LE/BE/BOM, CP1251/1252, KOI8-R, CP866; исключить молчаливую U+FFFD и нормализацию; проверки отмены ≤64 КиБ/10 мс. Зависит от T021.
+- [ ] T023 Реализовать bounded ReadAt/cache и необязательные sparse anchors в `internal/source/pages.go` и `internal/source/index.go`: опоры по нужному чтению, без отдельного полного prepass; O(B), неизвестные агрегаты явные; наличие индекса не условие открытия/поиска/правки. SparseAnchor: поля «sourceVersion/rootID, rawOffset, knownUTF8Offset?, completedLines?, currentLineStart, decoderCarry, pendingCR»; инвариант «Индекс необязателен; опоры создаются при нужном чтении, не требуют отдельного полного прохода». Зависит от T022, T016, T014.
+- [ ] T024 Определить EditorView, WindowMap и порционные запросы в `internal/view/types.go` и `internal/view/viewport.go`: DocRange/root revision, ограниченный текущий объём без максимума документа, логические cursor/selection через края окна; режим Full/Windowed внутренний. View: поля «ID, documentID/revision, Browse/Edit, Full/Windowed?, cursor, logicalSelection, viewport, filterID, themeID»; инвариант «Ctrl+A/поиск/сохранение/undo работают со всем документом; переход сохраняет курсор, выделение и прокрутку». ViewportPage: поля «revision, windowGeneration, original line references, text fragments, WindowMap, continuation flags, styles?»; инвариант «Ограничена текущая порция, не весь документ; искусственный разрыв фрагмента не является строкой файла». Зависит от T023, T012.
+- [ ] T025 [P] Добавить тесты/fuzz IPC major, коротких кадров, неверных длин, устаревших requestID/stepID и overflow до аллокации в `internal/worker/protocol_test.go`; header ≤64 КиБ, binary payload ≤256 КиБ. До реализации I/O supervisor описать в `integration/io_deadline_test.go` управляемые зависания/отмену/поздние ответы и лимиты из bridge-worker.md; реальную проверку после сборки выполнить в T028. Зависит от T011.
+- [ ] T026 Реализовать IPC 1 и диспетчер Start/ReadViewport/Progress/CommitBatch/Cancel, роли heavy/viewport/state и BeginIO/разрешение/EndIO в `internal/worker/protocol.go` и `cmd/uniedit-worker/main.go`; worker без Qt и shell, stdout только протокол, прогресс ≤10/с. Зависит от T025, T013, T024.
+- [ ] T027 Реализовать процесс/приоритеты/watchdog в `internal/worker/supervisor.go`, `internal/worker/io_supervisor.go` и `internal/platform/io_service.go`: роли heavy/viewport/state по bridge-worker.md, все файловые вызовы вне GUI/контроллера документа, BeginIO/разрешение/EndIO и deadline шага 2 с; ≤4 процесса, один вызов/≤16 файловых дескрипторов на процесс, очередь ≤4 и порция ≤256 КиБ. Cancel: 250 мс grace, Kill, ожидание подтверждения ≤1 с; при отсутствии выхода IOStalled, запрет обращений к ресурсу/замещающих процессов и учтённый владелец Wait, неизвестная публикация RecoveryRequired. Автоповторов I/O нет; поздний ответ не применяется. Для regexp отдельно 30 с на один вызов, без общего cutoff поиска; индекс/цвет уступают UI. Зависит от T026, T014.
+- [ ] T028 Проверить `integration/worker_lifecycle_test.go` и `integration/io_deadline_test.go`: управляемые часы и зависания open/stat/обхода/ReadAt/Write/Sync/Close/rename/link/ReplaceFile; сроки 2 с/Cancel ≤1 с, IOStalled без ложного подтверждения остановки, запрет замещающих процессов/повторов, лимиты файлов/очередей, поздний ответ и публикация до/после разрешения, владельцы Wait и освобождение после фактического выхода. Отдельно TimeLimit regexp, живой поиск быстрых строк >30 с без общего cutoff, responsive viewport и restart/checkpoint без дублей. Нативная непрерываемость не выдаётся за PASS. Зависит от T027.
+- [ ] T029 Добавить `native/tests/abi_test.cpp` для ABI 1, размеров/handle/revision, thread affinity, повторного освобождения, исключений и stale callback; никакие borrowed Go/Scintilla pointers не переживают вызов. Зависит от T009, T011.
+- [ ] T030 Реализовать `native/ui/bridge.h`, `native/ui/bridge.cpp` и `internal/ui/qt/abi.go`: fixed-width C ABI, освобождение payload, копирование до возврата, queued delivery; `native/ui/ui.pro` на C++17, unsafe только в адаптере. Зависит от T029, T012.
+- [ ] T031 Реализовать NativeDocument в `native/ui/scintilla_view.cpp` и `native/ui/scintilla_view.h`: Full предпочитается по peak памяти, затем Windowed над тем же Go root; SC_CP_UTF8, native undo отключён, глобальные Ctrl+A/undo/Save/ISPF actions перехвачены, reference/dispose и Qt thread affinity. NativeDocument: поля «handle, documentID, projectedRevision, Full/Windowed, windowGeneration, WindowMap, pendingSeq, references»; инвариант «Это проекция; native позиции переводятся через актуальный WindowMap; после dispose handle недействителен». Зависит от T030, T020.
+- [ ] T032 Реализовать `native/ui/edit_events.cpp` и `internal/document/delta.go`: seq/windowGeneration, копия native proposal до выхода, local→DocRange, общий root/history Commit в Go; программная проекция не создаёт новую правку, отказ восстанавливает root; порционные payload без общего 256-МиБ максимума, кредит очереди до ввода. EditDelta: поля «seq, expectedRevision, windowGeneration, localRange, DocRange, insert payloadRef, groupID, origin»; инвариант «Это предложение/подтверждённая транзакция Go; borrowed native данные копируются; от style-only нет правок». Зависит от T031, T014, T019, T020.
+- [ ] T033 Реализовать ограниченную отрисовку BigFileView в `native/ui/big_file_view.cpp` и `native/ui/big_file_view.h`: до 4 МиБ страницы и 64 КиБ фрагмента, отсутствие полной layout 100 МиБ строки, метки продолжения и отображение исходного номера. Зависит от T030, T024.
+- [ ] T034 Реализовать `cmd/uniedit/main.go` и `native/ui/application.cpp`: LockOSThread до QApplication, запуск/завершение Qt, обработка panic/исключений на границах; бинарь worker не импортирует Qt. Зависит от T031, T033, T027.
+- [ ] T035 Определить LexKey/StyleGeneration/Theme и общий каталог JSON/XML/ролей ERROR/WARN/INFO/DEBUG в `internal/highlight/types.go` и `internal/highlight/catalog.go`; XML script/template расширения отключены, никакой загрузки лексера из документа. LexKey: поля «root/source version, lexer/version, properties hash, wordlists hash»; инвариант «Подсветка привязана к исходному документу, не склеенному окну; полный индекс до начала не нужен». StyleGeneration: поля «LexKey, state, pages, lineStates, foldLevels, committedLength, disableReason?»; инвариант «Draft не публикуется как Ready; Disabled сообщает причину и не меняет текст, dirty или историю». Theme: поля «ID/version, language/styleID to role, role to appearance»; инвариант «Общие роли для просмотра и обоих буферов Scintilla; совпадения/выделения отдельные слои». Зависит от T011.
+- [ ] T036 Добавить эталонные тесты полного и страничного IDocument в `native/tests/lex_equivalence_test.cpp`: одинаковые styles/lineStates/foldLevels, разрез JSON escape/XML CDATA/CRLF, отказ BufferPointer, stale и отмена; тестовый полный буфер только на малых fixtures. Зависит от T035, T009, T023.
+- [ ] T037 Реализовать `native/lex/paged_document.cpp`, `native/lex/bridge.h` и `internal/lexbridge/abi.go`: IDocument над исходными страницами/дисковыми style/state/fold pages; 32 МиБ RAM суммарно; Lex(0,length,0)→Fold, не придумывать универсальный SaveState. Зависит от T036, T017, T026.
+- [ ] T038 В `native/tests/edit_latency_test.cpp` и `scripts/scenarios/native_apply.py` проверить только готовые примитивы root/history/projection: Full→Windowed→Full, локальные предложения ввода и глобальный root Commit/undo, cursor/selection через окна, native redraw; профиль нагрузки 64 МиБ не предел продукта. Не требовать будущие пользовательские Save/Find/Replace или полную SC-004 на E0. Зависит от T034, T032, T008.
+- [ ] T039 В `scripts/scenarios/foundation.py` проверить компоненты: root/история на диске, Full/Windowed/Browse, фрагменты контрольных 1/4 ГиБ/100 МиБ, malformed карты и bounded чтение; на штатном наборе равенство Lexilla, на проблемном безопасный Disabled со статусом. `build/reports/foundation.json` не объявляет end-to-end SC-002–SC-005 выполненными. Зависит от T037, T038, T007, T028.
+
+**Контрольная точка**: Собираются реальные компоненты без поставочных заглушек; проверены владение, координаты, отмена и ограниченные экранные страницы. Полные пользовательские приёмки выполняются в историях.
+
+## Фаза 3. US-01 — обычная работа с текстом (P1)
+
+**Цель**: Привычный редактор Notepad++ с единым дисковым root/history и Full Scintilla до разумного расхода памяти, затем Windowed без потери состояния.
+
+**Независимая проверка**: Обычные действия, Ctrl+A/полный Save/undo через несколько окон, Full→Windowed→Full, курсор/выделение/прокрутка/история сохранены; кодировки/EOL/recovery и ошибки безопасны. FR-001–FR-009, FR-051/053–FR-059/FR-061–FR-062/FR-065; SC-008–SC-010/SC-016 P1.
+
+**Предусловия истории**: общая основа завершена; дополнительно T039. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T040 [P] [US1] Добавить `integration/editor_actions_test.go`: привычные Notepad++ действия, единый Go undo/redo, Ctrl+A/Save/выделение через несколько окон, Full→Windowed→Full с сохранением root/history/cursor/scroll, ReadOnly и отказ до Commit; SC-016 P1.
+- [ ] T041 [P] [US1] Добавить fault-injection тесты всех исходов storage.md в `integration/save_protocol_test.go`: short write, ENOSPC, Sync/Close, конфликт, ACL/ReplaceFile partial failure, no-clobber и отмена до/после публикации; оригинал/буфер доступны.
+- [ ] T042 [P] [US1] Добавить controlled-clock/crash тесты base+WAL/Commit/сеанса в `integration/recovery_test.go`: границы каждой транзакции, повреждённая середина/хвост, неизвестная схема и диалог, открытый >5 с.
+### Реализация
+
+- [ ] T043 [US1] Реализовать codec/EOL/provenance поверх общего root tree в `internal/document/provenance.go`: raw base/add, неизменённые байты, строгая карта UTF-8↔DocPosition; не вводить второе дерево-владельца или native историю. Provenance: поля «rootID, ordered raw base/add ranges, decoded mappings, EOL data, encoding»; инвариант «Неизменённое сохраняется исходными байтами; вставка хранится в add store; нет второго полного RAM-буфера». Зависит от T040, T019.
+- [ ] T044 [US1] Реализовать автономную base-подготовку и immutable root snapshot в `internal/session/base.go` и `internal/document/snapshot.go`: корректный clone/reflink либо отменяемая потоковая копия с доступным Browse; снимок pin root без чтения полного native буфера, без обязательного индекса. Зависит от T043, T042, T019, T020.
+- [ ] T045 [US1] Подключить root/history к durability WAL в `internal/session/wal.go`: schema 1, ограниченные кадры ≤1 МиБ и один Commit больших транзакций; before/after roots и history cursor, DurableSeq только после Sync; это единственная история Go, не копия native undo. RecoveryGeneration: поля «schema, documentID, base/add stores, root manifest, history WAL, committedSeq, CRC»; инвариант «База автономна; replay только полного Commit; восстановление не перезаписывает пользовательский файл». Зависит от T044.
+- [ ] T046 [US1] Реализовать replay/compaction в `internal/session/replay.go` и `internal/session/compact.go`: подтверждённые roots/history и CRC, новый manifest до удаления недостижимого; все roots активной undo/redo истории удерживаются, восстановление отдельно от пользовательского файла. Зависит от T045.
+- [ ] T047 [US1] Реализовать `internal/session/manifest.go`: schema 1, root/history references, логические позиции и предпочтения буфера, потоковая ресурсная проверка без продуктового лимита размера; unknown major не переписывать, compatible fields сохранять, ошибку элемента локализовать. Session: поля «schema, generation, documents, logical positions, buffer preferences, recovery references»; инвариант «Неизвестная схема не переписывается; повреждение одного элемента не уничтожает другие». Зависит от T046.
+- [ ] T048 [US1] Реализовать независимый от Qt WAL flusher в `internal/session/protection.go`: Sync 1 с, backpressure при 4 с отставания, до 5 с явная ProtectionFailed; native очередь не теряет событие, ошибка не уничтожает буфер. Зависит от T045.
+- [ ] T049 [US1] Реализовать потоковую сериализацию всего DocumentRoot в `internal/document/serialize.go`: raw неизменённое и encoded вставки, BOM/mixed EOL, непредставимый символ и stale root до публикации; никогда не сохранять только загруженное окно. Зависит от T043, T041.
+- [ ] T050 [P] [US1] Реализовать Unix/macOS temp+Sync+rename+directory Sync и no-clobber link нового файла в `internal/platform/save_unix.go`; сохранить поддержанные права/метаданные, неподдержанный том/ссылка даёт Save As; никаких truncate/fallback. Зависит от T041, T049.
+- [ ] T051 [P] [US1] Реализовать ReplaceFileW/backup, DACL и no-replace move нового файла в `internal/platform/save_windows.go`; без IGNORE_ACL_ERRORS и слепого retry, разобрать частичные исходы и сохранить участников операции. Зависит от T041, T049.
+- [ ] T052 [US1] Реализовать state machine сохранения и save manifest в `internal/app/save.go`: Prepared→VersionChecked→Published→Durable, конфликт по наблюдаемой версии/хешу, backup до подтверждения, cancelled-before-publish и durability-uncertain различаются; нет ложного CAS. Зависит от T050, T051, T047.
+- [ ] T053 [US1] Реализовать Qt оболочку и вкладки в `native/ui/main_window.cpp` и `native/ui/main_window.h`: меню, toolbar, номера, текущая строка, статус encoding/EOL/mode/revision/dirty; закрытие отдельной вкладки не закрывает остальные. Зависит от T040.
+- [ ] T054 [US1] Реализовать локальные QFileDialog/drag-drop и аргументы `--read-only`, `--`, --help/--version в `native/ui/file_dialog.cpp` и `internal/app/open.go`; одинаковый FileIdentity активирует вкладку, ошибочный аргумент код 2, ошибка GUI 1, штатное закрытие 0. Зависит от T053, T044.
+- [ ] T055 [US1] Реализовать `internal/app/actions.go` и `native/ui/actions.cpp`: обычные Notepad++ действия, Ctrl+A/копирование/правки/Save/undo/redo для всего root; native undo отключён, всё проходит общей историей/версиями, ReadOnly/кредит очереди/нехватка ресурса до Commit. Зависит от T054, T052, T048.
+- [ ] T056 [US1] Реализовать `internal/app/mode.go`: Full Scintilla до безопасной оценки памяти, затем Windowed без размера-переключателя; учесть peak и гистерезис, сохранить root/history/cursor/selection/scroll; в недостатке ресурса не терять правки и не очищать undo. Зависит от T055.
+- [ ] T057 [US1] Реализовать Find Next текущего root в `internal/search/local.go` и `internal/app/find_local.go`: потоковый весь документ независимо от окна/индекса, буферные правки видны, глобальные позиции точны, без скрытого wrap-loop. Зависит от T055.
+- [ ] T058 [US1] Реализовать `internal/app/replace.go`: потоковая подготовка root/дискового результата на revision R, проверка до единственного Commit и одной группы Go history; Cancel до Commit ничего не меняет, no autosave, native окно не ограничивает область. Зависит от T057.
+- [ ] T059 [US1] Подключить тему/container styling к `native/ui/editor_styling.cpp`: общие Lexilla-стили исходного root, безопасные порции Full/Windowed; slow/error/resource pressure выключает цвет с причиной в статусе без потери правок/истории, автоповтор не зациклен. Зависит от T053.
+- [ ] T060 [US1] Реализовать close/shutdown/drain в `internal/app/shutdown.go`: сохранить/отбросить/отменить, WAL+session, остановка всех ролей worker, срок 5 с после диалогов; GUI не ждёт блокирующий Wait/Close. При IOStalled/неустановленной публикации сохранить данные обследования и показать аварийный исход без ложного подтверждения остановки; отказ закрытия возвращает работоспособный документ. Зависит от T047, T048, T052, T055.
+### Проверки
+
+- [ ] T061 [US1] В `scripts/scenarios/editor.py` и `docs/editor.md` подтвердить US-01/SC-016 P1: кодировки/EOL, полный Save, общий root undo, Full→Windowed→Full, файл больше ОЗУ, привычные клавиши/курсор/выделение, recovery ≤5 с/диалог/IME; контрольные объёмы не считать пределами. Зависит от T056, T058, T059, T060.
+
+**Контрольная точка**: Обычные действия, Ctrl+A/полный Save/undo через несколько окон, Full→Windowed→Full, курсор/выделение/прокрутка/история сохранены; кодировки/EOL/recovery и ошибки безопасны. FR-001–FR-009, FR-051/053–FR-059/FR-061–FR-062/FR-065; SC-008–SC-010/SC-016 P1.
+
+## Фаза 4. US-02 — полный поиск и наборы результатов (P1)
+
+**Цель**: Найти все совпадения в документе/вкладках/каталоге с точными переходами, сохранением наборов и ограниченной памятью.
+
+**Независимая проверка**: Контрольные ERROR в трёх логах, dirty-буфер против диска, регистр/слова/regexp, ≥3 набора, отмена, миллион результатов, 100 точных переходов и экспорт без пропусков. FR-010–FR-021; SC-004–SC-006. Пункты FR-022 перенесены в явный блок P2.
+
+**Предусловия истории**: общая основа завершена; дополнительно T039, T061. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T062 [P] [US2] Добавить `internal/search/matcher_test.go`: literal/Unicode/якоря/нулевые совпадения/captures, нет искусственного максимума числа совпадений; профиль контрпримера R-05, resource admission, TimeLimit/повышение бюджета и подтверждённый префикс.
+- [ ] T063 [P] [US2] Добавить контрактные тесты дискового набора, immutable payload, CommitBatch/CRC/ENOSPC, stale и полного экспорта в `integration/result_store_test.go`; миллион строк не превращается в RAM-массив. В `integration/export_resume_test.go` проверить протокол ExportCheckpoint из storage.md: Write/Sync/manifest/публикация, сбой/повтор/Cancel, длинная строка и выбор с пропусками, удержание payload после закрытия панели/перезапуска, подменённый temp/поколение и no-clobber; продолженный вывод побайтно равен непрерывному, без дублей.
+### Реализация
+
+- [ ] T064 [US2] Реализовать SearchRequest/план области в `internal/search/request.go`: current/opened берёт revision snapshot, каталог берёт диск, рекурсивные ссылки не обходятся, ошибки доступа/декодирования дают перечень пропусков. SearchRequest: поля «ID, pattern, literal/regexp, caseMode, wholeWord, scope, root/source versions, regexpCallBudget»; инвариант «Нет предела файла/числа результатов; бюджет одного regexp вызова настраивается и не ограничивает весь поиск». Зависит от T062.
+- [ ] T065 [US2] Реализовать `internal/search/matcher.go` и `internal/search/regexp.go`: потоковый literal, Go regexp с честной оценкой O(P·n·r), без 8-КиБ/4096/65536 продуктовых cutoff. Материализующий API только при безопасной ресурсной оценке текста/диапазонов/captures; недостаток ресурса явный Incomplete, не успешное усечение. Зависит от T064.
+- [ ] T066 [US2] Реализовать `internal/search/line_buffer.go`: строки без продуктового максимума, потоковый literal, дисковая подготовка/decode и ресурсная оценка конкретного regexp вызова; не держать полный raw+UTF-8+[]rune, нехватка ресурса regexp не закрывает документ. Зависит от T065.
+- [ ] T067 [US2] Определить ResultSet/ResultRow/MatchRange и раздельные полноту/актуальность в `internal/result/types.go`; все поля data-model.md, одна запись строки с несколькими совпадениями, нулевые диапазоны продвигаются по кодовой точке. ResultSet: поля «ID, request, versions, completeness, actuality, rows, matches, skippedFiles, storeGeneration»; инвариант «Минимум три набора, без максимума числа строк/совпадений; Incomplete не является Completed». ResultRow: поля «source/root version, sourceLine, DocRange, payloadRef, matchRangesRef»; инвариант «Одна запись на исходную строку со всеми совпадениями; текст доступен после изменения источника». MatchRange: поля «document revision, DocRange, known raw/UTF8 mapping, rune position»; инвариант «Одна версия; нулевое совпадение regexp продвигается по кодовой точке; нет скрытого усечения». Зависит от T063.
+- [ ] T068 [US2] Реализовать append-only store/payload/page index и проверенный CommitBatch в `internal/result/store.go` и `internal/result/pages.go`: кэш 8 МиБ, порции ≤256 строк/256 КиБ metadata, текст длинной строки на диске, квота/ошибка→Incomplete. Зависит от T067.
+- [ ] T069 [US2] Реализовать checkpoint/resume в `internal/search/checkpoint.go`: hash запроса/кодировки и обработанного префикса, полная строка+durable batch, проверка O(processed bytes) с прогрессом, изменившийся источник→StaleSource. Checkpoint: поля «queryHash, root/source version, confirmed range, prefix SHA, committed store offset, decoder state»; инвариант «Только подтверждённая строка/порция; при настоящем restart проверяется версия, не после каждой порции живой операции». Зависит от T068, T066.
+- [ ] T070 [US2] Подключить `internal/search/job.go` и `internal/app/search.go`: вся область без готового индекса и без общего срока поиска, исходные номера считаются в том же проходе; 30 с на один regexp-вызов по настройке, Cancel/TimeLimit ≤1 с, restart только после настоящего сбоя/проверенной границы. Зависит от T069.
+- [ ] T071 [US2] Реализовать виртуальную QAbstractItemModel результата и dock снизу в `native/ui/results_model.cpp` и `native/ui/results_panel.cpp`: группировка по файлам, metadata/фрагменты/подсветка, переключение ≥3 наборов и повтор в новый ID. Зависит от T070.
+- [ ] T072 [US2] Реализовать Find Next/All Current/All Opened/Find in Files и настройки в `native/ui/search_dialog.cpp`; область и источник буфер/диск видны, неподдерживаемый regexp отклонён до старта; обновить `internal/app/find_local.go` для общего matcher. Зависит от T071.
+- [ ] T073 [US2] Реализовать точный double-click/Enter и stale check в `internal/app/result_navigation.go`; раскрыть скрытое совпадение, выбрать конкретный диапазон, при несовпадении предложить rerun, не перейти молча к другому тексту. Зависит от T072.
+- [ ] T074 [US2] Реализовать `internal/result/export.go`, `internal/result/export_checkpoint.go` и `internal/app/export_recovery.go`: весь/выбранный набор без максимума, порядок/пометка неполноты, clipboard по фактическим ресурсам с предложением экспорта. ExportCheckpoint schema 1 по storage.md фиксирует поколение/границу/выбор/формат, temp identity, подтверждённый byte offset/SHA и row/payload cursor; pin metadata/payload, Sync temp перед manifest через 1 МиБ либо 1 с работы. При Cancel/сбое сохранить точку, при restart проверить версию/префикс с прогрессом, удалить только свой неподтверждённый хвост и продолжить без дублей; UI предлагает продолжить/отбросить, поздний I/O не очищается до выхода владельца. Публикация no-clobber с обследованием неопределённого исхода; освобождение pin после успеха/явного отказа. Зависит от T068, T063.
+- [ ] T075 [US2] Реализовать `internal/app/replace_regexp.go`: $1/${name}/$$, неизвестные группы ошибочны, captures учтены в ресурсной оценке; вся область root на той же revision, один Commit/Go undo, неподтверждённый результат не применяется. Зависит от T065, T072.
+### Проверки
+
+- [ ] T076 [US2] Провести US-02/SC-004–SC-006 в `scripts/scenarios/search.py` и `scripts/scenarios/export_resume.py`: 1 ГиБ ≤30 с, ровно 1000000 строк, ≥3 набора, 100 переходов, экспорт/отмена/пропуски, весь child RSS и отсутствие ложного Completed. Прервать полный и выбранный экспорт после каждой границы checkpoint/публикации, закрыть панель/перезапустить, продолжить дважды; сверить bytes/номера/порядок/пометку неполноты с непрерывным экспортом, без дублей. Проверить длинную строку, изменённый исходник/подменённый temp, отказ от продолжения и освобождение pin. Зависит от T073, T074, T075.
+
+**Контрольная точка**: Контрольные ERROR в трёх логах, dirty-буфер против диска, регистр/слова/regexp, ≥3 набора, отмена, миллион результатов, 100 точных переходов и экспорт без пропусков. FR-010–FR-021; SC-004–SC-006. Пункты FR-022 перенесены в явный блок P2.
+
+## Фаза 5. US-03 — большие журналы и Follow/Tail (P1)
+
+**Цель**: Довести Browse до полноценной навигации по гигабайтным файлам с отзывчивостью, ограниченной памятью и наблюдением хвоста.
+
+**Независимая проверка**: Browse 1/4 ГиБ и строка 100 МиБ как fixtures, не максимум; follow/глобальные позиции, работа без индекса, A/B индексирования и fallback цвета со статусом во всех режимах. FR-023–FR-031/FR-063–FR-064; SC-002–SC-005/013–015.
+
+**Предусловия истории**: общая основа завершена; дополнительно T039, T061, T076. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T077 [P] [US3] Добавить `internal/view/viewport_test.go`: карты root/piece↔native/Qt, Full/Windowed и исходные строки без готового полного индекса, горизонтальные фрагменты/выделение через окна; fixtures 64 МиБ/1/4 ГиБ/100 МиБ не являются максимумами.
+- [ ] T078 [P] [US3] Добавить тесты Follow Append/Truncated/Replaced/Missing/ReadFailed и неполных UTF-8/UTF-16/CR в `internal/source/follow_test.go` с управляемым временем/ошибками.
+### Реализация
+
+- [ ] T079 [US3] Реализовать `internal/source/index_job.go` и `internal/source/index_policy.go`: индекс не предусловие, опоры из нужного чтения, фоновое построение уступает UI/поиску; нет отдельного полного prepass; A/B SC-014, при регрессии >5% фон отключается/приостанавливается. Зависит от T077.
+- [ ] T080 [US3] Реализовать `internal/view/navigation.go` и `native/ui/browse_navigation.cpp`: глобальные DocPosition/selection/Home/End/GoTo и нормализованный scrollbar, все буферы сохраняют привычный смысл; отсутствие полного индекса не блокирует прочие действия. Зависит от T079.
+- [ ] T081 [US3] Реализовать горизонтальную загрузку фрагмента вокруг позиции/совпадения в `internal/view/horizontal.go`; короткий ReadViewport приоритетнее поиска, строка 100 МиБ не раскладывается целиком и поиск не обрезается. Зависит от T080.
+- [ ] T082 [US3] Реализовать наблюдение дескриптора и объекта по пути в `internal/source/follow.go`; перенос незавершённых данных, generation на truncate/replace, разные события missing/error, явное выключение и отдельная автопрокрутка. Зависит от T078.
+- [ ] T083 [US3] Подключить `internal/app/browse.go` и `native/ui/browse_toolbar.cpp`: Browse доступен при подготовке Edit, обычные действия без ожидания индекса; ресурсные/режимные состояния понятны, окно/цвет не создают ограничения общего размера. Зависит от T081, T082.
+- [ ] T084 [US3] Реализовать `internal/view/copy.go`: логическое выделение через окна/фрагменты, копирование всего допустимого диапазона без фиксированных 16 МиБ; фактическое ограничение clipboard объяснить и предложить потоковый экспорт без усечения. Зависит от T080.
+- [ ] T085 [US3] Реализовать `internal/highlight/browse.go` и `native/ui/browse_styling.cpp`: общий стиль исходного root, при slow/error/resource pressure выключать цвет с причиной в статусе в Browse так же, как в Full/Windowed; никакого блокирования текста/поиска/фильтров и auto-loop. Зависит от T083.
+### Проверки
+
+- [ ] T086 [US3] В `scripts/scenarios/browse.py`, `scripts/scenarios/indexing.py` и `scripts/scenarios/color_fallback.py` проверить SC-002/003/005/013/014/015: Browse 1/4 ГиБ ≤512 МиБ, ≥5 A/B пар индекс/no-index, медиана регрессии ≤5% либо фон отключён; fallback цвета в трёх режимах, текст/правки доступны, сообщение статуса, no retry loop. Зависит от T085, T084.
+
+**Контрольная точка**: Browse 1/4 ГиБ и строка 100 МиБ как fixtures, не максимум; follow/глобальные позиции, работа без индекса, A/B индексирования и fallback цвета со статусом во всех режимах. FR-023–FR-031/FR-063–FR-064; SC-002–SC-005/013–015.
+
+## Фаза 6. US-06 — фильтры и виртуальные представления (P1)
+
+**Цель**: Недеструктивно показывать подмножество исходных строк, контекст и исключения; GUI-операции готовят общие действия для US-04.
+
+**Независимая проверка**: Через GUI: ERROR→контекст 3→второй фильтр→исключение→полный сброс; исходные номера и переходы сохранены, пустой вид не пустой документ, контрольные суммы/dirty/undo не меняются. FR-035–FR-039; SC-005/007.
+
+**Предусловия истории**: общая основа завершена; дополнительно T039, T061, T076, T086. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T087 [P] [US6] Добавить property-тесты All/None/Bitmap/rank/select и worst-case чередования 4 млрд строк в `internal/view/visibility_test.go`; дисковый объём/кэш ограничены, номера uint64, границы контекста не переполняются.
+- [ ] T088 [P] [US6] Добавить недеструктивные сценарии пустого вида, пересечения контекста, скрытого совпадения, копирования и отказа редактировать скрытый диапазон в `integration/filter_view_test.go`; проверить хеш/dirty/native буфер.
+### Реализация
+
+- [ ] T089 [US6] Реализовать `internal/view/filter.go`: пересечение ONLY на полном root, любой допустимый неотрицательный CONTEXT без фиксированного 10000, контекст затем исключения; состояние/версия явны, ресурсы ограничивают рабочую порцию, не область документа. FilterChain: поля «ID, revision, predicates[], contextN, manualExcluded, state, visibilityGeneration»; инвариант «ONLY пересекает опорные условия; контекст затем, исключения последними; размер контекста не имеет продуктового максимума». Зависит от T087.
+- [ ] T090 [US6] Реализовать страничный visibility store/rank-select в `internal/view/visibility.go` и `internal/view/rank.go`: страница 65536 строк, bitmap 8 КиБ, кэш 8 МиБ, flags для all/none; не держать массив на весь файл. VisibilityPage: поля «generation, firstSourceLine, count, All/None/Bitmap, visibleCount, prefixVisibleCount»; инвариант «Битовые страницы на диске; кэш ограничен; rank/select возвращает исходную строку, а не индекс экрана». Зависит от T089.
+- [ ] T091 [US6] Реализовать bounded filter job/context/manual exclusions в `internal/view/filter_job.go`: отмена, прогресс, дисковая квота и контрольные границы той же версии; повтор не размножает эффекты. Зависит от T090.
+- [ ] T092 [US6] Подключить BigFileView-проекцию к NativeDocument/Browse через `internal/app/filter.go`: исходные line IDs, сохранённый native буфер, полное восстановление RESET, stale rebuild на правке; диапазон со скрытым не меняется молча. Зависит от T091, T088.
+- [ ] T093 [US6] Реализовать GUI-действия ONLY/context/exclude/reset в `native/ui/filter_panel.cpp`: контекст не дублируется, empty view объяснён, один reset возвращает полный документ; общие action IDs для командной строки. Зависит от T092.
+- [ ] T094 [US6] Реализовать `internal/view/selection.go`: видимое выделение/копирование и скрытые совпадения через DocRange; правка всего однозначного диапазона через общий root/history независимо от native окна, скрытое не включается молча. Зависит от T092.
+### Проверки
+
+- [ ] T095 [US6] В `scripts/scenarios/filters.py` проверить исходный сценарий US-06 на малом файле и 1/4 ГиБ, пустой/краевой/чередующийся вид, память ≤512 МиБ, cancel ≤1 с и неизменность bytes/dirty/undo. Зависит от T093, T094.
+
+**Контрольная точка**: Через GUI: ERROR→контекст 3→второй фильтр→исключение→полный сброс; исходные номера и переходы сохранены, пустой вид не пустой документ, контрольные суммы/dirty/undo не меняются. FR-035–FR-039; SC-005/007.
+
+## Фаза 7. US-04 — командная строка ISPF (P1)
+
+**Цель**: Дать необязательное Command ===> с историей/дополнением и всеми основными командами поверх общих действий.
+
+**Независимая проверка**: Только клавиатурой FIND, CHANGE/ALL, LOCATE, EXCLUDE, RESET EXCLUDED, COLS, ONLY и CONTEXT; равенство GUI, один undo для изменения, ошибка/ReadOnly не даёт частичного эффекта. FR-032–FR-034/FR-037.
+
+**Предусловия истории**: общая основа завершена; дополнительно T039, T061, T076, T086, T095. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T096 [P] [US4] Добавить table/fuzz тесты `internal/command/parser_test.go`: регистр/кавычки/escape/лишние аргументы, uint overflow, отрицательный CONTEXT, ресурсный отказ подготовки без продуктового ограничения длины команды/контекста; никакого shell.
+- [ ] T097 [P] [US4] Добавить контрактные тесты GUI↔команда, scope включая скрытые строки, ошибочного набора и ReadOnly в `integration/command_actions_test.go`; файл/вид/история не меняются при отклонении.
+### Реализация
+
+- [ ] T098 [US4] Реализовать лексер/парсер и типизированные команды в `internal/command/parser.go` и `internal/command/types.go`; только допустимые формы P1 и безопасная позиция ошибки аргумента. Зависит от T096.
+- [ ] T099 [US4] Подключить FIND/CHANGE/LOCATE/COLS и фильтры к общим app actions в `internal/app/command.go`; полная область CHANGE ALL видна, LOCATE с 1/за концом ошибка, zero/overflow отклоняется до выполнения. Зависит от T098, T097.
+- [ ] T100 [US4] Реализовать историю сеанса, дополнение и включение/скрытие в `internal/command/history.go` и `native/ui/command_bar.cpp`; Enter/стрелки/Tab и платформенный shortcut, запросы не сохраняются в лог/между сеансами. Зависит от T099.
+### Проверки
+
+- [ ] T101 [US4] В `scripts/scenarios/commands.py` выполнить полный сценарий US-04, включая regex-режим только явного общего диалога, quoted аргументы, сброс всех фильтров и отмену массовой замены одной группой. Зависит от T100.
+
+**Контрольная точка**: Только клавиатурой FIND, CHANGE/ALL, LOCATE, EXCLUDE, RESET EXCLUDED, COLS, ONLY и CONTEXT; равенство GUI, один undo для изменения, ошибка/ReadOnly не даёт частичного эффекта. FR-032–FR-034/FR-037.
+
+## Фаза 8. US-07 — JSON и JSON Lines (P1)
+
+**Цель**: Проверять, форматировать, сворачивать и искать ключи/значения без потери порядка, дублей и числовой точности.
+
+**Независимая проверка**: Корректный/ошибочный JSON и JSONL с ошибкой записи: точная позиция, отменяемый формат без автосохранения, одна запись JSONL на строку, ключи/значения и подсветка согласованы. FR-044–FR-046/FR-049; SC-009/012.
+
+**Предусловия истории**: общая основа завершена; дополнительно T039, T061. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T102 [P] [US7] Добавить `internal/structured/json_test.go`: дубли/порядок/точность чисел/escapes/JSONL, включая две пустые строки перед ошибочной записью: исходная строка 3, не запись 1; без фиксированных 64/256 МиБ входа/выхода. Большие результаты готовятся на диске, ресурсная оценка и отмена до общего Commit.
+- [ ] T103 [P] [US7] Добавить `native/tests/json_styles_test.cpp`: штатное равенство стилей/Fold/lineState Full/Windowed/Browse и контекст через окна; патологический slow/huge токен допускает Disabled с причиной, не блокирует текст/правки/поиск и не теряет историю.
+### Реализация
+
+- [ ] T104 [US7] Реализовать лексическую JSON-проверку и исходные позиции в `internal/structured/json_validate.go`; не преобразовывать в map/float и не маскировать дубли как потерянные поля. Зависит от T102.
+- [ ] T105 [US7] Реализовать `internal/structured/json_format.go` и `internal/structured/jsonl.go`: потоковые lexemes, порядок/дубли/точность, одна запись JSONL на строку; размер входа/результата без продуктового максимума, дисковая подготовка и cancel до Commit. Зависит от T104.
+- [ ] T106 [US7] Реализовать различение ключей/значений и исходные ranges в `internal/structured/json_query.go`; поиск текущей revision, folds не изменяют текст и не требуют дерева P2. Зависит от T104.
+- [ ] T107 [US7] Подключить `internal/app/json.go` и `native/ui/json_actions.cpp`: root job/validate/format/query, одна группа общей Go истории; revision/ресурс до Commit, полный документ независимо от окна, ошибки/позиции точны, цвет можно отключить со статусом. Зависит от T105, T106, T103.
+### Проверки
+
+- [ ] T108 [US7] В `scripts/scenarios/json.py` проверить US-07/SC-012, format→undo побайтно, ошибки/границы/лимиты, JSONL с пустыми строками и исходным номером ошибки 3, доступность текста при неготовой подсветке и равенство стилей двух режимов. Зависит от T107.
+
+**Контрольная точка**: Корректный/ошибочный JSON и JSONL с ошибкой записи: точная позиция, отменяемый формат без автосохранения, одна запись JSONL на строку, ключи/значения и подсветка согласованы. FR-044–FR-046/FR-049; SC-009/012.
+
+## Фаза 9. US-08 — XML (P1)
+
+**Цель**: Структурно проверять XML с namespace и безопасно форматировать; внешние сущности не читают файлы/сеть.
+
+**Независимая проверка**: Namespace/mixed/xml:space/CDATA/PI/comments: безопасный результат либо объяснённый отказ без изменения текста; ошибки имеют исходную позицию, fold/search доступны. FR-047–FR-049; SC-009/011/012.
+
+**Предусловия истории**: общая основа завершена; дополнительно T039, T061. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T109 [P] [US8] Добавить namespace, undeclared prefix, mixed content/xml:space, DTD/XXE, большие токены, отмену и лимиты в `internal/structured/xml_test.go`; проверять сохранение CharData/CDATA/PI/comments и отсутствие внешнего доступа.
+- [ ] T110 [P] [US8] Добавить `native/tests/xml_styles_test.cpp`: равенство штатных стилей Full/Windowed/Browse, многолинейный контекст через страницы и отключение цвета при slow/error/memory pressure; состояние видно в статусе, XML данные не усечены.
+### Реализация
+
+- [ ] T111 [US8] Реализовать XML structural/namespace validator в `internal/structured/xml_validate.go`; encoding/xml плюс явный стек namespace, DTD/external entities отклоняются, глубина/размер и исходные позиции проверяются. Зависит от T109.
+- [ ] T112 [US8] Реализовать консервативный formatter в `internal/structured/xml_format.go`: исходные значимые диапазоны/префиксы сохранены, менять только допустимые разделители разметки/вне корня; неоднозначный pretty-indent отклонить с причиной. Зависит от T111.
+- [ ] T113 [US8] Реализовать поиск XML текста/атрибутов и привязку fold/ошибок к текущей revision в `internal/structured/xml_query.go`; XSD и XPath не добавлять в P1. Зависит от T111.
+- [ ] T114 [US8] Подключить `internal/app/xml.go` и `native/ui/xml_actions.cpp`: root jobs, безопасный формат/отказ, одна группа Go истории, no autosave; нет размера файла для запрета редактирования, цвет отключается независимо от XML validation. Зависит от T112, T113, T110.
+### Проверки
+
+- [ ] T115 [US8] В `scripts/scenarios/xml.py` подтвердить US-08/SC-011/012: semantic preservation/безопасный отказ, format+undo, namespace/XXE, равенство подсветки и отзывчивый worker; отметить всю P1-функциональность готовой только после общих финальных проверок. Зависит от T114.
+
+**Контрольная точка**: Namespace/mixed/xml:space/CDATA/PI/comments: безопасный результат либо объяснённый отказ без изменения текста; ошибки имеют исходную позицию, fold/search доступны. FR-047–FR-049; SC-009/011/012.
+
+## Фаза 10. US-05 — строковые команды (P2)
+
+**Цель**: Выполнять массовые операции над исходными строками и диапазонами через поле слева от номера строки.
+
+**Независимая проверка**: Каждая I/D/R/DD/CC/MM/A/B/X/XX работает на контрольном тексте; конфликтующий/непарный набор ничего не меняет, изменение отменяется одной группой, X/XX работают при чтении. FR-040–FR-043.
+
+**Предусловия истории**: общая основа завершена; дополнительно T101, T095. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T116 [P] [US5] Добавить table/property тесты counts/парных меток/целей/пересечений/скрытых строк и all-or-nothing в `internal/command/line_plan_test.go`; цель внутри переноса, непарная граница и выход за исходный конец отклоняют весь набор. Проверить переполнение вычисляемых длин и нехватку ресурсов до Commit без изменения root/history; допустимый результат больше контрольного fixture не отклоняется по фиксированному максимуму.
+- [ ] T117 [P] [US5] Добавить native и интеграционные сценарии undo/read-only/gutter/обычного курсора в `native/tests/line_commands_test.cpp` и `integration/line_commands_test.go`; display-only не создаёт edit delta.
+### Реализация
+
+- [ ] T118 [US5] Реализовать line parser/planner в `internal/command/line_plan.go`: положительные counts, включительные исходные диапазоны, единая предварительная валидация, проверяемая арифметика длины/координат без переполнения и оценка фактически доступной памяти/диска до Commit. Фиксированного максимума итогового документа нет; ресурсный отказ сохраняет root/history. Зависит от T116.
+- [ ] T119 [US5] Реализовать ввод меток/Enter и исходное сопоставление в `native/ui/line_command_gutter.cpp`; поле Scintilla/BigFileView работает через общий action dispatcher, не локальные номера экрана. Зависит от T118, T117.
+- [ ] T120 [US5] Реализовать `internal/app/line_commands.go`: I/D/R/DD/CC/MM/A/B на глобальных DocRanges, X/XX — видимость; один подготовленный root Commit и группа Go history, весь набор проверяется до изменения, область не ограничена рабочим окном. Зависит от T119.
+### Проверки
+
+- [ ] T121 [US5] В `scripts/scenarios/line_commands.py` проверить формы US-05 и SC-016 P2: диапазоны через несколько окон, Full→Windowed→Full, тот же результат/курсор/история и весь сохранённый файл; ошибки/ReadOnly/скрытое не дают частичного изменения. Зависит от T120.
+
+**Контрольная точка**: Каждая I/D/R/DD/CC/MM/A/B/X/XX работает на контрольном тексте; конфликтующий/непарный набор ничего не меняет, изменение отменяется одной группой, X/XX работают при чтении. FR-040–FR-043.
+
+## Фаза 11. US-09 — профили и расширенные панели (P2)
+
+**Цель**: Настроить Classic/ISPF Enhanced и клавиши, добавить P2-средства исследования результатов без изменения документов.
+
+**Независимая проверка**: Переключить профиль с dirty-текстом/фильтром/набором, переназначить конфликтующее сочетание, перезапустить; документы/undo неизменны. Дополнительно сценарий US-02 P2: соседи/фильтр готовой выдачи без повторного поиска. FR-052 и FR-022.
+
+**Предусловия истории**: общая основа завершена; дополнительно T061, T076, T121. Внутренние зависимости указаны в задачах.
+
+FR-022 относится к расширению сценария US-02, но выполняется здесь как общая настройка панели P2, чтобы не включать её в обязательный объём P1. Проверка US-02 P2 сохранена в задачах этой фазы.
+
+### Проверки
+
+- [ ] T122 [P] [US9] Добавить тесты сохранения/переключения профиля и конфликтов shortcut ОС в `internal/app/profile_test.go` и `native/tests/profiles_test.cpp`; document/revision/undo/filter/results не меняются.
+- [ ] T123 [P] [US9] Добавить контракты P2-соседей/фильтра готового набора в `internal/result/derived_test.go`: исходный набор неизменён, номер/версия сохранены, источник не пересканируется; устаревшие соседи не приписываются старой версии.
+### Реализация
+
+- [ ] T124 [US9] Реализовать Profile, classic/enhanced UI и настройки shortcut в `internal/app/profile.go` и `internal/session/profile.go`; schema 1, конфликты объяснить до применения и сохранить рабочую конфигурацию. Profile (P2): поля «name, panels, shortcuts, conflict policy»; инвариант «Профиль не владеет текстом; переключение сохраняет состояние документа/истории». Зависит от T122.
+- [ ] T125 [US9] Подключить меню/панели/клавиши к профилям в `native/ui/profile_settings.cpp`; показ командной строки/строкового поля и dock-параметры не меняют функциональные контракты. Зависит от T124.
+- [ ] T126 [US9] Реализовать P2 derived result views/context в `internal/result/derived.go`: исходный store/read-only relation, видимый фильтр выдачи, соседи только проверенной версии либо явный stale/недоступность; FR-022, не новый поиск. Зависит от T123.
+- [ ] T127 [US9] Подключить переключатели соседей/фильтра и derived-набор к `native/ui/result_options.cpp`; отдельное обозначение выдачи, копирование сохраняет исходные номера и состояние неполноты. Зависит от T126, T125.
+### Проверки
+
+- [ ] T128 [US9] В `scripts/scenarios/profiles.py` подтвердить US-09 и P2-сценарий US-02: profile switch/restore, conflicts, неизменность документа/исходного набора и отсутствие source rescan для фильтра выдачи. Зависит от T127.
+
+**Контрольная точка**: Переключить профиль с dirty-текстом/фильтром/набором, переназначить конфликтующее сочетание, перезапустить; документы/undo неизменны. Дополнительно сценарий US-02 P2: соседи/фильтр готовой выдачи без повторного поиска. FR-052 и FR-022.
+
+## Фаза 12. US-10 — деревья, пути и XPath (P2)
+
+**Цель**: Исследовать текущую структуру JSON/XML, синхронизировать дерево/текст и выполнять безопасный XPath.
+
+**Независимая проверка**: Узлы/пути совпадают с исходными диапазонами текущей revision, дубли JSON однозначны; XPath с namespace даёт контрольную выборку, неверный/устаревший результат не меняет документ. FR-050.
+
+**Предусловия истории**: общая основа завершена; дополнительно T108, T115. Внутренние зависимости указаны в задачах.
+
+### Проверки
+
+- [ ] T129 [P] [US10] Добавить дубли JSON, namespace XML, исходные spans, stale и отмену дерева в `internal/structured/tree_test.go`; parent/child/ordinal и UTF-8/raw ranges проверять до навигации.
+- [ ] T130 [P] [US10] Добавить контрактные XPath 1.0 запросы/namespace/ошибки/лимиты и запрет внешних/пользовательских функций в `internal/structured/xpath_test.go`; проверить ожидаемые узлы и отсутствие доступа к файлам/сети.
+### Реализация
+
+- [ ] T131 [US10] Реализовать `internal/structured/tree.go`: ленивая/дисковая StructureNode модель над root, исходные диапазоны/дубли/URI, без фиксированного размера входа; ресурсная оценка, отмена и независимость открытия/правок от готового дерева. StructureNode (P2): поля «kind, parent/children, ordinal, name/namespace, DocRange, revision»; инвариант «Дубли JSON сохраняют ordinal; namespace URI отдельно от prefix; дерево постранично и связано с текущим root». Зависит от T129.
+- [ ] T132 [US10] Реализовать однозначный путь JSON с индексом дубликата и XML expanded-name/ordinal путь в `internal/structured/path.go`; tree↔text сопоставление только той же revision. Зависит от T131.
+- [ ] T133 [US10] Добавить antchfx/xpath 1.3.9 в `go.mod`/`go.sum` и NodeNavigator в `internal/structured/xpath.go`; CompileWithNS с ошибкой, allowlist XPath 1.0, без MustCompile/user extensions и внешних функций, выполнение в ограниченном worker. Зависит от T131, T130.
+- [ ] T134 [US10] Реализовать ленивую Qt-модель дерева/выбор результата/копирование пути в `native/ui/structure_model.cpp` и `internal/app/structure.go`; не создавать весь DOM в Qt и не применять stale узел. Зависит от T132, T133.
+### Проверки
+
+- [ ] T135 [US10] В `scripts/scenarios/structure.py` проверить US-10: двусторонняя навигация, дубли/namespace, XPath accuracy, cancel/resource limits и отсутствие изменений bytes/dirty/history. Зависит от T134.
+
+**Контрольная точка**: Узлы/пути совпадают с исходными диапазонами текущей revision, дубли JSON однозначны; XPath с namespace даёт контрольную выборку, неверный/устаревший результат не меняет документ. FR-050.
+
+## Фаза 13. Общие проверки, документация и поставка
+
+**Цель**: Подтвердить критерии готовности всего выбранного объёма и безопасный откат; подготовить P1 без обязательного выполнения P2.
+
+**Независимая проверка**: Все применимые FR/SC подтверждены отчётами на поддерживаемых ОС; тесты/документация/совместимость/производительность/восстановление проверены, нет поставочных заглушек. Незапущенное не выдаётся за успех.
+
+- [ ] T136 В `scripts/check.py` объединить build/env, go test ./..., go vet ./..., Staticcheck 0.8.2, go test -race ./..., fuzz malformed IPC/WAL/индексов и Qt Test/ASan/UBSan; сохранить `build/reports/quality.json`, не подменять C++ проверку Go race. Зависит от T061, T076, T086, T095, T101, T108, T115.
+- [ ] T137 [P] Расширить `scripts/scenarios/resilience.py` на все границы save/WAL/cache/worker/style manifest, ENOSPC/short writes/Sync/Close, crash во время native apply/rollback, recovery ≤5 с и неизвестные схемы. Проверить I/O deadlines/IOStalled/запрет новых обращений, лимиты всех процессов/дескрипторов и отсутствие ложной отмены; зависший процесс/неподтверждённый исход — FAIL профиля. Проверить экспорт после сбоя/повтора checkpoint/публикации на NTFS/ext4/APFS; сохранить фактические исходы без потери подтверждённых данных. Зависит от T061, T076, T086, T095, T101, T108, T115.
+- [ ] T138 [P] В `scripts/scenarios/performance.py` и `scripts/profile-regexp.py` подтвердить SC-002–SC-006/013–016: R-05 O(P·n·r) и budget одного вызова, нет общего cutoff/лимита результатов; paired A/B индексов, отключение цвета во всех режимах, Full/Windowed UX parity, Browse RSS ≤512 МиБ; зафиксировать все пробы/конфигурации/численные результаты. Зависит от T061, T076, T086, T095, T101, T108, T115.
+- [ ] T139 [P] Реализовать `scripts/scenarios/offline_security.py` и `integration/privacy_test.go`: сеть выключена/системные обращения наблюдаемы, нет XXE/shell/dynamic plugins, защита state/tmp/backup, журналы/метрики без текста/поисковых строк/секретов; содержимое тестовых fixtures синтетическое. Зависит от T061, T076, T086, T095, T101, T108, T115.
+- [ ] T140 [P] Описать протокол и записать результаты SC-001 в `docs/validation/usability.md`: ≥4 из 5 пользователей Notepad++ выполняют пять основных действий за ≤10 минут без освоения ISPF; анонимные результаты, отсутствие участников отмечается незапущенной проверкой. Зависит от T061, T076, T086, T095, T101, T108, T115.
+- [ ] T141 Реализовать `scripts/package.py`, `packaging/windows/package.ps1`, `packaging/linux/package.sh` и `packaging/macos/package.sh`: оба бинаря, динамический Qt/plugins, Core5Compat patch, Scintilla/Lexilla/лицензии, контроль хешей и состава; подпись только настроенными ключами без секретов в Git. Зависит от T136.
+- [ ] T142 [P] Пройти native/установочные сценарии Ubuntu 24.04 amd64 X11/Wayland и автономный запуск в `docs/validation/linux.md`; Qt диалоги/clipboard/drag-drop/IME, пути/права, resource limits и отсутствие оставшихся worker/дескрипторов; указать реальные версии и отчёты. Зависит от T141, T137, T138, T139.
+- [ ] T143 [P] Пройти native/установочные сценарии Windows 10 1809+/11 amd64 с одним Qt/CGO MinGW kit в `docs/validation/windows.md`; ACL/ReplaceFile/sharing, modal dialog WAL, клавиши/IME/права/Unicode paths; если среда недоступна, строка остаётся незапущенной. Зависит от T141, T137, T138, T139.
+- [ ] T144 [P] Пройти native/установочные сценарии macOS 14.4+ amd64 и arm64 в `docs/validation/macos.md`: main thread, bundle/Qt frameworks, меню/диалоги/IME/clipboard, Sync/права/Unicode paths и запуск без сети; обе архитектуры подтверждаются отдельно. Зависит от T141, T137, T138, T139.
+- [ ] T145 Обновить `README.md`, `docs/operations.md` и `specs/001-uniedit-editor/quickstart.md` фактическими командами сборки/запуска, лимитами, ошибками, диагностикой, очисткой кэша, сохранением recovery и безопасным откатом; примеры проверены, комментарии/документация на русском. Зависит от T141, T137, T138, T139.
+- [ ] T146 Составить `docs/validation/p1.md`: все P1 FR-001–FR-065 по границам spec, SC-001–SC-016 только в части P1, конституция 2.0.0, full/windowed/индекс/color fallback, реальные отчёты и откат; profile/строковые подпункты P2 не требуются. Зависит от T142, T143, T144, T145, T140.
+- [ ] T147 В `docs/validation/p2.md` подтвердить общую регрессию и P2 подпункты SC-007/016: профили, глобальные строковые команды, дерево/XPath и режимы/окна без потери истории; отсутствие отчёта не является PASS, маршрут P1 не требует этой задачи. Зависит от T146, T121, T128, T135.
+
+**Контрольная точка**: Все применимые FR/SC подтверждены отчётами на поддерживаемых ОС; тесты/документация/совместимость/производительность/восстановление проверены, нет поставочных заглушек. Незапущенное не выдаётся за успех.
+
+## Зависимости и порядок выполнения
+
+Фаза 1 → фаза 2 → истории. Приведённые зависимости отражают реальные общие
+сервисы; «независимая проверка» означает отдельный приёмочный сценарий после
+предусловий, а не дублирование инфраструктуры в каждой истории.
+Внутри одного приоритета US-06 предшествует US-04, чтобы ONLY/CONTEXT не были заглушками.
+US-07 и US-08 после US-01 могут разрабатываться независимо от полного поиска/фильтров,
+если закреплён общий ABI и нет пересечения редактируемых файлов.
+
+```mermaid
+flowchart TD
+    Setup[Фаза 1: подготовка] --> Base[Фаза 2: основа]
+    Base --> US1[US-01: редактор]
+    US1 --> US2[US-02: полный поиск]
+    US2 --> US3[US-03: большие журналы]
+    US3 --> US6[US-06: фильтры]
+    US6 --> US4[US-04: команды]
+    US1 --> US7[US-07: JSON]
+    US1 --> US8[US-08: XML]
+    US4 --> P1[Общие проверки и приёмка P1]
+    US7 --> P1
+    US8 --> P1
+    US4 --> US5[US-05: строковые команды P2]
+    US5 --> US9[US-09: профили и панели P2]
+    US7 --> US10[US-10: дерево и XPath P2]
+    US8 --> US10
+    P1 --> P2[Регрессия и приёмка P2]
+    US9 --> P2
+    US10 --> P2
+```
+
+| История | Предусловия сверх основы | Задач | Независимый критерий |
+|---------|-------------------------|-------|----------------------|
+| US1 | T039 | 22 | Обычные действия, Ctrl+A/полный Save/undo через несколько окон, Full→Windowed→Full, курсор/выделение/прокрутка/история сохранены; кодировки/EOL/recovery и ошибки безопасны. FR-001–FR-009, FR-051/053–FR-059/FR-061–FR-062/FR-065; SC-008–SC-010/SC-016 P1. |
+| US2 | T039, T061 | 15 | Контрольные ERROR в трёх логах, dirty-буфер против диска, регистр/слова/regexp, ≥3 набора, отмена, миллион результатов, 100 точных переходов и экспорт без пропусков. FR-010–FR-021; SC-004–SC-006. Пункты FR-022 перенесены в явный блок P2. |
+| US3 | T039, T061, T076 | 10 | Browse 1/4 ГиБ и строка 100 МиБ как fixtures, не максимум; follow/глобальные позиции, работа без индекса, A/B индексирования и fallback цвета со статусом во всех режимах. FR-023–FR-031/FR-063–FR-064; SC-002–SC-005/013–015. |
+| US6 | T039, T061, T076, T086 | 9 | Через GUI: ERROR→контекст 3→второй фильтр→исключение→полный сброс; исходные номера и переходы сохранены, пустой вид не пустой документ, контрольные суммы/dirty/undo не меняются. FR-035–FR-039; SC-005/007. |
+| US4 | T039, T061, T076, T086, T095 | 6 | Только клавиатурой FIND, CHANGE/ALL, LOCATE, EXCLUDE, RESET EXCLUDED, COLS, ONLY и CONTEXT; равенство GUI, один undo для изменения, ошибка/ReadOnly не даёт частичного эффекта. FR-032–FR-034/FR-037. |
+| US7 | T039, T061 | 7 | Корректный/ошибочный JSON и JSONL с ошибкой записи: точная позиция, отменяемый формат без автосохранения, одна запись JSONL на строку, ключи/значения и подсветка согласованы. FR-044–FR-046/FR-049; SC-009/012. |
+| US8 | T039, T061 | 7 | Namespace/mixed/xml:space/CDATA/PI/comments: безопасный результат либо объяснённый отказ без изменения текста; ошибки имеют исходную позицию, fold/search доступны. FR-047–FR-049; SC-009/011/012. |
+| US5 | T101, T095 | 6 | Каждая I/D/R/DD/CC/MM/A/B/X/XX работает на контрольном тексте; конфликтующий/непарный набор ничего не меняет, изменение отменяется одной группой, X/XX работают при чтении. FR-040–FR-043. |
+| US9 | T061, T076, T121 | 7 | Переключить профиль с dirty-текстом/фильтром/набором, переназначить конфликтующее сочетание, перезапустить; документы/undo неизменны. Дополнительно сценарий US-02 P2: соседи/фильтр готовой выдачи без повторного поиска. FR-052 и FR-022. |
+| US10 | T108, T115 | 7 | Узлы/пути совпадают с исходными диапазонами текущей revision, дубли JSON однозначны; XPath с namespace даёт контрольную выборку, неверный/устаревший результат не меняет документ. FR-050. |
+
+### Примеры параллельной работы
+
+Каждая пара ниже работает в разных файлах после названной основы; это примеры для исполнителя, не запуск агентов этой командой.
+
+| Область | Что можно выполнять одновременно | Предусловия |
+|---------|----------------------------------|-------------|
+| Подготовка | T002, T003 | Все зависимости задач, включая T001 |
+| Основа | T015, T021 | Все зависимости задач, включая T013 |
+| US1 | T041, T042 | Все зависимости задач, включая T039 |
+| US2 | T062, T063 | Все зависимости задач, включая T061 |
+| US3 | T077, T078 | Все зависимости задач, включая T076 |
+| US6 | T087, T088 | Все зависимости задач, включая T086 |
+| US4 | T096, T097 | Все зависимости задач, включая T095 |
+| US7 | T102, T103 | Все зависимости задач, включая T061 |
+| US8 | T109, T110 | Все зависимости задач, включая T061 |
+| US5 | T116, T117 | Все зависимости задач, включая T101 |
+| US9 | T122, T123 | Все зависимости задач, включая T121 |
+| US10 | T129, T130 | Все зависимости задач, включая T115 |
+| Сохранение | T050, T051 | Все зависимости задач, включая T049 |
+| Платформы | T142, T143 | Все зависимости задач, включая T141 |
+
+## Стратегия реализации
+
+1. Завершить подготовку и основу; ранние риск-проверки T038, T039
+   блокируют развитие соответствующего пути при неудаче. Проверочные компоненты
+   становятся промышленными частями, а временные заглушки не поставляются.
+2. Первое проверяемое приращение — US-01 (T061). Оно не называется
+   полным MVP: спецификация требует все семь историй P1.
+3. Маршрут MVP: US-01 → US-02 → US-03 → US-06 → US-04, плюс US-07 и US-08;
+   затем общие задачи T136–T146. Фазы P2 10–12
+   в этом маршруте пропускаются как будущая очередь, а не отмечаются выполненными.
+4. После P1 либо независимо на согласованной базе выполнять P2: US-05, US-09
+   (включая расширение выдачи FR-022) и US-10, затем T147.
+   Ни одна функция P2 не нужна для подтверждения уже определённого P1.
+5. На каждом шаге проверять ошибки, лимиты и эксплуатацию, сохранять фактические
+   результаты. Недоступная ОС/оборудование/ключ подписи не превращается в успех:
+   соответствующая проверка и поставка остаются незавершёнными.
+
+## Покрытие требований
+
+| Требования | История/область | Проверка и интеграция |
+|------------|-----------------|-----------------------|
+| FR-001–FR-009 | US1 | T061 |
+| FR-010–FR-021 | US2 | T076 |
+| FR-022 | US9 | T128 |
+| FR-023–FR-030 | US3 | T086 |
+| FR-031 | US2/US3/US6 | T069, T074, T076, T091, T137 |
+| FR-032–FR-034 | US4 | T101 |
+| FR-035–FR-039 | US6 | T095 |
+| FR-040–FR-043 | US5 | T121 |
+| FR-044–FR-046 | US7 | T108 |
+| FR-047–FR-048 | US8 | T115 |
+| FR-049 | US7/US8 | T108, T115 |
+| FR-050 | US10 | T135 |
+| FR-051 | US1 | T053, T061 |
+| FR-052 | US9 | T128 |
+| FR-053–FR-059 | US1 | T061, T137, T139 |
+| FR-060 | Общие | T142, T143, T144 |
+| FR-061 | US1 | T060, T137 |
+| FR-062 | Общие | T015, T139 |
+| FR-063 | US3 | T079, T086 |
+| FR-064 | US1/US3/US7/US8 | T059, T085, T086 |
+| FR-065 | US1/US5 | T061, T121 |
+
+| Критерий | Доказательство |
+|----------|----------------|
+| SC-001 | T140 |
+| SC-002 | T086 |
+| SC-003 | T086, T138 |
+| SC-004 | T076 |
+| SC-005 | T038, T086, T138 |
+| SC-006 | T076 |
+| SC-007 | T095, T061 |
+| SC-008 | T061, T137 |
+| SC-009 | T041, T108, T115, T137 |
+| SC-010 | T142, T143, T144 |
+| SC-011 | T139 |
+| SC-012 | T108, T115 |
+| SC-013 | T086 |
+| SC-014 | T079, T086, T138 |
+| SC-015 | T059, T086, T138 |
+| SC-016 | T061 |
+| SC-007 (P2) | T128 |
+| SC-016 (P2) | T121 |
+
+## Итог генерации
+
+- Всего задач: **147**, из них общих: **51**.
+- Возможности параллельной работы: **37** задач с `[P]`; зависимости остаются обязательными.
+- Покрытие: **65/65 FR**, **16/16 SC**, **10/10 историй**, **26/26 сущностей модели**, включая ExportCheckpoint (T063/T074/T076).
+- Все задачи открыты; реализация, испытания и публикация этой командой не выполнялись.
+- Следующий шаг: `$speckit-analyze` для проверки согласованности либо `$speckit-implement` после проверки готовности.

@@ -1,116 +1,118 @@
 # Модель данных UniEdit
 
 Дата: 2026-11-07. Основание: [spec.md](spec.md), [plan.md](plan.md), конституция 2.0.0.
-Это предметные сущности и инварианты; объявления полного кода здесь не приводятся.
+Единственный авторитет — постраничный DocumentRoot и история Go на диске.
+Native Scintilla full/windowed и Browse — проекции; переключение не меняет авторитет.
 
-## Координаты и идентичность
+## Координаты и адреса
 
-- `DocumentID`, `ViewID`, `ResultSetID`, `OperationID` — непрозрачные локальные ID.
-- `Revision` — монотонный uint64 внутри документа; отмена тоже создаёт новую ревизию.
-- `SourceVersion` — поколение, file identity ОС, длина, mtime и SHA-256 обработанных
-  диапазонов; это средство обнаружения изменений, а не атомарный снимок или CAS.
-- `RawOffset` — uint64 в исходных байтах; `UTF8Offset` — uint64 в декодированной
-  логической версии; `SourceLine` — uint64 от 1; конец диапазона исключительный.
-- `RuneColumn` — позиция кодовой точки, `DisplayColumn` учитывает табуляцию;
-  Смещения и RuneColumn начинаются с 0, пользовательская строка/колонка — с 1.
-  Scintilla передаёт UTF-8-байты, Qt QString использует UTF-16 индексы.
-  Преобразования выполняются явно на границах блока/экранного фрагмента.
+- ID непрозрачные; Revision — монотонный uint64, undo тоже создаёт новую ревизию.
+- SourceLine от 1; известные byte/rune offsets от 0; конец диапазона исключительный.
+- DocPosition адресует root/piece и позицию внутри исходного диапазона. Это позволяет
+  редактировать без полного предварительного подсчёта UTF-8/строк всего файла.
+- NativePosition — UTF-8 offset внутри полного буфера или рабочего окна, не обязательно
+  глобальное смещение документа. WindowMap переводит его в DocPosition той же revision.
+- RawOffset и UTF8Offset различаются; QString использует UTF-16. Известные агрегаты
+  и неизвестные значения отмечаются явно, неизвестное не подменяется нулём.
+- Ограничения целочисленного адреса/ОС проверяются до арифметики и объясняются;
+  размер 64 МиБ/4 ГиБ не является правилом допустимости документа.
 
-## Основные сущности
+## Сущности
 
 | Сущность | Поля | Связи и проверки |
 |----------|------|------------------|
-| FileSource | ID, путь, разрешённая конечная цель ссылки, FileIdentity, SourceVersion, размер, права, тип тома | Один источник может иметь несколько видов; путь не служит единственным ID; каталог/устройство не обычный файл |
-| Document | ID, revision, source?, mode, encoding, BOM, insertionEOL, dirty, saveRevision, recoveryState | В Edit текст/undo принадлежат Scintilla; в Browse текст читается из FileSource/снимка; Go не содержит второго полного UTF-8 |
-| NativeDocument | handle, documentID, revision, referenceCount, editState, undoGroup | Доступ только в Qt-потоке; handle недействителен после dispose; стили не меняют revision |
-| Provenance | упорядоченные участки: logical range, raw base range либо immutable inserted payload; EOL-map | Непрерывное покрытие текущего текста без пересечений; неизменённое сохраняется исходными байтами; нет отдельной Go-истории undo |
-| SparseAnchor | sourceVersion, rawOffset, utf8Offset, completedLines, currentLineStart, decoderCarry, pendingCR | Опоры на допустимой границе кодировки примерно через 1 МиБ; сортированы; есть внутри длинной строки |
-| View | ID, documentID/revision, renderer, cursor, logicalSelection, viewport, filterID, themeID | Renderer = ScintillaEdit либо BigFileView; собственный редактируемый текст не создаёт |
-| ViewportPage | revision, original line IDs, raw/UTF8 ranges, text fragments, continuation flags, style generation | До 4 МиБ совокупно; фрагмент ≤64 КиБ; пропущенная часть не является новой строкой |
-| FilterChain | ID, revision, predicates[], contextN, manualExcluded, state, visibilityGeneration | ONLY пересекает опорные условия; контекст затем, ручные исключения последними |
-| VisibilityPage | generation, firstSourceLine, count, All/None/Bitmap, visibleCount, prefixVisibleCount | Страница ≤65536 строк; bitmap 8 КиБ; rank/select переводит видимый индекс в исходный номер |
-| SearchRequest | ID, pattern, literal/regexp, caseMode, wholeWord, scope, sources/versions | Пустой literal запрещён; regexp валидируется до запуска; открытые вкладки и каталог не смешивают версии буфера/диска |
-| ResultSet | ID, request, sourceVersions, state, rows, matches, processedBytes, skippedFiles, storeGeneration | Не менее 3 наборов; состояние полноты отдельно от актуальности; UI читает страницы |
-| ResultRow | sourceID/version, sourceLine, raw/UTF8 ranges, payloadRef, matchRangesRef | Одна запись на исходную строку, все её совпадения; текст доступен после изменения исходника |
-| MatchRange | UTF8 start/end, raw mapping, rune position | Диапазон в одной версии; нулевая длина допустима для regexp; итерация обязана продвигаться |
-| Operation | ID, kind, expectedRevision, state, progress, deadline, cancellation, checkpoint?, error? | Единственный терминальный исход; после публикации Cancel не означает отсутствие изменения |
-| Checkpoint | operation/query hash, sourceVersion, processed raw offset, prefix SHA, committed store offset, decoder state | Только полная строка/порция; при несовпадении StaleSource; не checkpoint произвольного Lexilla lexer |
-| LexKey | documentID/revision, source hash, lexer/version, properties hash, wordlists hash | Ключ не содержит путь в журналах; фильтрация не меняет ключ |
-| StyleGeneration | LexKey, state, stylePages, lineStates, foldLevels, committedLength | Публикуется только проверенное завершённое поколение; цвет связан с исходником до фильтрации |
-| Theme | ID/version, map language+styleID→role, role→font/color | Одна тема для Scintilla и BigFileView; диапазоны совпадений/выделения — отдельные слои |
-| EditDelta | ID, expectedRevision, resultingRevision, UTF8 position, deletedLength, inserted payload handle, groupID, source flags | Упорядочен; native уведомления скопированы до выхода; style-only исключён; undo/redo проходят тот же канал |
-| RecoveryGeneration | schema, documentID, baseSnapshot, committedSeq/revision, WAL, CRC, createdAt | Автономная база; только полный Commit; исходник не перезаписывается при восстановлении |
-| Session | schema, generation, open documents, positions, settings, recovery references | Неизвестная схема не перезаписывается; повреждение одного документа локализовано |
-| Profile (P2) | name, panel visibility, shortcuts, conflict policy | Classic/ISPF Enhanced не владеют текстом и не меняют результаты |
-| StructureNode (P2) | kind, parent/children, ordinal, name/namespace, raw/UTF8 span, LexKey-like revision | Дубли JSON сохраняют ordinal; XML namespace URI отдельно от prefix; дерево связано с текущей версией |
+| FileSource | ID, path, FileIdentity, SourceVersion, size, permissions, volumeType, baseGeneration? | Путь не единственный ID; обычный файл; наблюдаемая версия не является CAS |
+| Document | ID, rootID, historyID, revision, source?, encoding, BOM, insertionEOL, dirty, saveRevision, recoveryState | Текст и undo принадлежат Go на диске; Scintilla не создаёт независимого документа или истории |
+| DocumentRoot | rootPageID, revision, immutable stores, ordered pieces, known/unknown byte and line aggregates, checksum | Персистентный корень неизменяем; правка создаёт новый root, без полной копии текста и обязательного полного индекса |
+| EditHistory | historyID, transactionID, beforeRoot, afterRoot, groupID, cursor, redoBranch, durableSeq | Одна глобальная история во всех проекциях; native undo отключён; прежние roots не теряются при смене буфера |
+| NativeDocument | handle, documentID, projectedRevision, Full/Windowed, windowGeneration, WindowMap, pendingSeq, references | Это проекция; native позиции переводятся через актуальный WindowMap; после dispose handle недействителен |
+| Provenance | rootID, ordered raw base/add ranges, decoded mappings, EOL data, encoding | Неизменённое сохраняется исходными байтами; вставка хранится в add store; нет второго полного RAM-буфера |
+| SparseAnchor | sourceVersion/rootID, rawOffset, knownUTF8Offset?, completedLines?, currentLineStart, decoderCarry, pendingCR | Индекс необязателен; опоры создаются при нужном чтении, не требуют отдельного полного прохода |
+| View | ID, documentID/revision, Browse/Edit, Full/Windowed?, cursor, logicalSelection, viewport, filterID, themeID | Ctrl+A/поиск/сохранение/undo работают со всем документом; переход сохраняет курсор, выделение и прокрутку |
+| ViewportPage | revision, windowGeneration, original line references, text fragments, WindowMap, continuation flags, styles? | Ограничена текущая порция, не весь документ; искусственный разрыв фрагмента не является строкой файла |
+| FilterChain | ID, revision, predicates[], contextN, manualExcluded, state, visibilityGeneration | ONLY пересекает опорные условия; контекст затем, исключения последними; размер контекста не имеет продуктового максимума |
+| VisibilityPage | generation, firstSourceLine, count, All/None/Bitmap, visibleCount, prefixVisibleCount | Битовые страницы на диске; кэш ограничен; rank/select возвращает исходную строку, а не индекс экрана |
+| SearchRequest | ID, pattern, literal/regexp, caseMode, wholeWord, scope, root/source versions, regexpCallBudget | Нет предела файла/числа результатов; бюджет одного regexp вызова настраивается и не ограничивает весь поиск |
+| ResultSet | ID, request, versions, completeness, actuality, rows, matches, skippedFiles, storeGeneration | Минимум три набора, без максимума числа строк/совпадений; Incomplete не является Completed |
+| ResultRow | source/root version, sourceLine, DocRange, payloadRef, matchRangesRef | Одна запись на исходную строку со всеми совпадениями; текст доступен после изменения источника |
+| MatchRange | document revision, DocRange, known raw/UTF8 mapping, rune position | Одна версия; нулевое совпадение regexp продвигается по кодовой точке; нет скрытого усечения |
+| Operation | ID, kind, expectedRevision, state, progress, cancellation, resourcePolicy, checkpoint?, error? | Один терминальный исход; общий объём/время большого файла не ограничены константой |
+| Checkpoint | queryHash, root/source version, confirmed range, prefix SHA, committed store offset, decoder state | Только подтверждённая строка/порция; при настоящем restart проверяется версия, не после каждой порции живой операции |
+| ExportCheckpoint | schema, exportID, resultSetID/storeGeneration, committed boundary/completeness, selectionRef/hash, order/format/encoding, destination/directory identity, temp identity, confirmedOutputBytes/prefixSHA, row/payload cursor, encoder state, publication stage | Удерживает immutable payload; Sync temp предшествует подтверждению точки; продолжение без дублей, публикация no-clobber; полный контракт в storage.md |
+| LexKey | root/source version, lexer/version, properties hash, wordlists hash | Подсветка привязана к исходному документу, не склеенному окну; полный индекс до начала не нужен |
+| StyleGeneration | LexKey, state, pages, lineStates, foldLevels, committedLength, disableReason? | Draft не публикуется как Ready; Disabled сообщает причину и не меняет текст, dirty или историю |
+| Theme | ID/version, language/styleID to role, role to appearance | Общие роли для просмотра и обоих буферов Scintilla; совпадения/выделения отдельные слои |
+| EditDelta | seq, expectedRevision, windowGeneration, localRange, DocRange, insert payloadRef, groupID, origin | Это предложение/подтверждённая транзакция Go; borrowed native данные копируются; от style-only нет правок |
+| RecoveryGeneration | schema, documentID, base/add stores, root manifest, history WAL, committedSeq, CRC | База автономна; replay только полного Commit; восстановление не перезаписывает пользовательский файл |
+| Session | schema, generation, documents, logical positions, buffer preferences, recovery references | Неизвестная схема не переписывается; повреждение одного элемента не уничтожает другие |
+| Profile (P2) | name, panels, shortcuts, conflict policy | Профиль не владеет текстом; переключение сохраняет состояние документа/истории |
+| StructureNode (P2) | kind, parent/children, ordinal, name/namespace, DocRange, revision | Дубли JSON сохраняют ordinal; namespace URI отдельно от prefix; дерево постранично и связано с текущим root |
 
-Provenance реализуется деревом диапазонов с агрегатами длин: локальная правка
-O(log P + K), без копирования всех фрагментов на каждый символ. Это индекс
-сериализации и восстановления, не вторая история текста. Начальная структура
-строится потоково с сохранением raw/EOL; дельта применима только при совпадении
-ожидаемой ревизии. Разрыв последовательности блокирует запись до сверки со снимком.
+## Документ и транзакции
 
-## Переходы состояния
+Opening → Browsing/PreparingEdit → Editing → Closing → Closed. PreparingEdit
+создаёт автономную base-версию: проверенный clone/reflink либо отменяемое потоковое
+копирование. Просмотр доступен во время подготовки; эта работа не называется индексом.
+Новый документ начинает с пустого root. Base/add stores неизменяемы; мутация внешнего
+исходника не меняет уже защищённую редакторскую версию.
 
-### Документ и режим
+Каждая правка: Prepare → Validate(version/WindowMap/resources) → Commit(newRoot,
+history group) → Project. Данные на диске записываются ограниченными кадрами.
+До Commit нет изменения авторитетного документа. Native отображение допускает
+ограниченное предварительное изменение; при отклонении оно восстанавливается
+из root. Отсутствие кредита очереди останавливает приём нового ввода заранее.
 
-`Opening → Browsing | PreparingEdit → Editing → Closing → Closed`.
-Ошибка открытия даёт Failed с причиной; другие документы не закрываются.
-Редактирование разрешено после строгого декодирования, подготовки автономной базы
-и регистрации native документа. До 64 МиБ переход Browse→Edit возможен по явному
-действию; больший источник остаётся Browse. Режим не меняет файл.
+Undo/redo выбирают before/after roots общей истории, создают новую revision и
+обновляют представление. Форматирование/массовая замена/строковой набор — одна
+логическая группа с подготовленным дисковым результатом и единственным Commit.
+Scintilla undo/QUndoStack не параллелят этот механизм. Потеря native буфера
+не теряет документ; окна можно построить заново из root.
 
-`Editing → BrowseProjection` сохраняет NativeDocument и undo. Изменение через команду
-по исходному диапазону обновляет native документ, revision и затем проекцию.
-При переходе обратно сохраняются логический курсор/выделение и позиции; фильтр
-можно снять без изменения текста. Внешнее изменение ставит Conflict/StaleSource;
-несохранённый native документ не заменяется автоматически.
+## Проекции и память
 
-### Результаты и операции
+Editing имеет внутренние представления EditFull и EditWindowed. Full предпочитается,
+пока проверена пиковая память. Переход на Windowed происходит до небезопасного
+расхода; сохраняется логическое состояние и единая история. Возврат на Full
+проверяет запас памяти и использует гистерезис. Размер файла не служит переключателем.
+Browse не создаёт полноразмерного Scintilla. Ни один режим не ограничивает глобальную
+область Find/Change/Save/Ctrl+A/строковых команд отображаемой порцией.
 
-Выполнение: `Queued → Running → Completed | Cancelled | Incomplete | Failed`.
-Актуальность: `Current → Stale` независимо от полноты. Completed означает, что
-вся заявленная область проверена без пропусков; хотя бы один пропуск даёт Incomplete.
-По Cancel сохраняется только подтверждённый префикс результатов.
+## Поиск, индексы и подсветка
 
-Для изменяющей операции: `Preparing → Ready → Applying → Committed` либо
-`Aborting → RolledBack`. До Ready документ не меняется. На Applying ввод блокируется;
-отмена публикуется лишь после полного rollback. Время native применения/отката
-проверяется отдельно от времени worker. Ошибка rollback даёт RecoveryRequired,
-а не фиктивный успех или продолжение редактирования повреждённой ревизии.
+ResultSet: Queued → Running → Completed/Cancelled/Incomplete/Failed;
+Current/Stale — отдельное измерение. TimeLimit одного regexp вызова оставляет
+подтверждённые строки; продолжение с повышенным бюджетом не дублирует записи.
 
-### Follow/Tail
+Экспорт: Preparing → Running → Paused/ValidatingResume → Running → Publishing →
+Published. Недоступная/повреждённая точка либо неопределённая публикация переводят
+экспорт в RecoveryRequired, не в Published. До явного отказа или подтверждённого
+завершения ExportCheckpoint удерживает поколение набора, выбор и payload, даже
+после закрытия панели/перезапуска. Источник для продолжения — зафиксированный
+набор, не актуальный текст исходного документа.
 
-`Following → Appended | Truncated | Replaced | Missing | ReadFailed | Paused`.
-Append сохраняет перенос неполного символа/CR/строки. Truncated/Replaced создаёт
-новый SourceVersion; старые строки не приклеиваются к новому поколению.
-Follow и снимок обычного поиска имеют разные границы длины.
+IOStalled — исход управления файловым шагом с неподтверждённой остановкой.
+Ресурс/слот процесса остаётся заблокированным до фактического выхода и обследования;
+поздний ответ не меняет завершённую Operation. Неизвестный эффект публикации
+отражается отдельным RecoveryRequired, установленная замена без durable Sync —
+PublishedDurabilityUncertain. IOStalled не подменяет Cancelled или Saved.
 
-### Подсветка
+Индекс: Absent/Partial/Ready/Paused/Discarded. Absent не блокирует обычную работу;
+пропущенные сведения считаются во время необходимого прохода. Фоновый индекс
+уступает UI/поиску; ухудшение A/B отключает его. Устаревший индекс не используется.
 
-`Queued → Lexing → Folding → Verifying → Ready` либо `Cancelled | Limited | Stale | Failed`.
-До Ready страничное поколение не является окончательным. После правки/замены
-старое поколение не применяется к новой версии. Нейтральный текст остаётся доступным.
-Ни один объект не содержит универсального сериализованного ILexer checkpoint.
+Подсветка: Off/Queued/Lexing/Folding/Ready/Disabled(reason)/Stale.
+При задержке/ошибке/давлении ресурсов Disabled разрешён в Browse, EditFull и
+EditWindowed; в статусе причина, текст/поиск/правки доступны. Автоповтор не зациклен.
 
-### Сохранение и восстановление
+## Сохранение и восстановление
 
-`Idle → Prepared → VersionChecked → Published → Durable`.
-До Published допустимы Cancelled/Conflict/FailedBeforePublish.
-После Published — Saved, DurabilityUncertain либо RecoveryRequired; отмена не
-отменяет исторический факт публикации. Backup и manifest сохраняются при неопределённости.
+Save выбранного root: Prepared → VersionChecked → Published → Durable.
+До Published возможен Cancel/Conflict/FailedBeforePublish; после публикации
+фактический исход отражается точно, backup/manifest сохраняются при неопределённости.
+Пишется весь root, не native буфер. Непредставимый символ выбранной кодировки
+останавливает подготовку до публикации.
 
-Защита правок: `PreparingBase → Protected → Lagging → ProtectionFailed`.
-DurableSeq продвигается только после Sync полного Commit. Отставание 4 с включает
-обратное давление, 5 с без подтверждения — видимое отсутствие гарантии.
-Replay = проверка базы + подтверждённый префикс WAL; оборванный хвост не применяется.
-
-## Общие правила проверки
-
-- Нет отрицательных/переполненных размеров, ссылок за границы payload или смешения
-  ревизий; длины из служебных файлов проверяются до выделения памяти.
-- Неполные/превысившие квоту результаты никогда не становятся Completed.
-- Часы и генерация ID внедряются в тестах, случайное состояние машины не влияет
-  на проверку; метаданные не заменяют проверку содержимого перед возобновлением.
-- Персональные пути/содержимое допустимы только в защищённом локальном состоянии,
-  не в диагностике, именах метрик и внешних запросах.
+Защита: PreparingBase → Protected → Lagging/ProtectionFailed. Go WAL Sync работает
+независимо от Qt, продвигает durable root/history только после полного Commit;
+до пятисекундного отставания включается обратное давление/видимое объяснение.
+Ни формат окна, ни отключение цвета, ни очистка индекса не удаляют recovery/history.
