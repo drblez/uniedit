@@ -54,17 +54,30 @@ const (
 	AppendFragmentCommand   = C.UE_CMD_APPEND_FRAGMENT
 	FinishPageCommand       = C.UE_CMD_FINISH_PAGE
 	AcceptEditCommand       = C.UE_CMD_ACCEPT_EDIT
-	NextPageAction          = C.UE_ACTION_NEXT_PAGE
-	PreviousPageAction      = C.UE_ACTION_PREVIOUS_PAGE
-	FullProjection          = C.UE_FULL
-	WindowedProjection      = C.UE_WINDOWED
-	ActionEvent             = C.UE_EVENT_ACTION
-	SelectAllAction         = C.UE_ACTION_SELECT_ALL
-	UndoAction              = C.UE_ACTION_UNDO
-	RedoAction              = C.UE_ACTION_REDO
-	SaveAction              = C.UE_ACTION_SAVE
-	CommandAction           = C.UE_ACTION_COMMAND
-	CloseAction             = C.UE_ACTION_CLOSE
+	SetTabStateCommand      = C.UE_CMD_SET_TAB_STATE
+	GlobalActionsCommand    = C.UE_CMD_GLOBAL_ACTIONS
+	NewAction               = C.UE_ACTION_NEW
+	OpenAction              = C.UE_ACTION_OPEN
+	SaveAsAction            = C.UE_ACTION_SAVE_AS
+	CopyAction              = C.UE_ACTION_COPY
+	CutAction               = C.UE_ACTION_CUT
+	PasteAction             = C.UE_ACTION_PASTE
+	FindAction              = C.UE_ACTION_FIND
+	FindNextAction          = C.UE_ACTION_FIND_NEXT
+	ReplaceAction           = C.UE_ACTION_REPLACE
+	CloseTabAction          = C.UE_ACTION_CLOSE_TAB
+
+	NextPageAction     = C.UE_ACTION_NEXT_PAGE
+	PreviousPageAction = C.UE_ACTION_PREVIOUS_PAGE
+	FullProjection     = C.UE_FULL
+	WindowedProjection = C.UE_WINDOWED
+	ActionEvent        = C.UE_EVENT_ACTION
+	SelectAllAction    = C.UE_ACTION_SELECT_ALL
+	UndoAction         = C.UE_ACTION_UNDO
+	RedoAction         = C.UE_ACTION_REDO
+	SaveAction         = C.UE_ACTION_SAVE
+	CommandAction      = C.UE_ACTION_COMMAND
+	CloseAction        = C.UE_ACTION_CLOSE
 )
 
 type Error struct{ Status Status }

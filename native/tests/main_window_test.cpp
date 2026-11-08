@@ -1,0 +1,226 @@
+#include "ScintillaEditBase.h"
+#include "bridge.h"
+#include "main_window.h"
+#include <QAction>
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QLabel>
+#include <QScopeGuard>
+#include <QTabWidget>
+#include <QtEndian>
+#include <QtTest/QTest>
+#include <vector>
+
+namespace {
+struct Harness {
+    ue_handle app = 0;
+    uint64_t serial = 0;
+    std::vector<ue_request> views;
+    bool poll(ue_event &event) {
+        event = {};
+        event.size = sizeof(event);
+        event.major = 1;
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 3000) {
+            QCoreApplication::processEvents();
+            const auto status = ue_poll_event(app, &event);
+            if (status == UE_OK)
+                return true;
+            if (status != UE_EMPTY)
+                return false;
+            QTest::qWait(1);
+        }
+        return false;
+    }
+    bool call(ue_request request, ue_event &event, const QByteArray &bytes = {}) {
+        request.size = sizeof(request);
+        request.major = 1;
+        request.request_id = ++serial;
+        if (!bytes.isEmpty() &&
+            ue_payload_create(reinterpret_cast<const uint8_t *>(bytes.constData()), bytes.size(),
+                              &request.payload_handle) != UE_OK)
+            return false;
+        const auto status = ue_submit(app, &request);
+        if (request.payload_handle)
+            ue_payload_free(request.payload_handle);
+        return status == UE_OK && poll(event) && event.kind == UE_EVENT_ACK &&
+               event.request_id == request.request_id;
+    }
+    bool create(uint64_t doc, ue_event &event) {
+        ue_request request{};
+        request.kind = UE_CMD_CREATE_EDITOR;
+        request.document_id = doc;
+        request.expected_revision = 1;
+        request.window_generation = 1;
+        request.arg0 = doc;
+        request.flags = UE_FULL;
+        if (!call(request, event) || event.status != UE_OK)
+            return false;
+        request.view_handle = event.view_handle;
+        request.flags = 0;
+        request.arg0 = 0;
+        views.push_back(request);
+        return true;
+    }
+    ~Harness() {
+        for (auto request : views) {
+            request.kind = UE_CMD_DISPOSE_VIEW;
+            ue_event event{};
+            call(request, event);
+        }
+        if (app)
+            ue_app_dispose(app);
+    }
+};
+uniedit::MainWindow *shell() {
+    for (auto *widget : QApplication::topLevelWidgets())
+        if (auto *window = dynamic_cast<uniedit::MainWindow *>(widget))
+            return window;
+    return nullptr;
+}
+QByteArray state() {
+    QByteArray data(32, 0);
+    qToLittleEndian<quint16>(1, data.data());
+    data[2] = 31;
+    data[3] = 1;
+    data[4] = 2;
+    data[5] = 2;
+    qToLittleEndian<quint64>(9007199254740993ULL, data.data() + 8);
+    qToLittleEndian<quint64>(7, data.data() + 16);
+    data.append(QStringLiteral("Юникод & <test>.txt").toUtf8());
+    return data;
+}
+} // namespace
+class MainWindowTest final : public QObject {
+    Q_OBJECT
+  private slots:
+    void closeTabRequestsConfirmationAndKeepsOtherDocument() {
+        Harness h;
+        QCOMPARE(ue_app_create(1, &h.app), UE_OK);
+        QCOMPARE(ue_app_show(h.app), UE_OK);
+        ue_event event{};
+        QVERIFY(h.create(11, event));
+        QVERIFY(h.create(22, event));
+        auto *window = shell();
+        QVERIFY(window);
+        auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("document-tabs"));
+        QVERIFY(tabs);
+        QCOMPARE(tabs->count(), 2);
+        auto *editor = dynamic_cast<ScintillaEditBase *>(tabs->widget(0));
+        QVERIFY(editor);
+        QCOMPARE(editor->send(SCI_GETUNDOCOLLECTION), sptr_t(0));
+        QCOMPARE(editor->send(SCI_GETMARGINTYPEN, 0), sptr_t(SC_MARGIN_NUMBER));
+        QVERIFY(editor->send(SCI_GETCARETLINEVISIBLE));
+        const auto first = h.views.front();
+        QVERIFY(QMetaObject::invokeMethod(tabs, "tabCloseRequested", Qt::DirectConnection,
+                                          Q_ARG(int, 0)));
+        QVERIFY(h.poll(event));
+        QCOMPARE(event.kind, uint32_t(UE_EVENT_ACTION));
+        QCOMPARE(event.arg0, uint64_t(UE_ACTION_CLOSE_TAB));
+        QCOMPARE(event.document_id, uint64_t(11));
+        QCOMPARE(event.view_handle, first.view_handle);
+        QCOMPARE(tabs->count(), 2);
+        QVERIFY(window->isVisible());
+        auto close = first;
+        close.kind = UE_CMD_DISPOSE_VIEW;
+        QVERIFY(h.call(close, event));
+        QCOMPARE(event.status, uint32_t(UE_OK));
+        h.views.erase(h.views.begin());
+        QCOMPARE(tabs->count(), 1);
+        QVERIFY(window->isVisible());
+        window->close();
+        QVERIFY(h.poll(event));
+        QCOMPARE(event.arg0, uint64_t(UE_ACTION_CLOSE));
+        QCOMPARE(event.view_handle, uint64_t(0));
+        QCOMPARE(tabs->count(), 1);
+        QVERIFY(window->isVisible());
+    }
+    void statusActionsAndMalformedStateRespectDocumentRevision() {
+        Harness h;
+        QCOMPARE(ue_app_create(1, &h.app), UE_OK);
+        QCOMPARE(ue_app_show(h.app), UE_OK);
+        ue_event event{};
+        QVERIFY(h.create(33, event));
+        auto request = h.views.front();
+        request.kind = UE_CMD_SET_TAB_STATE;
+        request.arg0 = (1ULL << UE_ACTION_SAVE) | (1ULL << UE_ACTION_COPY) |
+                       (1ULL << UE_ACTION_CUT) | (1ULL << UE_ACTION_UNDO) |
+                       (1ULL << UE_ACTION_CLOSE_TAB);
+        QVERIFY(h.call(request, event, state()));
+        QCOMPARE(event.status, uint32_t(UE_OK));
+        auto *window = shell();
+        QVERIFY(window);
+        auto *format = window->findChild<QLabel *>(QStringLiteral("document-format"));
+        auto *position = window->findChild<QLabel *>(QStringLiteral("document-position"));
+        QVERIFY(format && position);
+        QVERIFY(format->text().contains(QStringLiteral("UTF-8 BOM")));
+        QVERIFY(format->text().contains(QStringLiteral("CRLF")));
+        QVERIFY(position->text().contains(QStringLiteral("9007199254740993")));
+        QVERIFY(window->windowTitle().contains(QStringLiteral(" *")));
+        auto *save = window->findChild<QAction *>(QStringLiteral("action-4"));
+        auto *copy = window->findChild<QAction *>(QStringLiteral("action-12"));
+        auto *cut = window->findChild<QAction *>(QStringLiteral("action-13"));
+        QVERIFY(save && copy && cut);
+        QVERIFY(!save->isEnabled());
+        QVERIFY(copy->isEnabled());
+        QVERIFY(!cut->isEnabled());
+        auto stale = request;
+        stale.expected_revision++;
+        QVERIFY(h.call(stale, event, state()));
+        QCOMPARE(event.status, uint32_t(UE_STALE_REVISION));
+        const auto before = window->windowTitle();
+        for (int scenario = 0; scenario < 10; scenario++) {
+            auto bytes = state();
+            auto bad = request;
+            if (scenario == 0)
+                bytes.resize(5);
+            if (scenario == 1)
+                bytes[3] = 127;
+            if (scenario == 2)
+                bytes[2] = 63;
+            if (scenario == 3)
+                bytes[24] = 1;
+            if (scenario == 4)
+                bytes.append(char(0xff));
+            if (scenario == 5)
+                bad.arg0 = 1ULL << 63;
+            if (scenario == 6)
+                bytes[5] = 3;
+            if (scenario == 7) {
+                bytes[3] = 2;
+                bytes[2] = 15;
+            }
+            if (scenario == 8)
+                qToLittleEndian<quint64>(0, bytes.data() + 8);
+            if (scenario == 9)
+                bytes[2] = 27;
+            QVERIFY(h.call(bad, event, bytes));
+            QCOMPARE(event.status, uint32_t(UE_INVALID));
+            QCOMPARE(window->windowTitle(), before);
+        }
+        auto editable = state();
+        editable[2] = 29;
+        QVERIFY(h.call(request, event, editable));
+        QCOMPARE(event.status, uint32_t(UE_OK));
+        QVERIFY(save->isEnabled());
+        save->trigger();
+        QVERIFY(h.poll(event));
+        QCOMPARE(event.arg0, uint64_t(UE_ACTION_SAVE));
+        QCOMPARE(event.document_id, uint64_t(33));
+        QCOMPARE(event.revision, uint64_t(1));
+        ue_request global{};
+        global.kind = UE_CMD_GLOBAL_ACTIONS;
+        global.arg0 = (1ULL << UE_ACTION_NEW) | (1ULL << UE_ACTION_OPEN);
+        QVERIFY(h.call(global, event));
+        QCOMPARE(event.status, uint32_t(UE_OK));
+        auto *open = window->findChild<QAction *>(QStringLiteral("action-10"));
+        QVERIFY(open && open->isEnabled());
+        open->trigger();
+        QVERIFY(h.poll(event));
+        QCOMPARE(event.arg0, uint64_t(UE_ACTION_OPEN));
+        QCOMPARE(event.view_handle, uint64_t(0));
+    }
+};
+QTEST_MAIN(MainWindowTest)
+#include "main_window_test.moc"

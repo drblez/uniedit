@@ -55,6 +55,9 @@ truncate, удаления или записи пользовательског�
 Завершённые проверки: все byte cuts последней транзакции после 1000 Store frames,
 corrupt middle/oversized length/unknown schema, Sync failure, short write и panic,
 root/undo/redo binding, потеря ответа после физически полного Commit, поздний Cancel.
-Fuzz parser: 455 362 executions за ≈10,6 с, PASS. Полная session manifest,
-durability flusher/GUI status, catalogue verification и compaction ещё входят в
-незавершённые T042/T045–T048; этот документ не объявляет весь recovery готовым.
+Fuzz parser: 455 362 executions за ≈10,6 с, PASS. T046 добавляет проверку raw
+catalogue, графа, отдельный recovery draft, поколения и compaction; T047 — typed
+session reader/rewrite (docs/storage/session-v1.md). Подключение к пользовательскому
+контроллеру/статусу и запуску/закрытию приложения остаётся в T055/T060. Flusher и
+binding WAL/history проверены в T045/T048; весь US1 этим документом не объявляется
+готовым.

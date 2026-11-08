@@ -39,15 +39,14 @@ func (p *Provenance) WholeRange(ctx context.Context) (DocRange, error) {
 	return DocRange{Start: first, End: last}, nil
 }
 
-// WalkRange посещает O(log P+K) страниц: поддеревья вне диапазона не читаются.
-// Это raw API; границы символов доказывает strict codec при декодировании либо
-// BoundaryCheck перед Splice. Ошибка не означает, что callback не получал draft.
-func (p *Provenance) WalkRange(ctx context.Context, span DocRange, visit func(RawRange) error) error {
-	if p == nil || p.root == nil || ctx == nil || visit == nil {
+// CheckRange проверяет обе координаты до первого callback над текстом.
+// boundary доказывает границы кодовых точек, в том числе у пустого диапазона;
+// nil разрешён для raw потребителей, не интерпретирующих байты как текст.
+func (p *Provenance) CheckRange(ctx context.Context, span DocRange, boundary BoundaryCheck) error {
+	if p == nil || p.root == nil || ctx == nil {
 		return ErrInvalid
 	}
-	root := p.root
-	if span.Start.RootID != root.ID() || span.End.RootID != root.ID() {
+	if span.Start.RootID != p.root.ID() || span.End.RootID != p.root.ID() {
 		return ErrStale
 	}
 	if span.Validate() != nil || span.Start.PieceID > span.End.PieceID {
@@ -56,19 +55,37 @@ func (p *Provenance) WalkRange(ctx context.Context, span DocRange, visit func(Ra
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if root.tree.Pieces == 0 {
+	if p.root.tree.Pieces == 0 {
 		if span.Start.PieceID != 1 || span.End.PieceID != 1 || span.Start.Offset != 0 || span.End.Offset != 0 {
 			return ErrInvalid
 		}
 		return nil
 	}
-	// Сначала проверяются обе границы; malformed endpoint не запускает callback.
-	if _, err := root.PieceAt(ctx, span.Start); err != nil {
+	for _, position := range []DocPosition{span.Start, span.End} {
+		piece, err := p.root.PieceAt(ctx, position)
+		if err != nil {
+			return err
+		}
+		if boundary != nil {
+			if err = boundary(ctx, piece, position.Offset); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// WalkRange посещает O(log P+K) страниц: поддеревья вне диапазона не читаются.
+// Это raw API; границы символов доказывает strict codec при декодировании либо
+// BoundaryCheck перед Splice. Ошибка не означает, что callback не получал draft.
+func (p *Provenance) WalkRange(ctx context.Context, span DocRange, visit func(RawRange) error) error {
+	if p == nil || p.root == nil || ctx == nil || visit == nil {
+		return ErrInvalid
+	}
+	if err := p.CheckRange(ctx, span, nil); err != nil {
 		return err
 	}
-	if _, err := root.PieceAt(ctx, span.End); err != nil {
-		return err
-	}
+	root := p.root
 	var walk func(treeLink, uint64) error
 	walk = func(link treeLink, base uint64) error {
 		if err := ctx.Err(); err != nil {

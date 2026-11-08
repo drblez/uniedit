@@ -31,6 +31,7 @@ const (
 )
 
 const (
+	UnlinkCall      CallKind = "Unlink"
 	RenameCall      CallKind = "Rename"
 	LinkCall        CallKind = "Link"
 	ReplaceFileCall CallKind = "ReplaceFile"

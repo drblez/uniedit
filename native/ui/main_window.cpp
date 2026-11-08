@@ -1,0 +1,258 @@
+#include "main_window.h"
+#include "bridge_internal.h"
+#include <QAction>
+#include <QApplication>
+#include <QCloseEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QStatusBar>
+#include <QStringDecoder>
+#include <QTabWidget>
+#include <QToolBar>
+#include <QtEndian>
+#include <limits>
+
+namespace uniedit {
+namespace {
+uint64_t bit(uint64_t id) { return uint64_t(1) << id; }
+bool modifying(uint64_t action) {
+    return action == UE_ACTION_UNDO || action == UE_ACTION_REDO || action == UE_ACTION_SAVE ||
+           action == UE_ACTION_CUT || action == UE_ACTION_PASTE;
+}
+const char *encodings[] = {
+    "", "UTF-8", "UTF-16 LE", "UTF-16 BE", "Windows-1251", "Windows-1252", "KOI8-R", "CP866"};
+const char *endings[] = {"", "LF", "CRLF", "CR"};
+} // namespace
+MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
+    setObjectName(QStringLiteral("uniedit-main-window"));
+    setWindowTitle(QStringLiteral("UniEdit"));
+    resize(1100, 760);
+    tabs_ = new QTabWidget(this);
+    tabs_->setObjectName(QStringLiteral("document-tabs"));
+    tabs_->setTabsClosable(true);
+    tabs_->setMovable(true);
+    tabs_->setDocumentMode(true);
+    setCentralWidget(tabs_);
+    connect(tabs_, &QTabWidget::currentChanged, this, [this] { refresh(); });
+    connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        auto *widget = tabs_->widget(index);
+        if (widget)
+            send(UE_ACTION_CLOSE_TAB, widget->property("uniedit-view").toULongLong());
+    });
+    auto *file = menuBar()->addMenu(QStringLiteral("Файл"));
+    action(file, UE_ACTION_NEW, QStringLiteral("Новый"), QKeySequence::New);
+    action(file, UE_ACTION_OPEN, QStringLiteral("Открыть…"), QKeySequence::Open);
+    action(file, UE_ACTION_SAVE, QStringLiteral("Сохранить"), QKeySequence::Save);
+    action(file, UE_ACTION_SAVE_AS, QStringLiteral("Сохранить как…"), QKeySequence::SaveAs);
+    file->addSeparator();
+    action(file, UE_ACTION_CLOSE_TAB, QStringLiteral("Закрыть вкладку"), QKeySequence::Close);
+    action(file, UE_ACTION_CLOSE, QStringLiteral("Выход"), QKeySequence::Quit);
+    auto *edit = menuBar()->addMenu(QStringLiteral("Правка"));
+    action(edit, UE_ACTION_UNDO, QStringLiteral("Отменить"), QKeySequence::Undo);
+    action(edit, UE_ACTION_REDO, QStringLiteral("Повторить"), QKeySequence::Redo);
+    edit->addSeparator();
+    action(edit, UE_ACTION_CUT, QStringLiteral("Вырезать"), QKeySequence::Cut);
+    action(edit, UE_ACTION_COPY, QStringLiteral("Копировать"), QKeySequence::Copy);
+    action(edit, UE_ACTION_PASTE, QStringLiteral("Вставить"), QKeySequence::Paste);
+    action(edit, UE_ACTION_SELECT_ALL, QStringLiteral("Выделить всё"), QKeySequence::SelectAll);
+    auto *search = menuBar()->addMenu(QStringLiteral("Поиск"));
+    action(search, UE_ACTION_FIND, QStringLiteral("Найти…"), QKeySequence::Find);
+    action(search, UE_ACTION_FIND_NEXT, QStringLiteral("Найти далее"), QKeySequence::FindNext);
+    action(search, UE_ACTION_REPLACE, QStringLiteral("Заменить…"), QKeySequence::Replace);
+    auto *toolbar = addToolBar(QStringLiteral("Основные действия"));
+    toolbar->setObjectName(QStringLiteral("main-toolbar"));
+    for (auto id : {UE_ACTION_NEW, UE_ACTION_OPEN, UE_ACTION_SAVE, UE_ACTION_UNDO, UE_ACTION_REDO,
+                    UE_ACTION_FIND})
+        toolbar->addAction(actions_.at(id));
+    format_ = new QLabel(this);
+    format_->setObjectName(QStringLiteral("document-format"));
+    position_ = new QLabel(this);
+    position_->setObjectName(QStringLiteral("document-position"));
+    mode_ = new QLabel(this);
+    mode_->setObjectName(QStringLiteral("document-mode"));
+    statusBar()->addPermanentWidget(format_);
+    statusBar()->addPermanentWidget(position_);
+    statusBar()->addPermanentWidget(mode_);
+    refresh();
+}
+MainWindow::~MainWindow() {
+    for (const auto &entry : views_)
+        if (entry.second.widget)
+            QObject::disconnect(entry.second.widget, nullptr, this, nullptr);
+    QObject::disconnect(tabs_, nullptr, this, nullptr);
+}
+QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
+                            const QKeySequence &key) {
+    auto *item = menu->addAction(title);
+    item->setObjectName(QStringLiteral("action-%1").arg(id));
+    item->setShortcut(key);
+    actions_.emplace(id, item);
+    connect(item, &QAction::triggered, this, [this, id] { send(id); });
+    return item;
+}
+ue_handle MainWindow::active() const {
+    const auto *widget = tabs_->currentWidget();
+    return widget ? widget->property("uniedit-view").toULongLong() : 0;
+}
+void MainWindow::send(uint64_t id, ue_handle handle) noexcept {
+    const auto status = guarded([&]() -> ue_status {
+        ue_event event{};
+        event.kind = UE_EVENT_ACTION;
+        event.arg0 = id;
+        if (id != UE_ACTION_CLOSE && id != UE_ACTION_NEW && id != UE_ACTION_OPEN) {
+            if (!handle)
+                handle = active();
+            const auto found = views_.find(handle);
+            if (found == views_.end())
+                return UE_STALE_HANDLE;
+            const auto &tab = found->second;
+            event.view_handle = handle;
+            event.document_id = tab.document;
+            event.revision = tab.revision;
+            event.window_generation = tab.generation;
+        }
+        return sink_(event);
+    });
+    if (status != UE_OK)
+        QApplication::beep();
+}
+void MainWindow::closeEvent(QCloseEvent *event) {
+    send(UE_ACTION_CLOSE);
+    event->ignore();
+}
+ue_status MainWindow::addView(ue_handle handle, uint64_t document, uint64_t revision,
+                              uint64_t generation, QWidget *widget) {
+    if (!handle || !document || !revision || !generation || !widget)
+        return UE_INVALID;
+    auto found = views_.find(handle);
+    if (found != views_.end())
+        return found->second.widget == widget && found->second.document == document
+                   ? UE_OK
+                   : UE_STALE_HANDLE;
+    if (tabs_->count() == std::numeric_limits<int>::max())
+        return UE_RESOURCE;
+    Tab tab;
+    tab.widget = widget;
+    tab.document = document;
+    tab.revision = revision;
+    tab.generation = generation;
+    tab.title = QStringLiteral("Без имени");
+    views_.emplace(handle, std::move(tab));
+    widget->setProperty("uniedit-view", QVariant::fromValue<qulonglong>(handle));
+    connect(widget, &QObject::destroyed, this, [this, handle] { removeView(handle); });
+    const int index = tabs_->addTab(widget, QStringLiteral("Без имени"));
+    tabs_->setCurrentIndex(index);
+    refresh();
+    return UE_OK;
+}
+void MainWindow::removeView(ue_handle handle) {
+    const auto found = views_.find(handle);
+    if (found == views_.end())
+        return;
+    const int index = tabs_->indexOf(found->second.widget);
+    views_.erase(found);
+    if (index >= 0)
+        tabs_->removeTab(index);
+    refresh();
+}
+void MainWindow::bindView(ue_handle handle, uint64_t revision, uint64_t generation) {
+    const auto found = views_.find(handle);
+    if (found == views_.end())
+        return;
+    found->second.revision = revision;
+    found->second.generation = generation;
+}
+void MainWindow::activateView(ue_handle handle) {
+    const auto found = views_.find(handle);
+    if (found != views_.end())
+        tabs_->setCurrentWidget(found->second.widget);
+}
+ue_status MainWindow::globalActions(uint64_t capabilities) {
+    if (capabilities & ~(bit(UE_ACTION_NEW) | bit(UE_ACTION_OPEN)))
+        return UE_INVALID;
+    global_ = capabilities;
+    refresh();
+    return UE_OK;
+}
+ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
+                                 const QByteArray &payload) {
+    const auto found = views_.find(handle);
+    if (found == views_.end())
+        return UE_STALE_HANDLE;
+    if (payload.size() < 32 || qFromLittleEndian<quint16>(payload.constData()) != 1)
+        return UE_INVALID;
+    const auto *p = reinterpret_cast<const unsigned char *>(payload.constData());
+    const auto flags = p[2], encoding = p[3], eol = p[4], mode = p[5];
+    if ((flags & ~31) || encoding < 1 || encoding > 7 || eol < 1 || eol > 3 || mode < 1 ||
+        mode > 3 || p[6] || p[7])
+        return UE_INVALID;
+    if (((flags & 16) && encoding > 3) || ((encoding == 2 || encoding == 3) && !(flags & 16)) ||
+        (mode == 1 && !(flags & 2)))
+        return UE_INVALID;
+    for (int i = 24; i < 32; i++)
+        if (p[i])
+            return UE_INVALID;
+    const uint64_t line = qFromLittleEndian<quint64>(p + 8),
+                   column = qFromLittleEndian<quint64>(p + 16);
+    if (((flags & 4) ? line == 0 : line != 0) || ((flags & 8) ? column == 0 : column != 0))
+        return UE_INVALID;
+    uint64_t allowed = 0;
+    for (const auto &entry : actions_)
+        if (entry.first != UE_ACTION_NEW && entry.first != UE_ACTION_OPEN &&
+            entry.first != UE_ACTION_CLOSE)
+            allowed |= bit(entry.first);
+    if (capabilities & ~allowed)
+        return UE_INVALID;
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString title = decoder(payload.sliced(32));
+    if (decoder.hasError() || title.contains(QChar(0)))
+        return UE_INVALID;
+    auto next = found->second;
+    next.title = title.isEmpty() ? QStringLiteral("Без имени") : title;
+    next.dirty = flags & 1;
+    next.readOnly = flags & 2;
+    next.capabilities = capabilities;
+    next.encoding = QString::fromLatin1(encodings[encoding]) +
+                    ((flags & 16) ? QStringLiteral(" BOM") : QString());
+    next.eol = QString::fromLatin1(endings[eol]);
+    next.position = QStringLiteral("Стр.: %1  Стлб.: %2")
+                        .arg((flags & 4) ? QString::number(line) : QStringLiteral("?"),
+                             (flags & 8) ? QString::number(column) : QStringLiteral("?"));
+    next.mode = mode == 1   ? QStringLiteral("Просмотр")
+                : mode == 2 ? QStringLiteral("Полный буфер")
+                            : QStringLiteral("Рабочее окно");
+    found->second = std::move(next);
+    const int index = tabs_->indexOf(found->second.widget);
+    if (index >= 0) {
+        auto caption = found->second.title;
+        caption.replace(QStringLiteral("&"), QStringLiteral("&&"));
+        tabs_->setTabText(index,
+                          caption + (found->second.dirty ? QStringLiteral(" *") : QString()));
+        tabs_->setTabToolTip(index, QStringLiteral("<qt>") + found->second.title.toHtmlEscaped() +
+                                        QStringLiteral("</qt>"));
+    }
+    refresh();
+    return UE_OK;
+}
+void MainWindow::refresh() {
+    const auto found = views_.find(active());
+    const Tab *tab = found == views_.end() ? nullptr : &found->second;
+    for (const auto &entry : actions_) {
+        const auto id = entry.first;
+        bool enabled =
+            id == UE_ACTION_CLOSE || (global_ & bit(id)) || (tab && (tab->capabilities & bit(id)));
+        if (tab && tab->readOnly && modifying(id))
+            enabled = false;
+        entry.second->setEnabled(enabled);
+    }
+    format_->setText(tab ? tab->encoding + QStringLiteral("  ") + tab->eol : QString());
+    position_->setText(tab ? tab->position : QString());
+    mode_->setText(tab ? tab->mode +
+                             (tab->readOnly ? QStringLiteral(" • Только чтение") : QString())
+                       : QString());
+    setWindowTitle(tab ? tab->title + (tab->dirty ? QStringLiteral(" *") : QString()) +
+                             QStringLiteral(" — UniEdit")
+                       : QStringLiteral("UniEdit"));
+}
+} // namespace uniedit

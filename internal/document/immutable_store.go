@@ -136,19 +136,32 @@ func (s *ImmutableStore) Piece(start, length uint64, utf8, lines Count) (Piece, 
 	return p, p.validate()
 }
 
-func OpenImmutableStore(ctx context.Context, pages *PageStore, backend PageBackend, ref PageRef) (*ImmutableStore, error) {
-	if ctx == nil || pages == nil || backend == nil {
-		return nil, ErrInvalid
+// LoadStoreDescriptor читает protected descriptor без открытия raw store.
+// Полная проверка bytes/hash остаётся у OpenImmutableStore/Verify и I/O owner.
+func LoadStoreDescriptor(ctx context.Context, pages *PageStore, ref PageRef) (StoreDescriptor, error) {
+	if ctx == nil || pages == nil {
+		return StoreDescriptor{}, ErrInvalid
 	}
 	page, err := pages.readPage(ctx, ref, 7)
 	if err != nil {
-		return nil, err
+		return StoreDescriptor{}, err
 	}
 	p := page[16:]
 	d := StoreDescriptor{ID: binary.LittleEndian.Uint64(p[:8]), Generation: binary.LittleEndian.Uint64(p[8:16]), Bytes: binary.LittleEndian.Uint64(p[16:24]), Kind: PieceKind(p[24]), Encoding: byteEncoding(p[25]), Seal: ref}
 	copy(d.Hash[:], p[32:64])
 	if d.ID == 0 || d.Generation == 0 || d.Bytes > math.MaxInt64 || (d.Kind != BasePiece && d.Kind != AddPiece) || encodingByte(d.Encoding) == 0 {
-		return nil, ErrCorruptPage
+		return StoreDescriptor{}, ErrCorruptPage
+	}
+	return d, nil
+}
+
+func OpenImmutableStore(ctx context.Context, pages *PageStore, backend PageBackend, ref PageRef) (*ImmutableStore, error) {
+	if ctx == nil || pages == nil || backend == nil {
+		return nil, ErrInvalid
+	}
+	d, err := LoadStoreDescriptor(ctx, pages, ref)
+	if err != nil {
+		return nil, err
 	}
 	size, err := backend.Size(ctx)
 	if err != nil {

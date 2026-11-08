@@ -128,6 +128,10 @@ func (h *History) Snapshot() HistorySnapshot {
 	defer h.mu.Unlock()
 	return h.state.Snapshot
 }
+
+// PreviousReference — сильная ссылка на голову перед последним Commit/undo/redo.
+func (h *History) PreviousReference() PageRef { return h.current().Previous }
+
 func (h *History) Reference() PageRef    { h.mu.Lock(); defer h.mu.Unlock(); return h.state.Ref }
 func (h *History) current() historyState { h.mu.Lock(); defer h.mu.Unlock(); return h.state }
 

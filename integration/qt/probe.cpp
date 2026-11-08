@@ -1,4 +1,4 @@
-//go:build integration
+// go:build integration
 
 #include "ScintillaEditBase.h"
 #include <QApplication>
@@ -24,9 +24,13 @@ uint64_t nowNS() {
 }
 ScintillaEditBase *findView(uint64_t handle) {
     const auto name = QStringLiteral("uniedit-editor-%1").arg(handle);
-    for (auto *widget : QApplication::topLevelWidgets())
+    for (auto *widget : QApplication::topLevelWidgets()) {
         if (widget->objectName() == name)
             return qobject_cast<ScintillaEditBase *>(widget);
+        if (auto *editor =
+                widget->findChild<ScintillaEditBase *>(name, Qt::FindChildrenRecursively))
+            return editor;
+    }
     return nullptr;
 }
 } // namespace

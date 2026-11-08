@@ -74,6 +74,8 @@ func sourceVolume(ctx context.Context, gate IOGate, file *nativeFile, path strin
 	switch uint64(stat.Type) {
 	case unix.PROC_SUPER_MAGIC, unix.SYSFS_MAGIC, unix.DEBUGFS_MAGIC, unix.SECURITYFS_MAGIC, 0x63677270:
 		return source.VirtualVolume, nil
+	case unix.BTRFS_SUPER_MAGIC:
+		return source.Btrfs, nil
 	case unix.EXT4_SUPER_MAGIC:
 		// ext2/3/4 имеют общий magic; write profile подтверждается mountinfo.
 		data, err := readKernelMetadata(ctx, gate, fmt.Sprintf("/proc/%d/mountinfo", unix.Getpid()))

@@ -71,6 +71,7 @@ type VolumeType string
 const (
 	NTFS          VolumeType = "NTFS"
 	Ext4          VolumeType = "ext4"
+	Btrfs         VolumeType = "Btrfs"
 	APFS          VolumeType = "APFS"
 	UnknownVolume VolumeType = "Unknown"
 	NetworkVolume VolumeType = "Network"
@@ -78,7 +79,7 @@ const (
 )
 
 func (volume VolumeType) Valid() bool {
-	return volume == NTFS || volume == Ext4 || volume == APFS || volume == UnknownVolume || volume == NetworkVolume || volume == VirtualVolume
+	return volume == NTFS || volume == Ext4 || volume == Btrfs || volume == APFS || volume == UnknownVolume || volume == NetworkVolume || volume == VirtualVolume
 }
 
 type Permissions struct {
@@ -183,6 +184,6 @@ func OpenFileSource(ctx context.Context, inspector Inspector, id uint64, input s
 }
 
 func (file FileSource) SupportsSafeSave() bool {
-	profile := file.Version.Identity.System == "Windows" && file.Volume == NTFS || file.Version.Identity.System == "Linux" && file.Volume == Ext4 || file.Version.Identity.System == "Darwin" && file.Volume == APFS
+	profile := file.Version.Identity.System == "Windows" && file.Volume == NTFS || file.Version.Identity.System == "Linux" && (file.Volume == Ext4 || file.Volume == Btrfs) || file.Version.Identity.System == "Darwin" && file.Volume == APFS
 	return file.Version.Validate() == nil && file.Permissions.Readable && file.Permissions.Writable && !file.LinksFollowed && file.LinkCount == 1 && profile
 }

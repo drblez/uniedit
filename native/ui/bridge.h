@@ -10,7 +10,12 @@ extern "C" {
 #define UE_NOEXCEPT
 #endif
 
-enum { UE_ABI_MAJOR = 1, UE_ABI_MINOR = 0, UE_MAX_PAYLOAD_BYTES = 256 * 1024, UE_QUEUE_CAPACITY = 4 };
+enum {
+    UE_ABI_MAJOR = 1,
+    UE_ABI_MINOR = 1,
+    UE_MAX_PAYLOAD_BYTES = 256 * 1024,
+    UE_QUEUE_CAPACITY = 4
+};
 typedef uint64_t ue_handle;
 typedef enum ue_status {
     UE_OK = 0,
@@ -41,7 +46,9 @@ typedef enum ue_command_kind {
     UE_CMD_BEGIN_PAGE = 14,
     UE_CMD_APPEND_FRAGMENT = 15,
     UE_CMD_FINISH_PAGE = 16,
-    UE_CMD_ACCEPT_EDIT = 17
+    UE_CMD_ACCEPT_EDIT = 17,
+    UE_CMD_SET_TAB_STATE = 18,
+    UE_CMD_GLOBAL_ACTIONS = 19
 } ue_command_kind;
 typedef enum ue_event_kind {
     UE_EVENT_ACK = 1,
@@ -59,21 +66,32 @@ typedef enum ue_action {
     UE_ACTION_COMMAND = 5,
     UE_ACTION_CLOSE = 6,
     UE_ACTION_NEXT_PAGE = 7,
-    UE_ACTION_PREVIOUS_PAGE = 8
+    UE_ACTION_PREVIOUS_PAGE = 8,
+    UE_ACTION_NEW = 9,
+    UE_ACTION_OPEN = 10,
+    UE_ACTION_SAVE_AS = 11,
+    UE_ACTION_COPY = 12,
+    UE_ACTION_CUT = 13,
+    UE_ACTION_PASTE = 14,
+    UE_ACTION_FIND = 15,
+    UE_ACTION_FIND_NEXT = 16,
+    UE_ACTION_REPLACE = 17,
+    UE_ACTION_CLOSE_TAB = 18
 } ue_action;
 
 typedef struct ue_abi_info {
-    uint32_t size, major, minor, request_bytes, event_bytes, handle_bytes, max_payload_bytes, queue_capacity;
+    uint32_t size, major, minor, request_bytes, event_bytes, handle_bytes, max_payload_bytes,
+        queue_capacity;
 } ue_abi_info;
 typedef struct ue_request {
     uint32_t size, major, kind, flags;
-    uint64_t request_id, view_handle, document_id, expected_revision, window_generation, payload_handle, arg0,
-        arg1;
+    uint64_t request_id, view_handle, document_id, expected_revision, window_generation,
+        payload_handle, arg0, arg1;
 } ue_request;
 typedef struct ue_event {
     uint32_t size, major, kind, status;
-    uint64_t sequence, request_id, view_handle, document_id, revision, window_generation, payload_handle,
-        arg0, arg1;
+    uint64_t sequence, request_id, view_handle, document_id, revision, window_generation,
+        payload_handle, arg0, arg1;
 } ue_event;
 
 ue_status ue_query_abi(ue_abi_info *info) UE_NOEXCEPT;
@@ -90,8 +108,9 @@ ue_status ue_app_show(ue_handle application) UE_NOEXCEPT;
 ue_status ue_app_quit(ue_handle application) UE_NOEXCEPT;
 ue_status ue_app_dispose(ue_handle application) UE_NOEXCEPT;
 
-// Submit копирует header и принадлежащий C++ payload до возврата; queued delivery.
-// Poll/payload-функции не обращаются к QWidget и допустимы вне GUI-потока.
+// Submit копирует header и принадлежащий C++ payload до возврата; queued
+// delivery. Poll/payload-функции не обращаются к QWidget и допустимы вне
+// GUI-потока.
 ue_status ue_submit(ue_handle application, const ue_request *request) UE_NOEXCEPT;
 ue_status ue_poll_event(ue_handle application, ue_event *event) UE_NOEXCEPT;
 

@@ -34,6 +34,7 @@ type ManifestSeal struct {
 	SHA256                       [32]byte
 }
 type ManifestResult struct {
+	Seal                           ManifestSeal
 	Header                         ManifestHeader
 	Complete                       bool
 	Committed, Rejected, Uncertain uint64
@@ -310,26 +311,12 @@ func ReadManifest(ctx context.Context, backend document.PageBackend, sink Manife
 	if size < manifestHeaderBytes || size > math.MaxInt64 {
 		return result, ErrManifestCorrupt
 	}
-	r := manifestReader{backend: backend, size: size}
-	var header [manifestHeaderBytes]byte
-	if err = r.read(ctx, header[:], 0); err != nil {
+	result.Header, err = ReadManifestHeader(ctx, backend)
+	if err != nil {
 		return result, err
 	}
-	if string(header[:4]) != "UESM" {
-		return result, ErrManifestCorrupt
-	}
-	if binary.LittleEndian.Uint16(header[4:6]) != 1 {
-		return result, ErrManifestSchema
-	}
-	digest := sha256.Sum256(header[:64])
-	if !equalHash(digest, header[64:]) {
-		return result, ErrManifestCorrupt
-	}
-	result.Header = ManifestHeader{Generation: binary.LittleEndian.Uint64(header[8:16]), Minor: binary.LittleEndian.Uint16(header[6:8])}
-	copy(result.Header.Extra[:], header[16:64])
-	if result.Header.Generation == 0 {
-		return result, ErrManifestCorrupt
-	}
+	r := manifestReader{backend: backend, size: size}
+	header := manifestHeader(result.Header)
 	fileHash := sha256.New()
 	_, _ = fileHash.Write(header[:])
 	var docHash hash.Hash
@@ -386,6 +373,9 @@ func ReadManifest(ctx context.Context, backend document.PageBackend, sink Manife
 			if damaged {
 				return result, ErrManifestCorrupt
 			}
+			_, _ = fileHash.Write(page[:])
+			result.Seal = ManifestSeal{Generation: result.Header.Generation, Documents: seenCommits, Bytes: size}
+			copy(result.Seal.SHA256[:], fileHash.Sum(nil))
 			result.Complete = true
 			return result, nil
 		}
@@ -458,9 +448,25 @@ func ReadManifest(ctx context.Context, backend document.PageBackend, sink Manife
 				}
 				continue
 			}
+			if validator, ok := sink.(interface {
+				ValidateDocument(context.Context, uint64) error
+			}); ok {
+				if err = validator.ValidateDocument(ctx, id); err != nil {
+					if ctx.Err() != nil {
+						return result, ctx.Err()
+					}
+					if err = reject(err); err != nil {
+						return result, err
+					}
+					continue
+				}
+			}
 			inDoc = false
 			if err = sink.CommitDocument(ctx, id); err != nil {
 				result.Uncertain++
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
 				continue
 			}
 			result.Committed++
@@ -480,4 +486,33 @@ func equalHashBytes(a, b []byte) bool {
 	var hash [sha256.Size]byte
 	copy(hash[:], a)
 	return equalHash(hash, b)
+}
+
+// ReadManifestHeader не пишет destination и не выделяет буфер на размер файла.
+// Unknown major проверяется до создания нового поколения при RewriteSession.
+func ReadManifestHeader(ctx context.Context, backend document.PageBackend) (ManifestHeader, error) {
+	if ctx == nil || backend == nil {
+		return ManifestHeader{}, document.ErrInvalid
+	}
+	var header [manifestHeaderBytes]byte
+	if err := readWALExact(ctx, backend, header[:], 0); err != nil {
+		return ManifestHeader{}, err
+	}
+	if string(header[:4]) != "UESM" {
+		return ManifestHeader{}, ErrManifestCorrupt
+	}
+	if binary.LittleEndian.Uint16(header[4:6]) != 1 {
+		return ManifestHeader{}, ErrManifestSchema
+	}
+	digest := sha256.Sum256(header[:64])
+	if !equalHash(digest, header[64:]) {
+		return ManifestHeader{}, ErrManifestCorrupt
+	}
+
+	result := ManifestHeader{Generation: binary.LittleEndian.Uint64(header[8:16]), Minor: binary.LittleEndian.Uint16(header[6:8])}
+	copy(result.Extra[:], header[16:64])
+	if result.Generation == 0 {
+		return ManifestHeader{}, ErrManifestCorrupt
+	}
+	return result, nil
 }

@@ -1,5 +1,6 @@
 #include "application.h"
 #include "bridge_internal.h"
+#include "main_window.h"
 #include "scintilla_view.h"
 
 #include <QApplication>
@@ -125,7 +126,22 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
             event.arg0 = uint64_t(payload.size());
             return UE_OK;
         }
-        return record->controller->execute(request, payload, event);
+        if (request.kind == UE_CMD_GLOBAL_ACTIONS) {
+            if (request.view_handle || request.document_id || request.expected_revision ||
+                request.window_generation || request.arg1 || !record->shell)
+                return UE_INVALID;
+            return static_cast<uniedit::MainWindow *>(record->shell.data())
+                ->globalActions(request.arg0);
+        }
+        const auto result = record->controller->execute(request, payload, event);
+        if (result == UE_OK) {
+            const auto synced = record->controller->syncShell(event.view_handle);
+            if (synced != UE_OK)
+                return synced;
+            if (request.kind == UE_CMD_SHOW_VIEW)
+                record->controller->activateTab(event.view_handle);
+        }
+        return result;
     });
     const auto published = uniedit::guarded([&]() -> ue_status {
         std::lock_guard<std::mutex> lock(record->eventMutex);
@@ -149,9 +165,7 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
 }
 } // namespace
 
-ue_handle uniedit::newHandle() noexcept {
-    return allocateHandle();
-}
+ue_handle uniedit::newHandle() noexcept { return allocateHandle(); }
 
 extern "C" ue_status ue_query_abi(ue_abi_info *info) noexcept {
     return uniedit::guarded([&]() -> ue_status {
@@ -163,7 +177,8 @@ extern "C" ue_status ue_query_abi(ue_abi_info *info) noexcept {
     });
 }
 
-extern "C" ue_status ue_payload_create(const uint8_t *bytes, uint64_t length, ue_handle *out) noexcept {
+extern "C" ue_status ue_payload_create(const uint8_t *bytes, uint64_t length,
+                                       ue_handle *out) noexcept {
     return uniedit::guarded([&]() -> ue_status {
         if (!out)
             return UE_INVALID;
@@ -184,8 +199,8 @@ extern "C" ue_status ue_payload_create(const uint8_t *bytes, uint64_t length, ue
     });
 }
 
-extern "C" ue_status ue_payload_read(ue_handle handle, uint64_t offset, uint8_t *out, uint64_t capacity,
-                                     uint64_t *written) noexcept {
+extern "C" ue_status ue_payload_read(ue_handle handle, uint64_t offset, uint8_t *out,
+                                     uint64_t capacity, uint64_t *written) noexcept {
     return uniedit::guarded([&]() -> ue_status {
         if (!written)
             return UE_INVALID;
@@ -351,6 +366,10 @@ extern "C" ue_status ue_app_show(ue_handle handle) noexcept {
                 return enqueueEvent(owner, event);
             });
         }
+        const auto attached = record->controller->attachShell(
+            static_cast<uniedit::MainWindow *>(record->shell.data()));
+        if (attached != UE_OK)
+            return attached;
         record->shell->show();
         return UE_OK;
     });
@@ -425,7 +444,8 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
             return UE_INVALID;
         if (request->major != UE_ABI_MAJOR)
             return UE_ABI_MISMATCH;
-        if (!request->request_id || request->kind < UE_CMD_BARRIER || request->kind > UE_CMD_ACCEPT_EDIT)
+        if (!request->request_id || request->kind < UE_CMD_BARRIER ||
+            request->kind > UE_CMD_GLOBAL_ACTIONS)
             return UE_INVALID;
         if (request->kind == UE_CMD_BARRIER && (request->flags || request->view_handle))
             return UE_INVALID;
@@ -434,7 +454,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
             return UE_INVALID;
         if (request->kind != UE_CMD_BARRIER && request->kind != UE_CMD_APPEND_PROJECTION &&
             request->kind != UE_CMD_APPEND_FRAGMENT && request->kind != UE_CMD_ACCEPT_EDIT &&
-            request->payload_handle)
+            request->kind != UE_CMD_SET_TAB_STATE && request->payload_handle)
             return UE_INVALID;
         const ue_request copied = *request;
         QByteArray payload;
@@ -459,7 +479,8 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
         bool queued = false;
         try {
             queued = QMetaObject::invokeMethod(
-                record->dispatcher.data(), [record, copied, payload] { execute(record, copied, payload); },
+                record->dispatcher.data(),
+                [record, copied, payload] { execute(record, copied, payload); },
                 Qt::QueuedConnection);
         } catch (...) {
             std::lock_guard<std::mutex> events(record->eventMutex);

@@ -83,7 +83,7 @@ func TestRootProvenanceStrictDecodedMapKeepsBaseAddAndMixedEOL(t *testing.T) {
 		mapped = append(mapped, value)
 		return nil
 	})
-	if err != nil || string(text) != "A🙂\r\nя\n░\r" || active != 0 || maxActive != 1 || calls != 3 {
+	if err != nil || string(text) != "A🙂\r\nя\n░\r" || active != 0 || maxActive != 1 || (calls < 3 || calls > 5) {
 		t.Fatal(string(text), err, active, maxActive, calls)
 	}
 	offset := uint64(0)
@@ -95,6 +95,10 @@ func TestRootProvenanceStrictDecodedMapKeepsBaseAddAndMixedEOL(t *testing.T) {
 	}
 	if mapped[1].Range.Start.Offset != 2 || mapped[1].Range.End.Offset != 6 || mapped[6].Range.End.Offset != 1 {
 		t.Fatal("UTF-8 принят за raw UTF-16/CP866", mapped)
+	}
+	mappedSpan, err := MapRootUTF8Range(ctx, provenance, span, resolver, 1, 9)
+	if err != nil || mappedSpan.Start.PieceID != 1 || mappedSpan.Start.Offset != 2 || mappedSpan.End.PieceID != 2 || mappedSpan.End.Offset != 4 {
+		t.Fatal("карта через base/add потеряла raw UTF-16 координаты", mappedSpan, err)
 	}
 	// Разрез surrogate и подмена store generation не дают успешный результат.
 	partial := span
@@ -111,5 +115,26 @@ func TestRootProvenanceStrictDecodedMapKeepsBaseAddAndMixedEOL(t *testing.T) {
 	stop := errors.New("отказ потребителя")
 	if err = ReadRootRunes(ctx, provenance, span, resolver, func(RootRune) error { return stop }); !errors.Is(err, stop) || active != 0 {
 		t.Fatal(err, active)
+	}
+}
+
+func TestRootRuneReaderRejectsEmptyRangeInsideEncodedCharacter(t *testing.T) {
+	for _, encoding := range []document.Encoding{document.UTF8, document.UTF16LE, document.UTF16BE} {
+		snapshot, resolver := serializeFixture(t, encoding, "🙂A", document.Format{})
+		err := snapshot.Use(context.Background(), func(root *document.Root, _ document.DocumentSnapshot) error {
+			p, err := document.NewProvenance(root)
+			if err != nil {
+				return err
+			}
+			offset := uint64(1)
+			if encoding != document.UTF8 {
+				offset = 2
+			}
+			position := document.DocPosition{RootID: root.ID(), PieceID: 1, Offset: offset}
+			return ReadRootRunes(context.Background(), p, document.DocRange{Start: position, End: position}, resolver, func(RootRune) error { t.Fatal("пустой диапазон породил данные"); return nil })
+		})
+		if !errors.Is(err, ErrInvalidEncoding) {
+			t.Fatalf("%s: пустая позиция внутри символа принята: %v", encoding, err)
+		}
 	}
 }

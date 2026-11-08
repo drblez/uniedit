@@ -38,3 +38,19 @@ type SaveTemp interface {
 	Sync(context.Context) error
 	Close(context.Context) error
 }
+
+// SaveEvidence передаётся в durable journal до изменения имён. Тексты путей
+// принадлежат локальному manifest и не предназначены для логов/метрик.
+type SaveEvidence struct {
+	OperationID                  uint64
+	Destination, Temp, Backup    string
+	Stage                        SaveStage
+	Options                      SaveOptions
+	TempIdentity, BackupIdentity source.FileIdentity
+	TempBytes                    uint64
+	TempSHA256                   [32]byte
+	Armed                        bool
+}
+type SaveRecorder interface {
+	RecordSave(context.Context, SaveEvidence) error
+}

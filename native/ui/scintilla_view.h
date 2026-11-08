@@ -12,6 +12,7 @@
 class ScintillaEditBase;
 namespace uniedit {
 struct BrowseDocument;
+class MainWindow;
 using NativeEventSink = std::function<ue_status(ue_event)>;
 struct NativeEventChannel {
     NativeEventSink sendEvent;
@@ -47,9 +48,15 @@ class NativeController final {
     ~NativeController();
     ue_status execute(const ue_request &request, const QByteArray &payload, ue_event &reply);
     bool empty() const;
+    ue_status attachShell(MainWindow *shell);
+    ue_status syncShell(ue_handle handle);
+    void activateTab(ue_handle handle);
 
   private:
+    QPointer<MainWindow> shell_;
     QThread *thread_;
+    ue_status updateTab(const ue_request &request, const QByteArray &payload);
+
     NativeEventChannel channel_;
     std::unordered_map<ue_handle, std::unique_ptr<NativeDocument>> views_;
     std::unordered_map<ue_handle, std::unique_ptr<BrowseDocument>> browse_;

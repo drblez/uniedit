@@ -51,10 +51,10 @@ CancelledBeforePublish; неопределённые участники удер
 мог состояться. Ошибки не выводят исходный PathError/текст panic.
 
 Это модельный fault adapter, не native ReplaceFileW/Unix adapter acceptance.
-Файловые реализации T050/T051, durable manifest и привязка pinned root к GUI
-ожидают своих задач. T052 пока содержит ядро state machine и остаётся открытой.
+Unix-реализация T050 проверена ниже; Windows T051, durable save manifest
+и привязка pinned root к GUI ожидают своих задач. T052 пока содержит ядро state machine и остаётся открытой.
 
-## T042/T044–T046 — ядро recovery в работе
+## Проверки основы recovery до завершения T046/T047
 
 Base preparation читает и пишет порциями ≤64 КиБ, строго декодирует вход,
 считает UTF-8/EOL и сверяет две потоковые SHA-256 копии с metadata до/после.
@@ -80,9 +80,9 @@ Doc/history publication reservation не удерживает mutex во вре�
 Commit оставляет текущий root прежним, включает ProtectionFailed, запрещает retry
 и позволяет отдельное обследование/replay варианта, без записи user source.
 
-Проверка модального QDialog >5 с и порогов защиты добавлена ниже. Полная
-generation/catalogue recovery остаётся в реализации. T044–T046 пока не закрываются: продуктовая привязка
-owner pins, durable manifest, replay verification и compaction ещё не завершены.
+Проверка модального QDialog >5 с и порогов защиты добавлена ниже.
+Generation/catalogue recovery и compaction завершены в T046; результаты ниже.
+Продуктовая привязка к запуску/закрытию приложения остаётся в задачах US1.
 
 Дополнительные safety regressions: Save As атомарно меняет SourceID и savepoint,
 поздний Save прежнего SourceID получает Stale и не очищает dirty новой привязки.
@@ -101,8 +101,8 @@ status: 4 с — backpressure, 5 с — ProtectionFailed; его не блоки
 Sync error/panic не продвигает DurableSequence и не вызывает retry; panic содержит
 безопасный trace. В настоящий offscreen QDialog (≈5102,7 мс) durable point пришла
 через ≈1006,7 мс, пока диалог был открыт. Go/Qt tests с race — PASS; timing под
-race не является release performance. T048 остаётся открытой до привязки общего
-State coordinator, action gate и native очереди/статуса в приложении.
+race не является release performance. T048 завершена; привязка общего
+State coordinator, action gate и native очереди/статуса — в T055/T060.
 
 Session manifest framing: schema 1, 96-byte header, 512-byte pages, SHA-256
 страниц/документа/сеанса. Поля передаются кусками ≤448 bytes с I/O buffer 64 КиБ;
@@ -110,9 +110,9 @@ Session manifest framing: schema 1, 96-byte header, 512-byte pages, SHA-256
 сохраняются; opaque поле >1 МиБ round-trip побайтно совпадает. Ошибка первого
 элемента локализуется, второй остаётся доступным. Unknown major не переписывается,
 все byte cuts хвоста сохраняют целый document prefix. Fuzz reader 6833 executions
-за ≈11 с — PASS. T047 пока содержит framing: typed root/history/position/preferences
-binding, resource checks при открытии source paths и atomic generation publication
-ещё не завершены. Форматный Complete не означает готовность всех recovery объектов.
+за ≈11 с — PASS. T047 дополнена typed reader/rewrite и проверкой root/positions
+(результаты ниже). Форматный Complete не означает готовность recovery объектов,
+открытие пользовательских путей или публикацию выбора активного поколения.
 
 Readonly recovery PageStore читает целые страницы при неполном хвосте, отражает
 TailBytes, отклоняет Write/Sync и не меняет исходный файл. History.WalkRoots
@@ -134,3 +134,127 @@ root/history/savepoint, recovery generation/WAL/durable seq, source version,
 revision/root согласованность View, dirty/savepoint, BOM/encoding/EOL и reserved
 bits. Эта metadata не создаёт второй текстовый root. Typed state round-trip
 прошёл; source path materialization/admission и generation publisher ещё в работе.
+
+## Продолжение реализации 2026-11-08: T040, T043–T045, T048–T049
+
+Задачи отмечены сразу после проверки соответствующих компонентов. T040 дополнена
+контрактом copy/cut/paste, Ctrl+A/Save всего root, undo/redo и Full/Windowed:
+`go test -tags integration ./integration -run '^TestEditor' -count=1` — код 0.
+Это контракт общей модели; реальный clipboard/клавиши/GUI Save остаются в T061.
+
+T043: воспроизведён и исправлен приём пустой позиции внутри UTF-8/UTF-16 символа.
+Provenance.CheckRange проверяет обе координаты до потребления текста;
+MapRootUTF8Range переводит относительные UTF-8 offsets потоково без полного индекса
+и таблицы на весь документ. Проверены все семь кодировок, base/add, mixed EOL,
+суррогаты, stale, отмена и диапазон за концом. `go test ./internal/document
+./internal/source -count=1` — код 0, включая сериализацию T049 с BOM/EOL.
+
+T044: проверки автономной базы/отмены/ошибок и root snapshot выполнены повторно
+через реальные worker-процессы; после удаления источника защищённый текст доступен.
+T045: WAL/Journal Commit, undo/redo и неопределённый исход проверены интеграционно;
+DurableSeq продвигается только после Sync. Целевые Go-наборы — код 0.
+
+T048: controlled-clock пороги и ошибки flusher — код 0. Интеграция с настоящим
+Qt offscreen modal dialog выполнена повторно: `go test -tags integration
+./integration/qt -run 'Test.*Modal' -count=1` — код 0, диалог открыт более 5 секунд.
+Все запуски — на текущем хосте. Полная реализация US1/приёмка P1 не завершена;
+GUI/Save интеграция остаётся открытой. Результаты T046/T047 приведены ниже.
+
+## T050 — Unix save-адаптер на текущем Btrfs-хосте
+
+T050 отмечена после проверки. OpenUnixSave реализует SaveBackend с разрешением
+на каждый syscall, capability родительского каталога, ограниченными 64-КиБ
+чтениями/записями, кооперативным flock, сверкой identity/metadata/full hash.
+Temp создаётся O_EXCL/NOFOLLOW рядом с назначением; Sync/Close проверяются.
+Unix rename существующего и link+unlink нового файла не имеют truncate/fallback.
+Backup — отдельная проверенная и синхронизированная копия, не hardlink: прежний
+внешний fd не может изменить её после замены. Итог проверяется повторным чтением,
+Sync каталога и durable записью стадии через обязательный SaveRecorder.
+Сам durable recorder и пользовательское подключение остаются в T052/T055.
+
+Сохраняются поддержанные mode/uid/gid. Hardlink, symlink, set-id, чужой owner,
+неизвестный том и расширенные ACL/xattrs отклоняются до публикации с Save As;
+неподдержанную metadata адаптер не удаляет молча. Ошибка/неопределённый исход
+не удаляет temp/backup/evidence. Close закрывает владельцев без удаления файлов.
+
+Проверки на локальной Btrfs (fixtures в build/, не tmpfs /tmp):
+
+```sh
+. build/env.sh
+UNIEDIT_TEST_LOCAL_DIR="$PWD/build" go test -tags integration ./integration -run 'Test(UnixSave|LinuxSave)' -count=1
+UNIEDIT_TEST_LOCAL_DIR="$PWD/build" go test -race -tags integration ./integration -run 'Test(UnixSave|LinuxSave|Compaction|Editor)' -count=1
+```
+
+Код 0. Проверены существующий/новый Unicode-путь, права 0640/0600, no-clobber,
+конфликт версии/прав, Sync temp/каталога, отказ/потеря ответа rename, отказ journal
+перед публикацией, symlink/hardlink/xattrs и независимость backup от старого writer.
+Дополнительно проверено отклонение tmpfs до создания temp. Linux mountinfo-тесты
+проверяют device ID, границы компонентов, вложенные mount и escaped paths.
+
+Go-часть Unix save-адаптера успешно скомпилирована для Darwin/arm64 без CGO;
+полный platform package требует существующий cgo memory_darwin.go и macOS SDK.
+Windows worker package скомпилирован с CGO=0. Это не нативные запуски других ОС
+и не полная кросс-сборка GUI; обязательный стенд — текущий Linux-хост.
+
+## T053 — оболочка и вкладки Qt
+
+T053 отмечена после normal/ASan+LSan/UBSan и реального Go/Qt прогона. MainWindow
+содержит меню, toolbar, вкладки и status кодировки/BOM/EOL/позиции/режима/dirty.
+Доступность действий задаётся Go capabilities; не подключённые операции не
+показываются как готовые. Native undo остаётся отключён. Полный Scintilla показывает
+номера и текущую строку; width номера вычисляется из счётчика строк без прохода
+по тексту. В Windowed локальные номера не выдаются за глобальные; глобальные
+строковые метки/навигация подключаются последующими задачами.
+
+CloseTab отправляет view/document/revision/generation и сохраняет QWidget до
+подтверждённого DisposeView. Подтверждение удаляет только выбранную вкладку;
+остальные и оболочка остаются. Закрытие приложения — отдельное глобальное событие.
+Контроллер удерживает тот же native handle при встраивании редактора во вкладку.
+
+C ABI 1.1 добавляет SetTabState/GlobalActions без изменения прежних структур.
+Status header схемы 1 — 32 bytes и UTF-8 title; line/column uint64, unknown явен.
+Проверены семь кодировок через Go/C ABI, координата >2^63, readonly actions,
+устаревшая revision, invalid encoding/UTF-8/flags/reserved/mode и capabilities.
+Названия вкладок экранируют mnemonic &, tooltip — HTML; путь не исполняется.
+
+Native общая регрессия: **63 passed, 0 failed, 0 skipped** в normal,
+ASan+LSan и UBSan. Go/Qt integration с race — код 0, 46,397 с при одновременной
+сборке sanitizer-наборов; это функциональный прогон, не измерение SC.
+Первый прогон обнаружил устаревший test driver: редактор искался только среди
+окон верхнего уровня. Драйвер теперь находит виджет внутри вкладки; повторный
+полный Qt integration с 64-МиБ root/Full→Windowed→Full/undo/redo и modal WAL прошёл.
+Системный ввод/IME/GPU и полный пользовательский редактор этим не подтверждаются.
+
+T046: RecoverRootHistory проверяет автономные stores, граф метаданных и только
+полный префикс WAL, пишет отдельный draft и не меняет исходники. Persistent AVL
+catalogue (StoreID, generation) заменяет полный RAM список stores. Compaction
+сохраняет PageRef/RootID, checkpoint manifest и новый WAL; Generations защищает
+физические pins, stale переключение, uncertain публикацию и Wait перед GC.
+Набор TestGenerations/RecoverRootHistory/RecoveryGraph/RecoveryMetadataClone/
+Compaction/StoreCatalogue прошёл go test -race на текущем хосте.
+
+T047: ReadSession/RewriteSession сохраняют совместимые minor/Extra/unknown fields
+через дисковый spool, проверяют state/preferences/root/history/Unicode positions
+перед Commit. Ошибка элемента локализована, unknown major не вызывает запись.
+Проверены 2049 документов, поля по 2 МиБ, Sync/short write/порча scratch/output,
+Cancel, resource refusal и реальные raw stores. Unit/race и интеграционный тест
+SessionRoot — PASS. Формат и границы описаны в docs/storage/session-v1.md.
+
+T054 в работе, checkbox оставлен открытым. Добавлены ParseArguments (--read-only,
+--, help/version/runtime-check и коды 0/1/2) и индекс OpenDocuments. Реальный
+worker проверяет источник; hardlink/другое имя того же FileIdentity активирует
+прежний DocumentID, pending подготовка возвращает Busy, внешний новый inode под
+прежним именем становится новым источником. Отмена не резервирует вкладку;
+read-only/dirty/history открытого буфера повторным запросом не меняются. Unit/race
+и интеграционный тест с реальным worker — PASS. QFileDialog/drag-drop, связь
+аргументов с запуском и полный пользовательский open ещё не реализованы.
+
+Итог проверки этого приращения на текущем Linux-хосте: go test ./..., go vet
+./..., go tool staticcheck ./..., go test -race ./..., integration vet/staticcheck
+— PASS после последних изменений. Полный integration race с worker/fixtures/Qt —
+PASS; новые OpenDocuments и progress/recovery/session проверки дополнительно
+пройдены с race. FuzzManifestReader: 48 472 прогона за ≈6 с, PASS.
+GUI пересобрана с -a для актуального native static archive; --check-runtime с
+изолированным offscreen окружением — код 0. Native: 63/0/0 в каждом из обычного,
+ASan/LSan и UBSan наборов (passed/failed/skipped); native код после этого не менялся.
+Текущая отметка tasks.md: 51/147; T054 и полная приёмка US1 не завершены.

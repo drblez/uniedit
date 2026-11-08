@@ -69,6 +69,13 @@ func ReplayWAL(ctx context.Context, backend document.PageBackend, sink WALSink) 
 	if err != nil {
 		return result, err
 	}
+	if receiver, ok := sink.(interface {
+		BeginBase(context.Context, WALBase) error
+	}); ok {
+		if err = receiver.BeginBase(ctx, base); err != nil {
+			return result, err
+		}
+	}
 	result.Base = base
 	result.Last = WALRecord{Sequence: base.Sequence, Revision: base.Revision, BeforeRoot: base.Root, AfterRoot: base.Root, History: base.History}
 	result.CommittedBytes = walHeaderBytes

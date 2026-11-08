@@ -267,7 +267,7 @@ func TestSlowConsumerBackpressuresWithoutCancellingOrTotalDeadline(t *testing.T)
 }
 
 func TestSupervisorAllFileKindsRetainUninterruptibleOwner(t *testing.T) {
-	for _, kind := range []platform.CallKind{platform.OpenCall, platform.StatCall, "Enumerate", platform.PermissionsCall, platform.ReadCall, platform.WriteCall, platform.SyncCall, platform.CloseCall, platform.RenameCall, platform.LinkCall, platform.ReplaceFileCall} {
+	for _, kind := range []platform.CallKind{platform.OpenCall, platform.StatCall, "Enumerate", platform.PermissionsCall, platform.ReadCall, platform.WriteCall, platform.SyncCall, platform.CloseCall, platform.RenameCall, platform.LinkCall, platform.UnlinkCall, platform.ReplaceFileCall} {
 		t.Run(string(kind), func(t *testing.T) {
 			p := simulatedChild(true)
 			p.callKind = kind

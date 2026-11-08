@@ -56,7 +56,7 @@ func (k MessageKind) valid() bool {
 }
 func validIOKind(kind string) bool {
 	switch kind {
-	case "Open", "Stat", "Enumerate", "Permissions", "ReadAt", "WriteAt", "Sync", "Close", "Rename", "Link", "ReplaceFile", "Space", "Mkdir", "SystemInfo":
+	case "Open", "Stat", "Enumerate", "Permissions", "ReadAt", "WriteAt", "Sync", "Close", "Rename", "Link", "Unlink", "ReplaceFile", "Space", "Mkdir", "SystemInfo":
 		return true
 	}
 	return false

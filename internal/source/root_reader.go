@@ -34,12 +34,29 @@ func checkResolvedPiece(store *document.ImmutableStore, piece document.Piece) er
 	return nil
 }
 
+func checkRootRange(ctx context.Context, provenance *document.Provenance, span document.DocRange, resolver PieceResolver) error {
+	if ctx == nil || provenance == nil || resolver == nil {
+		return document.ErrInvalid
+	}
+	return provenance.CheckRange(ctx, span, func(ctx context.Context, piece document.Piece, offset uint64) error {
+		return resolver.WithPiece(ctx, piece, func(store *document.ImmutableStore) error {
+			if err := checkResolvedPiece(store, piece); err != nil {
+				return err
+			}
+			return CheckPieceBoundary(ctx, store, piece, offset)
+		})
+	})
+}
+
 // ReadRootRunes потоково декодирует исходные raw ranges того же root, не создавая
 // второго дерева/полного массива отображения. Callback синхронен; его результат
 // остаётся draft до успешного завершения всего прохода. Бюджет I/O — 64 КиБ.
 func ReadRootRunes(ctx context.Context, provenance *document.Provenance, span document.DocRange, resolver PieceResolver, emit func(RootRune) error) error {
 	if ctx == nil || provenance == nil || resolver == nil || emit == nil {
 		return document.ErrInvalid
+	}
+	if err := checkRootRange(ctx, provenance, span, resolver); err != nil {
+		return err
 	}
 	var buffer [64 << 10]byte
 	utf8Offset := uint64(0)

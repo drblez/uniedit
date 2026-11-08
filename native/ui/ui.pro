@@ -15,3 +15,6 @@ SOURCES += $$PWD/application.cpp
 INCLUDEPATH += $$PWD $$PWD/../../third_party/scintilla/include $$PWD/../../third_party/scintilla/qt/ScintillaEditBase
 
 INCLUDEPATH += $$PWD/../../third_party/scintilla/src
+
+HEADERS += $$PWD/main_window.h
+SOURCES += $$PWD/main_window.cpp

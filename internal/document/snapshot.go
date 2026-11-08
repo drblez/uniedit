@@ -9,6 +9,8 @@ import (
 var ErrSnapshotClosed = errors.New("снимок документа освобождён")
 
 type SnapshotReferences struct {
+	// Storage различает физические поколения с одинаковыми PageRef/RootID.
+	Storage       *PageStore
 	DocumentID    DocumentID
 	Root, History PageRef
 }
@@ -47,7 +49,7 @@ func FreezeRoot(ctx context.Context, doc *Document, root *Root, history *History
 	if !matches(state, head) {
 		return nil, ErrStale
 	}
-	refs := SnapshotReferences{DocumentID: state.ID, Root: root.Reference(), History: head.Ref}
+	refs := SnapshotReferences{Storage: root.store, DocumentID: state.ID, Root: root.Reference(), History: head.Ref}
 	// Retainer может проверять generation: pin берётся вне Document/History mutex.
 	lease, err := retainer.PinSnapshot(ctx, refs)
 	if err != nil {

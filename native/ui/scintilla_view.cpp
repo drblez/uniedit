@@ -3,6 +3,7 @@
 #include "big_file_view.h"
 #include "bridge_internal.h"
 #include "edit_events.h"
+#include "main_window.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -21,6 +22,17 @@ namespace {
 bool nativeRange(uint64_t n) { return n <= uint64_t(std::numeric_limits<sptr_t>::max()); }
 bool modeValid(uint32_t mode) { return mode == UE_FULL || mode == UE_WINDOWED; }
 
+void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode) {
+    if (mode != UE_FULL) {
+        editor->send(SCI_SETMARGINWIDTHN, 0, 0);
+        return;
+    }
+    const QByteArray sample(
+        QByteArray::number(qlonglong(editor->send(SCI_GETLINECOUNT))).size() + 1, '9');
+    editor->send(SCI_SETMARGINWIDTHN, 0,
+                 editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData()));
+}
+
 class Editor final : public ScintillaEditBase {
   public:
     Editor(NativeDocument *document, NativeEventChannel channel)
@@ -30,6 +42,10 @@ class Editor final : public ScintillaEditBase {
         resize(960, 640);
         send(SCI_SETCODEPAGE, SC_CP_UTF8);
         send(SCI_SETUNDOCOLLECTION, false);
+        send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
+        lineNumberMargin(this, document->mode);
+        send(SCI_SETCARETLINEVISIBLE, true);
+        send(SCI_SETCARETLINEBACK, 0xf0f0f0);
         send(SCI_SETREADONLY, true);
         setAcceptDrops(true);
         edits_ = std::make_unique<EditEvents>(this, *document, std::move(channel));
@@ -56,8 +72,8 @@ class Editor final : public ScintillaEditBase {
             const auto position = query == Qt::ImCursorRectangle ? caret : anchor;
             const auto line = send(SCI_LINEFROMPOSITION, uptr_t(position));
             return QRect(int(send(SCI_POINTXFROMPOSITION, 0, position)),
-                         int(send(SCI_POINTYFROMPOSITION, 0, position)), int(send(SCI_GETCARETWIDTH)),
-                         int(send(SCI_TEXTHEIGHT, uptr_t(line))));
+                         int(send(SCI_POINTYFROMPOSITION, 0, position)),
+                         int(send(SCI_GETCARETWIDTH)), int(send(SCI_TEXTHEIGHT, uptr_t(line))));
         }
         if (query != Qt::ImSurroundingText && query != Qt::ImCursorPosition &&
             query != Qt::ImAnchorPosition && query != Qt::ImCurrentSelection &&
@@ -142,12 +158,13 @@ class Editor final : public ScintillaEditBase {
             event->accept();
             return;
         }
-        const bool editingKey = event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete ||
-                                event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter ||
-                                event->key() == Qt::Key_Tab ||
-                                (!event->text().isEmpty() && event->text()[0].isPrint() &&
-                                 (!(event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier)) ||
-                                  (event->modifiers() & Qt::AltModifier)));
+        const bool editingKey =
+            event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete ||
+            event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter ||
+            event->key() == Qt::Key_Tab ||
+            (!event->text().isEmpty() && event->text()[0].isPrint() &&
+             (!(event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier)) ||
+              (event->modifiers() & Qt::AltModifier)));
         if (!editingKey) {
             ScintillaEditBase::keyPressEvent(event);
             return;
@@ -171,10 +188,10 @@ class Editor final : public ScintillaEditBase {
             if (edits_->ready()) {
                 const auto caret = send(SCI_GETCURRENTPOS);
                 if (event->replacementStart() || event->replacementLength()) {
-                    const auto start =
-                        send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(caret), event->replacementStart());
-                    const auto end =
-                        send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(start), event->replacementLength());
+                    const auto start = send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(caret),
+                                            event->replacementStart());
+                    const auto end = send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(start),
+                                          event->replacementLength());
                     if (start < 0 || end < start) {
                         event->ignore();
                         return;
@@ -217,7 +234,8 @@ class Editor final : public ScintillaEditBase {
             event->ignore();
     }
     void contextMenuEvent(QContextMenuEvent *event) override {
-        // Меню приложения будет использовать те же команды Go, native Undo/Save нет.
+        // Меню приложения будет использовать те же команды Go, native Undo/Save
+        // нет.
         event->accept();
     }
     void closeEvent(QCloseEvent *event) override {
@@ -288,10 +306,88 @@ NativeController::~NativeController() {
         delete entry.second->widget.data();
 }
 bool NativeController::empty() const { return views_.empty() && browse_.empty(); }
+ue_status NativeController::attachShell(MainWindow *shell) {
+    shell_ = shell;
+    for (const auto &entry : views_) {
+        const auto status = syncShell(entry.first);
+        if (status != UE_OK)
+            return status;
+    }
+    for (const auto &entry : browse_) {
+        const auto status = syncShell(entry.first);
+        if (status != UE_OK)
+            return status;
+    }
+    return UE_OK;
+}
+void NativeController::activateTab(ue_handle handle) {
+    if (shell_)
+        shell_->activateView(handle);
+}
+ue_status NativeController::syncShell(ue_handle handle) {
+    if (!shell_ || !handle)
+        return UE_OK;
+    const auto edit = views_.find(handle);
+    if (edit != views_.end() && edit->second->editor) {
+        const auto &doc = *edit->second;
+        const auto status = shell_->addView(handle, doc.documentID, doc.projectedRevision,
+                                            doc.windowGeneration, doc.editor);
+        if (status != UE_OK)
+            return status;
+        shell_->bindView(handle, doc.projectedRevision, doc.windowGeneration);
+        return UE_OK;
+    }
+    const auto browse = browse_.find(handle);
+    if (browse != browse_.end() && browse->second->widget) {
+        const auto &doc = *browse->second;
+        const auto status = shell_->addView(handle, doc.documentID, doc.binding.revision,
+                                            doc.binding.generation, doc.widget);
+        if (status != UE_OK)
+            return status;
+        shell_->bindView(handle, doc.binding.revision, doc.binding.generation);
+        return UE_OK;
+    }
+    shell_->removeView(handle);
+    return UE_OK;
+}
+ue_status NativeController::updateTab(const ue_request &request, const QByteArray &payload) {
+    if (!shell_)
+        return UE_BUSY;
+    if (payload.size() < 32)
+        return UE_INVALID;
+    const auto mode = static_cast<unsigned char>(payload[5]);
+    const auto edit = views_.find(request.view_handle);
+    if (edit != views_.end()) {
+        const auto &doc = *edit->second;
+        if (mode != (doc.mode == UE_FULL ? 2 : 3))
+            return UE_INVALID;
+        if (request.document_id != doc.documentID)
+            return UE_STALE_HANDLE;
+        if (doc.loading || request.expected_revision != doc.projectedRevision ||
+            request.window_generation != doc.windowGeneration)
+            return UE_STALE_REVISION;
+    } else {
+        const auto browse = browse_.find(request.view_handle);
+        if (browse == browse_.end())
+            return UE_STALE_HANDLE;
+        const auto &doc = *browse->second;
+        if (mode != 1)
+            return UE_INVALID;
+        if (request.document_id != doc.documentID)
+            return UE_STALE_HANDLE;
+        if (doc.loading || request.expected_revision != doc.binding.revision ||
+            request.window_generation != doc.binding.generation)
+            return UE_STALE_REVISION;
+    }
+    if (request.arg1)
+        return UE_INVALID;
+    return shell_->applyState(request.view_handle, request.arg0, payload);
+}
 
 ue_status NativeController::create(const ue_request &request, ue_event &reply) {
     if (request.view_handle || !request.document_id || !request.expected_revision ||
-        !request.window_generation || !request.arg0 || !modeValid(request.flags) || request.payload_handle)
+        !request.window_generation || !request.arg0 || !modeValid(request.flags) ||
+        request.payload_handle)
         return UE_INVALID;
     auto document = std::make_unique<NativeDocument>();
     document->handle = newHandle();
@@ -302,7 +398,8 @@ ue_status NativeController::create(const ue_request &request, ue_event &reply) {
     document->windowGeneration = request.window_generation;
     document->mode = ue_projection(request.flags);
     document->windowMap = {request.arg0, request.expected_revision, request.window_generation, 0};
-    // Сначала резервируем registry, затем создаём widget: при bad_alloc нет orphan.
+    // Сначала резервируем registry, затем создаём widget: при bad_alloc нет
+    // orphan.
     const auto handle = document->handle;
     views_.emplace(handle, std::move(document));
     try {
@@ -315,9 +412,12 @@ ue_status NativeController::create(const ue_request &request, ue_event &reply) {
     return UE_OK;
 }
 
-ue_status NativeController::execute(const ue_request &request, const QByteArray &payload, ue_event &reply) {
+ue_status NativeController::execute(const ue_request &request, const QByteArray &payload,
+                                    ue_event &reply) {
     if (QThread::currentThread() != thread_)
         return UE_WRONG_THREAD;
+    if (request.kind == UE_CMD_SET_TAB_STATE)
+        return updateTab(request, payload);
     if (request.kind == UE_CMD_CREATE_EDITOR)
         return create(request, reply);
     if (request.kind == UE_CMD_CREATE_BROWSE)
@@ -343,11 +443,13 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         if (length != uint64_t(editor->send(SCI_GETLENGTH)))
             return UE_INVALID;
         static_cast<Editor *>(editor)->resolveProposal();
-        document.windowMap = {request.arg1, request.expected_revision, request.window_generation, length};
+        document.windowMap = {request.arg1, request.expected_revision, request.window_generation,
+                              length};
         document.projectedRevision = request.expected_revision;
         document.windowGeneration = request.window_generation;
         document.pendingSeq = 0;
         document.provisionalEdit = false;
+        lineNumberMargin(editor, document.mode);
         reply.arg0 = document.lastNativeSeq;
         reply.arg1 = length;
         return UE_OK;
@@ -375,8 +477,10 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         document.failedProjection = false;
         document.inputEnabled = false;
         document.provisionalEdit = false;
-        document.staged = {request.arg0, request.expected_revision, request.window_generation, request.arg1};
+        document.staged = {request.arg0, request.expected_revision, request.window_generation,
+                           request.arg1};
         document.stagedMode = ue_projection(request.flags);
+        editor->send(SCI_SETMARGINWIDTHN, 0, document.stagedMode == UE_FULL ? 72 : 0);
         document.loaded = 0;
         document.utf8Remaining = 0;
         document.utf8Low = 0x80;
@@ -384,7 +488,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         return UE_OK;
     }
     const auto &binding = document.loading ? document.staged : document.windowMap;
-    if (request.expected_revision != binding.revision || request.window_generation != binding.generation)
+    if (request.expected_revision != binding.revision ||
+        request.window_generation != binding.generation)
         return UE_STALE_REVISION;
     if (request.kind == UE_CMD_APPEND_PROJECTION) {
         if (!document.loading || document.failedProjection || request.arg0 != document.loaded ||
@@ -420,6 +525,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         document.windowGeneration = binding.generation;
         document.loading = false;
         editor->send(SCI_EMPTYUNDOBUFFER);
+        lineNumberMargin(editor, document.mode);
         reply.arg0 = document.lastNativeSeq;
         return UE_OK;
     }
@@ -437,6 +543,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
             reply.arg0 = --document.references;
             return UE_OK;
         }
+        if (shell_)
+            shell_->removeView(request.view_handle);
         delete editor;
         views_.erase(found);
         return UE_OK;
@@ -460,15 +568,17 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         return UE_OK;
     }
     if (request.kind == UE_CMD_SET_SELECTION) {
-        if (request.arg0 > binding.length || request.arg1 > binding.length || !nativeRange(request.arg0) ||
-            !nativeRange(request.arg1))
+        if (request.arg0 > binding.length || request.arg1 > binding.length ||
+            !nativeRange(request.arg0) || !nativeRange(request.arg1))
             return UE_INVALID;
         // Позиции предварительно получены Go через WindowMap этой же generation.
-        if (uint64_t(editor->send(SCI_POSITIONBEFORE, request.arg0 + (request.arg0 < binding.length))) !=
+        if (uint64_t(
+                editor->send(SCI_POSITIONBEFORE, request.arg0 + (request.arg0 < binding.length))) !=
                 request.arg0 &&
             request.arg0 < binding.length)
             return UE_INVALID;
-        if (uint64_t(editor->send(SCI_POSITIONBEFORE, request.arg1 + (request.arg1 < binding.length))) !=
+        if (uint64_t(
+                editor->send(SCI_POSITIONBEFORE, request.arg1 + (request.arg1 < binding.length))) !=
                 request.arg1 &&
             request.arg1 < binding.length)
             return UE_INVALID;
@@ -495,15 +605,16 @@ ue_status NativeController::createBrowse(const ue_request &request, ue_event &re
     browse_.emplace(handle, std::move(document));
     try {
         auto *record = browse_.at(handle).get();
-        record->widget = new BigFileView([record, sink = channel_.sendEvent](ue_event event) -> ue_status {
-            event.view_handle = record->handle;
-            event.document_id = record->documentID;
-            event.revision = record->binding.revision;
-            event.window_generation = record->binding.generation;
-            if (record->loading)
-                return UE_BUSY;
-            return sink(event);
-        });
+        record->widget =
+            new BigFileView([record, sink = channel_.sendEvent](ue_event event) -> ue_status {
+                event.view_handle = record->handle;
+                event.document_id = record->documentID;
+                event.revision = record->binding.revision;
+                event.window_generation = record->binding.generation;
+                if (record->loading)
+                    return UE_BUSY;
+                return sink(event);
+            });
         record->widget->setObjectName(QStringLiteral("uniedit-browse-%1").arg(handle));
     } catch (...) {
         browse_.erase(handle);
@@ -525,25 +636,30 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
         if (!request.arg0 || request.arg1 > 4 * 1024 * 1024 ||
             request.window_generation <= document.binding.generation ||
             request.expected_revision < document.binding.revision ||
-            (request.expected_revision == document.binding.revision && request.arg0 != document.binding.root))
+            (request.expected_revision == document.binding.revision &&
+             request.arg0 != document.binding.root))
             return UE_STALE_REVISION;
         widget->beginPage();
         document.loading = true;
-        document.staged = {request.arg0, request.expected_revision, request.window_generation, request.arg1};
+        document.staged = {request.arg0, request.expected_revision, request.window_generation,
+                           request.arg1};
         return UE_OK;
     }
     const auto &binding = document.loading ? document.staged : document.binding;
-    if (binding.revision != request.expected_revision || binding.generation != request.window_generation)
+    if (binding.revision != request.expected_revision ||
+        binding.generation != request.window_generation)
         return UE_STALE_REVISION;
     if (request.kind == UE_CMD_APPEND_FRAGMENT) {
         if (!document.loading || payload.size() < 25 || payload.size() > 65536 + 24)
             return UE_INVALID;
         const auto *bytes = payload.constData();
-        const auto line = qFromLittleEndian<quint64>(bytes), offset = qFromLittleEndian<quint64>(bytes + 8),
+        const auto line = qFromLittleEndian<quint64>(bytes),
+                   offset = qFromLittleEndian<quint64>(bytes + 8),
                    flags = qFromLittleEndian<quint64>(bytes + 16);
         if (offset > binding.length || uint64_t(payload.size() - 24) > binding.length - offset)
             return UE_INVALID;
-        // fromRawData заимствует только на время вызова; appendFragment deep-copies.
+        // fromRawData заимствует только на время вызова; appendFragment
+        // deep-copies.
         return widget->appendFragment(line, offset, flags,
                                       QByteArray::fromRawData(bytes + 24, payload.size() - 24));
     }
@@ -570,6 +686,8 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
             reply.arg0 = --document.references;
             return UE_OK;
         }
+        if (shell_)
+            shell_->removeView(request.view_handle);
         delete widget;
         browse_.erase(found);
         return UE_OK;
