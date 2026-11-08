@@ -76,6 +76,21 @@ func (m *IOMonitor) Start(operation, request uint64, now time.Time) error {
 func (m *IOMonitor) matches(operation, request uint64) bool {
 	return operation == m.state.OperationID && request == m.state.RequestID
 }
+
+// carrySavePublication вызывается только Supervisor для той же зарегистрированной
+// Save capability. Evidence получена из разрешённых EndIO прежнего RPC, а не
+// из запроса caller/ответного DTO. Сроки и активный syscall не переносятся.
+func (m *IOMonitor) carrySavePublication(previous IOSnapshot) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state.Phase != RunningPhase || m.state.Active || m.state.StepID != 0 || previous.OperationID != m.state.OperationID || previous.PublicationConfirmed && !previous.PublicationPermitted || previous.DurabilityConfirmed && !previous.PublicationConfirmed {
+		return ErrProtocol
+	}
+	m.state.PublicationPermitted = previous.PublicationPermitted
+	m.state.PublicationConfirmed = previous.PublicationConfirmed
+	m.state.DurabilityConfirmed = previous.DurabilityConfirmed
+	return nil
+}
 func (m *IOMonitor) clock(now time.Time) error {
 	if now.IsZero() || now.Before(m.lastNow) {
 		return ErrProtocol

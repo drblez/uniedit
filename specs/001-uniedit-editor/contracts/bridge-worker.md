@@ -165,7 +165,7 @@ durable-версию; Lagging на 4 с и ProtectionFailed до 5 с видны
 Профили записи: обычные локальные Btrfs/ext4 на Linux, NTFS на Windows,
 APFS на macOS. Обязательные нативные проверки выполняются на Btrfs текущего хоста;
 распознавание Btrfs и Unix save-адаптер проверены в T050; подключение к пользовательскому
-Save и durable save-journal остаётся в T052/T055.
+Save остаётся в T055; durable save-journal T052 реализован и проверен.
 Контракты остальных профилей проверяются локальными тестами с явными ограничениями. Неизвестные, сетевые, FUSE/cloud и специальные файлы не получают
 гарантии безопасной записи; до подготовки предлагается локальный Save As.
 Чтение остаётся изолированным и контролируемым по тому же протоколу.
@@ -193,3 +193,71 @@ ABI/IPC version, malformed кадры, старые handles/maps, порцион
 одного кадра, seq gap, отказ до Commit, IME, Ctrl+A/Save/undo через края окна,
 Full→Windowed→Full без потери истории, kill во время regexp и отказ цвета в трёх
 режимах; отсутствие утечек и рабочих файлов, оставленных без владельца.
+
+## Открытие локальных файлов, ABI 1.2
+
+Структуры C ABI и прежние номера команд не меняются. Добавлены глобальные команды
+20 OpenDialog, 21 Notice (owned UTF-8 payload), 22 OpenPathDone (arg0=token),
+23 CancelOpen. Все прочие поля глобальной команды нулевые; только Notice принимает
+payload. OpenDialog создаёт локальный QFileDialog ExistingFiles/AcceptOpen,
+file scheme, без автоматического разрешения symlinks и custom directory icons.
+Диалог non-blocking; его закрытие без выбора не создаёт документ.
+
+Event 6 OpenPath содержит owned UTF-8 путь, arg0=Open, arg1=уникальный ненулевой
+token; view/document/revision/generation/requestID нулевые. Go освобождает payload
+при любом исходе декодирования. Native держит остаток текущего выбора и передаёт
+не более одного пути до OpenPathDone: размер выбора не равен ёмкости очереди.
+Неверный/stale token отклоняется; CancelOpen останавливает timer, закрывает диалог,
+снимает ожидание и очищает только список имён. У этих команд нет файлового I/O.
+Drop с URL другого scheme/UNC отвергается до передачи. URL-drop внутри native
+текстового виджета считается запросом открытия и не вставляет имя в текст.
+
+Go qt.Client имеет ≤4 pending ACK и уникальные request IDs. Known Busy до Submit
+разрешает ограниченное ожидание кредита; принятый запрос не отправляется повторно.
+Cancel после Submit сохраняет фактический ACK/view handle для cleanup. Ответ GUI
+ожидается до 3 с; потерянный ACK остаётся pending и не трактуется как отсутствие
+созданного объекта. Poll работает отдельно от единственного I/O владельца и
+продолжается во время закрытия views/Wait workers.
+
+RunDesktop обрабатывает CLI последовательно и принимает один native OpenPath.
+Source открывается/инспектируется через Viewport worker, ResourceKey закрепляется
+по наблюдаемому тому. Повторная FileIdentity активирует прежнюю вкладку и сохраняет
+её модель; pending identity не создаёт второго буфера. После проверки версии до/после
+чтения показывается ограниченный SourceRoot Browse экран. BOM UTF-8/UTF-16 учитывается,
+UTF-8 без BOM декодируется строго; неподтверждённая кодировка даёт отдельный отказ.
+ReadOnlyRequested переносится в модель открытия для последующих Edit actions.
+До готовой автономной базы/WAL SourceRoot не выдаётся за защищённый Edit.
+Подключение редактирования/Save и выбора Full/Windowed остаётся в T055/T056.
+
+### State Save RPC
+
+В T055 добавлен `RemoteDirectory.BeginSave` с SaveBinding и новым SaveObject.
+SaveOpen проверяет State роль до разбора назначения, создаёт private manifest,
+выполняет file/name barrier и выдаёт capability одной операции. Одновременно
+существует одна Save capability на State worker; все её вызовы привязаны к
+operation ID и worker generation. SaveCreate/Write/TempSync/TempClose,
+SaveStage/Check/Arm/Publish/Verify/Sync/Close используют платформенный NativeSave.
+Кадр Write ≤256 КиБ; весь root поступает последовательно без полного RAM image.
+
+Completed payload каждого шага содержит `{Code, Publication, Written}`. При
+ошибке Publish established publication сохраняется в этом DTO; обычный Failed
+кадр потерял бы payload. Потеря самого ответа даёт Unknown либо Published только
+по проверенному EndIO, никогда NotPublished по отсутствию ответа. Неизвестный
+код/handle/размер отвергается. Close закрывает handles без удаления участников;
+потерянный Close не повторяется, требуется Wait владельца.
+
+Supervisor удерживает evidence permit/EndIO между RPC только одной
+зарегистрированной Save capability с теми же operation ID/handle. Это необходимо,
+чтобы Sync после ранее подтверждённого Rename мог подтвердить durability. Чужой
+handle/operation не наследует evidence. Входной запрос/ответный DTO не могут
+задать эти флаги; новый request сохраняет собственные сроки syscall. Другие
+State операции между Save RPC не теряют привязку. SaveClose снимает её.
+
+На текущем Btrfs-хосте проверены реальная замена/новый файл/conflict/no-clobber,
+запрет Bulk/Viewport и полный frozen root через RPC с поздней dirty-правкой.
+Это завершённый компонент T055; GUI action dispatcher/clipboard пока не подключены,
+поэтому T055 остаётся открытой.
+
+Открытие/ошибки отражаются в статусе; ошибка файла не закрывает остальные вкладки.
+После обычного закрытия readonly/Browse views подтверждённо Dispose, все роли
+worker Stop/Wait. Полный dirty close/drain и восстановление сеанса — T060.

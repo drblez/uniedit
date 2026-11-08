@@ -12,7 +12,7 @@ extern "C" {
 
 enum {
     UE_ABI_MAJOR = 1,
-    UE_ABI_MINOR = 1,
+    UE_ABI_MINOR = 2,
     UE_MAX_PAYLOAD_BYTES = 256 * 1024,
     UE_QUEUE_CAPACITY = 4
 };
@@ -48,14 +48,19 @@ typedef enum ue_command_kind {
     UE_CMD_FINISH_PAGE = 16,
     UE_CMD_ACCEPT_EDIT = 17,
     UE_CMD_SET_TAB_STATE = 18,
-    UE_CMD_GLOBAL_ACTIONS = 19
+    UE_CMD_GLOBAL_ACTIONS = 19,
+    UE_CMD_OPEN_DIALOG = 20,
+    UE_CMD_NOTICE = 21,
+    UE_CMD_OPEN_PATH_DONE = 22,
+    UE_CMD_CANCEL_OPEN = 23
 } ue_command_kind;
 typedef enum ue_event_kind {
     UE_EVENT_ACK = 1,
     UE_EVENT_ACTION = 2,
     UE_EVENT_EDIT_BEGIN = 3,
     UE_EVENT_EDIT_DATA = 4,
-    UE_EVENT_EDIT_END = 5
+    UE_EVENT_EDIT_END = 5,
+    UE_EVENT_OPEN_PATH = 6
 } ue_event_kind;
 typedef enum ue_projection { UE_FULL = 1, UE_WINDOWED = 2 } ue_projection;
 typedef enum ue_action {

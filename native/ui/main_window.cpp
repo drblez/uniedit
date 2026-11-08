@@ -1,11 +1,15 @@
 #include "main_window.h"
 #include "bridge_internal.h"
+#include "file_dialog.h"
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMimeData>
 #include <QStatusBar>
 #include <QStringDecoder>
 #include <QTabWidget>
@@ -27,6 +31,8 @@ const char *endings[] = {"", "LF", "CRLF", "CR"};
 MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     setObjectName(QStringLiteral("uniedit-main-window"));
     setWindowTitle(QStringLiteral("UniEdit"));
+    setAcceptDrops(true);
+    files_ = new FileDialog(this, sink_);
     resize(1100, 760);
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName(QStringLiteral("document-tabs"));
@@ -117,6 +123,98 @@ void MainWindow::send(uint64_t id, ue_handle handle) noexcept {
     if (status != UE_OK)
         QApplication::beep();
 }
+ue_status MainWindow::openDialog() { return files_->open(); }
+ue_status MainWindow::openPathDone(uint64_t token) { return files_->acknowledge(token); }
+ue_status MainWindow::cancelOpen() {
+    files_->cancel();
+    return UE_OK;
+}
+ue_status MainWindow::notice(const QByteArray &payload) {
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString message = decoder(payload);
+    if (decoder.hasError() || message.contains(QChar(0)))
+        return UE_INVALID;
+    statusBar()->showMessage(message);
+    return UE_OK;
+}
+void MainWindow::dragEnterEvent(QDragEnterEvent *event) {
+    if (!(global_ & bit(UE_ACTION_OPEN)) || !files_->ready() || !event->mimeData()->hasUrls()) {
+        event->ignore();
+        return;
+    }
+    const auto urls = event->mimeData()->urls();
+    if (urls.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    for (const auto &url : urls)
+        if (!FileDialog::local(url)) {
+            event->ignore();
+            return;
+        }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+}
+void MainWindow::dragMoveEvent(QDragMoveEvent *event) {
+    if (!(global_ & bit(UE_ACTION_OPEN)) || !files_->ready() || !event->mimeData()->hasUrls()) {
+        event->ignore();
+        return;
+    }
+    const auto urls = event->mimeData()->urls();
+    if (urls.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    for (const auto &url : urls)
+        if (!FileDialog::local(url)) {
+            event->ignore();
+            return;
+        }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+}
+void MainWindow::dropEvent(QDropEvent *event) {
+    if (!(global_ & bit(UE_ACTION_OPEN)) || !files_->ready() || !event->mimeData()->hasUrls()) {
+        event->ignore();
+        return;
+    }
+    QStringList paths;
+    for (const auto &url : event->mimeData()->urls()) {
+        if (!FileDialog::local(url)) {
+            event->ignore();
+            return;
+        }
+        paths.append(url.toLocalFile());
+    }
+    if (paths.isEmpty() || files_->enqueue(std::move(paths)) != UE_OK) {
+        event->ignore();
+        return;
+    }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+}
+bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::DragEnter) {
+        auto *drag = static_cast<QDragEnterEvent *>(event);
+        if (drag->mimeData()->hasUrls()) {
+            dragEnterEvent(drag);
+            return true;
+        }
+    } else if (event->type() == QEvent::DragMove) {
+        auto *drag = static_cast<QDragMoveEvent *>(event);
+        if (drag->mimeData()->hasUrls()) {
+            dragMoveEvent(drag);
+            return true;
+        }
+    } else if (event->type() == QEvent::Drop) {
+        auto *drop = static_cast<QDropEvent *>(event);
+        if (drop->mimeData()->hasUrls()) {
+            dropEvent(drop);
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
 void MainWindow::closeEvent(QCloseEvent *event) {
     send(UE_ACTION_CLOSE);
     event->ignore();
@@ -140,6 +238,9 @@ ue_status MainWindow::addView(ue_handle handle, uint64_t document, uint64_t revi
     tab.title = QStringLiteral("Без имени");
     views_.emplace(handle, std::move(tab));
     widget->setProperty("uniedit-view", QVariant::fromValue<qulonglong>(handle));
+    widget->installEventFilter(this);
+    for (auto *child : widget->findChildren<QWidget *>())
+        child->installEventFilter(this);
     connect(widget, &QObject::destroyed, this, [this, handle] { removeView(handle); });
     const int index = tabs_->addTab(widget, QStringLiteral("Без имени"));
     tabs_->setCurrentIndex(index);

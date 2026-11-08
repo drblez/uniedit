@@ -111,3 +111,49 @@ extern "C" int ue_probe_paint(uint64_t handle) {
         },
         Qt::QueuedConnection);
 }
+
+// Управление настоящей оболочкой из integration harness; всё QWidget I/O на Qt.
+#include "main_window.h"
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QTabWidget>
+#include <QUrl>
+namespace {
+std::atomic<int> shellTabs{-1};
+uniedit::MainWindow *mainShell() {
+    for (auto *widget : QApplication::topLevelWidgets())
+        if (auto *window = dynamic_cast<uniedit::MainWindow *>(widget)) return window;
+    return nullptr;
+}
+}
+extern "C" int ue_probe_drop_local(const char *path) {
+    if (!path || !QCoreApplication::instance()) return 0;
+    const QString owned = QString::fromUtf8(path);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [owned] {
+        if (auto *window=mainShell()) {
+            QMimeData mime;mime.setUrls({QUrl::fromLocalFile(owned)});
+            QDragEnterEvent enter(QPointF(10,10),Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(window,&enter);
+            if (!enter.isAccepted()) return;
+            QDropEvent drop(QPointF(10,10),Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(window,&drop);
+        }
+    },Qt::QueuedConnection);
+}
+extern "C" int ue_probe_sample_tabs() {
+    if (!QCoreApplication::instance()) return 0;
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
+        if (auto *window=mainShell())
+            if (auto *tabs=window->findChild<QTabWidget *>(QStringLiteral("document-tabs"))) shellTabs.store(tabs->count());
+    },Qt::QueuedConnection);
+}
+extern "C" int ue_probe_tabs() { return shellTabs.load(); }
+extern "C" int ue_probe_close_tab(int index) {
+    if (!QCoreApplication::instance()) return 0;
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [index] {
+        if (auto *window=mainShell())
+            if (auto *tabs=window->findChild<QTabWidget *>(QStringLiteral("document-tabs")))
+                QMetaObject::invokeMethod(tabs,"tabCloseRequested",Qt::DirectConnection,Q_ARG(int,index));
+    },Qt::QueuedConnection);
+}

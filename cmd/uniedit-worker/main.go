@@ -17,9 +17,15 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
-type fileHandler struct{ service *platform.IOService }
+type fileHandler struct {
+	service *platform.IOService
+	saves   *worker.SaveService
+}
 
 func (h *fileHandler) Handle(ctx context.Context, request worker.Frame, gate platform.IOGate, output *worker.JobOutput) (worker.Frame, error) {
+	if worker.IsSaveCommand(request.Header.Command) {
+		return h.saves.Handle(ctx, request, gate)
+	}
 	if request.Header.Command == worker.LexBaselineCommand {
 		return h.lexBaseline(ctx, request, gate, output)
 	}
@@ -106,7 +112,8 @@ func run() (exitCode int) {
 		return 2
 	}
 	role := worker.Role(os.Args[2])
-	server, err := worker.NewServer(role, &fileHandler{service: platform.NewIOService(platform.ServicePolicy{ReadOnly: role == worker.ViewportRole, StateWriter: role == worker.StateRole})})
+	service := platform.NewIOService(platform.ServicePolicy{ReadOnly: role == worker.ViewportRole, StateWriter: role == worker.StateRole})
+	server, err := worker.NewServer(role, &fileHandler{service: service, saves: &worker.SaveService{Role: role, IO: service}})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "недопустимая роль worker")
 		return 2

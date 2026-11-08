@@ -18,3 +18,6 @@ INCLUDEPATH += $$PWD/../../third_party/scintilla/src
 
 HEADERS += $$PWD/main_window.h
 SOURCES += $$PWD/main_window.cpp
+
+HEADERS += $$PWD/file_dialog.h
+SOURCES += $$PWD/file_dialog.cpp

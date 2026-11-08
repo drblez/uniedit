@@ -288,6 +288,10 @@ func (s *Supervisor) run() {
 	defer ticker.Stop()
 	var lastRequest uint64
 	var abortCause error
+	// State handler допускает ровно один Save. Между его RPC удерживается
+	// только проверенное permit/EndIO evidence одной capability, без RAM журнала.
+	var saveHandle, saveOperation uint64
+	var saveEvidence IOSnapshot
 	fileResources := make(map[uint64][]ResourceKey)
 	updateResources := func() {
 		set := make(map[ResourceKey]bool)
@@ -397,6 +401,12 @@ func (s *Supervisor) run() {
 			updateResources()
 			monitor, _ = NewIOMonitor(s.policy)
 			_ = monitor.Start(call.frame.Header.OperationID, call.frame.Header.RequestID, time.Now())
+			if s.role == StateRole && IsSaveCommand(call.frame.Header.Command) && call.frame.Header.Command != SaveOpenCommand && call.frame.Header.Handle == saveHandle && call.frame.Header.OperationID == saveOperation && saveHandle != 0 {
+				if err := monitor.carrySavePublication(saveEvidence); err != nil {
+					finishActive(CallResult{Err: err})
+					continue
+				}
+			}
 			tracker, _ = NewReplyTracker(call.frame.Header)
 			if err := send(call.frame); err != nil {
 				requestCancel(time.Now())
@@ -641,6 +651,8 @@ func (s *Supervisor) run() {
 				if err := monitor.End(frame.Header.OperationID, frame.Header.RequestID, frame.Header.StepID, frame.Header.Code == "", frame.Header.Published, frame.Header.Durable, now); err != nil {
 					stopping = true
 					requestCancel(now)
+				} else if s.role == StateRole && IsSaveCommand(active.frame.Header.Command) && active.frame.Header.Handle == saveHandle && frame.Header.OperationID == saveOperation && saveHandle != 0 {
+					saveEvidence = monitor.Snapshot()
 				}
 				if frame.Header.Kind == EndIOMessage && frame.Header.IOKind == "Close" && frame.Header.Code != "" {
 					abortCause = &RemoteError{Code: "IOFailure", OperationID: frame.Header.OperationID, RequestID: frame.Header.RequestID}
@@ -656,6 +668,18 @@ func (s *Supervisor) run() {
 				var resultError error
 				if frame.Header.Kind != CompletedMessage {
 					resultError = &RemoteError{Code: frame.Header.Code, OperationID: frame.Header.OperationID, RequestID: frame.Header.RequestID}
+				}
+				if s.role == StateRole && frame.Header.Kind == CompletedMessage {
+					switch active.frame.Header.Command {
+					case SaveOpenCommand:
+						if frame.Header.Handle != 0 {
+							saveHandle, saveOperation, saveEvidence = frame.Header.Handle, frame.Header.OperationID, monitor.Snapshot()
+						}
+					case SaveCloseCommand:
+						if active.frame.Header.Handle == saveHandle && frame.Header.OperationID == saveOperation {
+							saveHandle, saveOperation, saveEvidence = 0, 0, IOSnapshot{}
+						}
+					}
 				}
 				finishActive(CallResult{Frame: frame, Err: resultError, IO: monitor.Snapshot()})
 			case ViewportMessage, CommitBatchMessage, ProgressMessage:

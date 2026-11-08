@@ -241,6 +241,14 @@ func (d *RemoteDirectory) OpenObject(ctx context.Context, name platform.ObjectNa
 	ref := &remoteReference{pool: d.reference.pool, worker: d.reference.worker, generation: d.reference.generation, handle: result.Frame.Header.Handle, resources: append([]ResourceKey(nil), d.reference.resources...)}
 	return &RemoteFile{reference: ref, writable: mode != platform.ReadOnly}, err
 }
+
+// Sync закрепляет имена созданных объектов до использования их как durable journal.
+func (d *RemoteDirectory) Sync(ctx context.Context) error {
+	d.reference.mu.Lock()
+	defer d.reference.mu.Unlock()
+	_, err := d.reference.call(ctx, platform.SyncDirectoryCommand, nil, 0, 0)
+	return err
+}
 func (d *RemoteDirectory) Close(ctx context.Context) error {
 	return d.reference.close(ctx, platform.CloseDirectoryCommand)
 }

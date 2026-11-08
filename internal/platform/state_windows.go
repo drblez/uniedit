@@ -143,6 +143,12 @@ func OpenExistingStateRoot(ctx context.Context, gate IOGate, absolute string) (*
 }
 
 func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, protected bool) (*StateDir, error) {
+	return openStateRootParents(ctx, gate, absolute, create, protected, false)
+}
+
+// Save API ReplaceFileW разрешает имена по пути: удержание всех ancestors без
+// FILE_SHARE_DELETE не позволяет обычному внешнему rename подменить этот путь.
+func openStateRootParents(ctx context.Context, gate IOGate, absolute string, create, protected, keepParents bool) (*StateDir, error) {
 	if ctx == nil || gate == nil {
 		return nil, ErrInvalid
 	}
@@ -206,15 +212,81 @@ func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, pr
 				return dir, safeError(err)
 			}
 		}
-		if err = parent.close(ctx, gate); err != nil {
-			return dir, safeError(err)
+		if !keepParents {
+			if err = parent.close(ctx, gate); err != nil {
+				return dir, safeError(err)
+			}
+			dir.owned = dir.owned[1:]
 		}
-		dir.owned = dir.owned[1:]
 		parent = child
 		dir.current = child
 	}
 	dir.ready = true
 	return dir, nil
+}
+
+// Flush требует GENERIC_WRITE. Отдельный directory handle проверяется по
+// identity; ошибка ОС не превращается в подтверждение durable имени.
+func (dir *StateDir) Sync(ctx context.Context) (failure error) {
+	if ctx == nil {
+		return ErrInvalid
+	}
+	dir.mu.Lock()
+	defer dir.mu.Unlock()
+	if !dir.ready || dir.current == nil {
+		return ErrClosed
+	}
+	var current windows.ByHandleFileInformation
+	if err := dir.gate.Do(ctx, IOCall{Kind: StatCall, Handle: dir.current.token}, func() error { return windows.GetFileInformationByHandle(dir.current.handle, &current) }); err != nil {
+		return safeError(err)
+	}
+	name := make([]uint16, 32768)
+	var size uint32
+	if err := dir.gate.Do(ctx, IOCall{Kind: StatCall, Handle: dir.current.token}, func() error {
+		var err error
+		size, err = windows.GetFinalPathNameByHandle(dir.current.handle, &name[0], uint32(len(name)), 1)
+		return err
+	}); err != nil {
+		return safeError(err)
+	}
+	if size == 0 || size >= uint32(len(name)) {
+		return ErrInvalid
+	}
+	token, err := dir.gate.AcquireFile(ctx)
+	if err != nil {
+		return err
+	}
+	file := &nativeFile{handle: windows.InvalidHandle, token: token}
+	err = dir.gate.Do(ctx, IOCall{Kind: OpenCall, Handle: token}, func() error {
+		var err error
+		file.handle, err = windows.CreateFile(&name[0], windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		return err
+	})
+	if file.handle == windows.InvalidHandle || file.handle == 0 {
+		dir.gate.ReleaseFile(token)
+		return safeError(err)
+	}
+	dir.owned = append(dir.owned, file)
+	defer func() {
+		closeError := file.close(ctx, dir.gate)
+		if closeError == nil {
+			dir.owned = dir.owned[:len(dir.owned)-1]
+		}
+		failure = safeError(errors.Join(failure, closeError))
+	}()
+	if err != nil {
+		return safeError(err)
+	}
+	var actual windows.ByHandleFileInformation
+	err = dir.gate.Do(ctx, IOCall{Kind: StatCall, Handle: token}, func() error { return windows.GetFileInformationByHandle(file.handle, &actual) })
+	if err != nil {
+		return safeError(err)
+	}
+	if actual.VolumeSerialNumber != current.VolumeSerialNumber || actual.FileIndexHigh != current.FileIndexHigh || actual.FileIndexLow != current.FileIndexLow || actual.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || actual.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return ErrPermissions
+	}
+	err = dir.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: token}, func() error { return windows.FlushFileBuffers(file.handle) })
+	return safeError(err)
 }
 
 func (dir *StateDir) Close(ctx context.Context) error {

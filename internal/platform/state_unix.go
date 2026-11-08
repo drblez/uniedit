@@ -135,6 +135,18 @@ func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, pr
 	return dir, nil
 }
 
+func (dir *StateDir) Sync(ctx context.Context) error {
+	if ctx == nil {
+		return ErrInvalid
+	}
+	dir.mu.Lock()
+	defer dir.mu.Unlock()
+	if !dir.ready || dir.current == nil {
+		return ErrClosed
+	}
+	return safeError(dir.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: dir.current.token}, func() error { return unix.Fsync(dir.current.fd) }))
+}
+
 func (dir *StateDir) Close(ctx context.Context) error {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()

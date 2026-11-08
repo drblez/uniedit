@@ -300,3 +300,34 @@ raw hash O(total retained bytes). History.Previous консервативно о
 append-only spool и повторное чтение, O(input+output) времени/диска и O(1) памяти.
 Новых зависимостей эти структуры не требуют; API ownership и неизвестные исходы
 публикации описаны в docs/storage/compaction.md и docs/storage/session-v1.md.
+
+T054 добавляет RunDesktop: один последовательный рабочий контур для I/O и отдельный
+transport poll, bounded ACK map ≤4, native filename credit до OpenPathDone.
+QFileDialog владеет конечным выбранным QStringList (память O(числа/длины имён),
+не текста файлов); Go не дублирует весь выбор. Экран SourceRoot имеет бюджет
+256 КиБ, фрагмент ≤64 КиБ, чтение порциями; объём файла в RAM не материализуется.
+MemoryGovernor проверяет меньший peak инспекции до duplicate activation и отдельный
+screen peak перед созданием новой вкладки. После projection Go освобождает свою
+копию экранных fragments; следующая оценка RSS учитывает resident native views.
+Изменений вне рабочего каталога или новых библиотек реализация не требует.
+
+Bootstrap до QWidget единожды получает cwd и путь собственного executable, чтобы
+запустить соседний uniedit-worker; пользовательские пути/Stat/Read/Close затем идут
+только через worker permits. Это bootstrap metadata процесса, без пользовательского
+содержимого. Readonly SourceRoot Browse не получает ложного Protected/Edit: подготовка
+автономной базы и пользовательские Edit actions подключаются в T055, автоматический
+Full/Windowed — T056. Текущая сборка остаётся приращением US1 до T061.
+
+T051: WindowsSaveBackend использует kernel32 ReplaceFileW (flags=0), MoveFileExW
+без replacement/copy fallback, volume GUID path и удержанные ancestor handles.
+Вызов ReplaceFileW через LazySystemDLL/uintptr нужен из-за отсутствия wrapper в
+закреплённом x/sys; unsafe ограничен тремя wide pointers на время syscall с KeepAlive.
+Альтернатива отдельному syscall wrapper — прямой write/rename fallback — не сохраняет
+требуемые DACL/partial outcomes. Новый ABI не вводится. Stream metadata разбирается
+bounded byte parser; файлы с неподдержанными metadata требуют Save As.
+Private transaction directory и два backup устраняют зависимость проверенного
+snapshot от позднего writer старого handle. Полные hash/copy проходят за O(n),
+буфер 64 КиБ; fixed metadata/handles не зависят от размера файла. Limits дескрипторов
+применяются IOGate, недоступный ресурс не разрешает разрушительный fallback.
+Host tests/cross-build/vet/Staticcheck подтверждены, native Windows — NOT_RUN;
+детали профиля и границы — docs/storage/windows-save.md.

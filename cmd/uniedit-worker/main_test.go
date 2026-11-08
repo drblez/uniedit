@@ -20,7 +20,8 @@ func TestFileWorkerPerformsRealIOAndStreamsViewport(t *testing.T) {
 	if err := client.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	server, err := worker.NewServer(worker.StateRole, &fileHandler{platform.NewIOService(platform.ServicePolicy{StateWriter: true})})
+	service := platform.NewIOService(platform.ServicePolicy{StateWriter: true})
+	server, err := worker.NewServer(worker.StateRole, &fileHandler{service: service, saves: &worker.SaveService{Role: worker.StateRole, IO: service}})
 	if err != nil {
 		t.Fatal(err)
 	}

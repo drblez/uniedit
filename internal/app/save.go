@@ -50,9 +50,10 @@ type SaveImage struct {
 	Stream func(context.Context, func([]byte) error) error
 }
 type SaveResult struct {
-	Outcome  SaveOutcome
-	Stage    SaveStage
-	Snapshot document.DocumentSnapshot
+	ModelUpdated bool
+	Outcome      SaveOutcome
+	Stage        SaveStage
+	Snapshot     document.DocumentSnapshot
 }
 type saveError struct {
 	operationID uint64
@@ -227,4 +228,39 @@ func RunSave(ctx context.Context, operationID uint64, image SaveImage, options S
 		return result, &saveError{operationID: operationID, outcome: result.Outcome, cause: err}
 	}
 	return result, nil
+}
+
+// SaveFrozenRoot удерживает pin на весь Save, включая Verify/Sync/manifest.
+// Close снимка остаётся у владельца операции: uncertain исход требует сохранить
+// его до Wait/обследования. Поздний Save не меняет новую SourceID привязку.
+func SaveFrozenRoot(ctx context.Context, operationID uint64, doc *document.Document, snapshot *document.RootSnapshot, resolver source.PieceResolver, options SaveOptions, backend SaveBackend, newSourceID uint64) (result SaveResult, failure error) {
+	if ctx == nil || doc == nil || snapshot == nil || resolver == nil || !options.Existing && newSourceID == 0 {
+		return result, ErrInvalid
+	}
+	codec, err := source.NewRootSerializer(resolver)
+	if err != nil {
+		return result, err
+	}
+	failure = snapshot.Use(ctx, func(root *document.Root, saved document.DocumentSnapshot) error {
+		if newSourceID != 0 && newSourceID == saved.SourceID {
+			return ErrInvalid
+		}
+		current := doc.Snapshot()
+		if current.ID != saved.ID || current.SourceID != saved.SourceID || saved.SourceID == 0 && newSourceID == 0 {
+			return document.ErrStale
+		}
+		var err error
+		result, err = RunSave(ctx, operationID, SaveImage{Snapshot: saved, Stream: func(ctx context.Context, emit func([]byte) error) error { return root.Serialize(ctx, codec, emit) }}, options, backend)
+		if err != nil || result.Outcome != SaveSucceeded {
+			return err
+		}
+		if newSourceID != 0 {
+			err = doc.BindSavedSource(saved.SourceID, newSourceID, saved)
+		} else {
+			err = doc.MarkSaved(saved)
+		}
+		result.ModelUpdated = err == nil
+		return err
+	})
+	return result, failure
 }

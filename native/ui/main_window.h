@@ -10,6 +10,7 @@ class QLabel;
 class QMenu;
 class QTabWidget;
 namespace uniedit {
+class FileDialog;
 class MainWindow final : public QMainWindow {
   public:
     explicit MainWindow(NativeEventSink sink);
@@ -21,9 +22,17 @@ class MainWindow final : public QMainWindow {
     void activateView(ue_handle handle);
     ue_status applyState(ue_handle handle, uint64_t capabilities, const QByteArray &payload);
     ue_status globalActions(uint64_t capabilities);
+    ue_status openDialog();
+    ue_status openPathDone(uint64_t token);
+    ue_status cancelOpen();
+    ue_status notice(const QByteArray &payload);
 
   protected:
     void closeEvent(QCloseEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
     struct Tab {
@@ -36,6 +45,7 @@ class MainWindow final : public QMainWindow {
     QTabWidget *tabs_;
     QLabel *format_, *position_, *mode_;
     uint64_t global_ = 0;
+    FileDialog *files_;
     std::unordered_map<ue_handle, Tab> views_;
     std::unordered_map<uint64_t, QAction *> actions_;
     QAction *action(QMenu *menu, uint64_t id, const QString &title, const QKeySequence &key);

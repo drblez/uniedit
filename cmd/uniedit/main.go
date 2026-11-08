@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
-	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/app"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
@@ -18,29 +18,47 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// version переопределяется поставочной сборкой через -ldflags -X.
+var version = "0.1.0-dev"
+
 func run(arguments []string) int {
-	checkRuntime := false
-	if len(arguments) > 0 {
-		if len(arguments) == 1 && arguments[0] == "--help" {
-			fmt.Fprintln(os.Stdout, "UniEdit\nИспользование: uniedit [--check-runtime]")
-			return 0
-		}
-		if len(arguments) != 1 || arguments[0] != "--check-runtime" {
-			fmt.Fprintln(os.Stderr, "Неподдерживаемые аргументы; справка: uniedit --help")
-			return 2
-		}
-		checkRuntime = true
-	}
-	err := app.Guard(0, app.Open, func() error { return runUI(checkRuntime) })
+	options, err := app.ParseArguments(arguments)
 	if err != nil {
-		// Конкретный текст panic и C++ what() не выводятся.
-		fmt.Fprintln(os.Stderr, "UniEdit: ошибка запуска или завершения интерфейса")
-		return 1
+		fmt.Fprintln(os.Stderr, app.ErrArguments)
+		return app.ExitArguments
 	}
-	return 0
+	switch options.Mode {
+	case app.StartupHelp:
+		fmt.Fprintln(os.Stdout, "UniEdit\nИспользование: uniedit [--read-only] [--] [файл ...]\n  --read-only  Открывать только для чтения\n  --           Завершить разбор опций\n  --help       Показать справку\n  --version    Показать версию")
+		return app.ExitOK
+	case app.StartupVersion:
+		fmt.Fprintln(os.Stdout, "UniEdit "+version)
+		return app.ExitOK
+	}
+	err = app.Guard(0, app.Open, func() error { return runUI(options) })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "UniEdit: ошибка запуска или завершения интерфейса")
+		return app.ExitGUI
+	}
+	return app.ExitOK
 }
 
-func runUI(checkRuntime bool) (result error) {
+func runUI(options app.StartupOptions) (result error) {
+	// Bootstrap процесса до QWidget: только имя собственного бинаря и стартовый
+	// каталог. Пользовательские файлы после этого обслуживает изолированный worker.
+	base, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	workerName := "uniedit-worker"
+	if runtime.GOOS == "windows" {
+		workerName += ".exe"
+	}
+	desktop := app.DesktopOptions{Startup: options, BasePath: base, WorkerExecutable: filepath.Join(filepath.Dir(executable), workerName)}
 	if _, err := qt.QueryABI(); err != nil {
 		return err
 	}
@@ -56,10 +74,13 @@ func runUI(checkRuntime bool) (result error) {
 	defer cancel()
 	finished := make(chan error, 1)
 	go func() {
-		failure := app.Guard(0, app.Shutdown, func() error { return receiveApplication(ctx, native, checkRuntime) })
-		if failure != nil {
-			_ = native.Quit()
-		}
+		failure := app.Guard(0, app.Shutdown, func() error {
+			if options.Mode == app.StartupCheckRuntime {
+				return native.Quit()
+			}
+			return app.RunDesktop(ctx, native, desktop)
+		})
+		failure = errors.Join(failure, native.Quit())
 		finished <- failure
 	}()
 	code, execErr := native.Run()
@@ -72,38 +93,4 @@ func runUI(checkRuntime bool) (result error) {
 		return &qt.Error{Status: qt.Exception}
 	}
 	return nil
-}
-
-// Только transport poll: эта горутина не обращается к QWidget/файлам и не ждёт I/O.
-// Domain actions документов подключаются поверх этого lifecycle в US1.
-func receiveApplication(ctx context.Context, native *qt.Application, checkRuntime bool) error {
-	ticker := time.NewTicker(8 * time.Millisecond)
-	defer ticker.Stop()
-	if checkRuntime {
-		return native.Quit()
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			for count := 0; count < qt.QueueCapacity; count++ {
-				event, ok, err := native.Poll()
-				if err != nil {
-					return err
-				}
-				if !ok {
-					break
-				}
-				if event.Payload != 0 {
-					if err = qt.FreePayload(event.Payload); err != nil {
-						return err
-					}
-				}
-				if event.Kind == qt.ActionEvent && event.View == 0 && event.DocumentID == 0 && event.Arg0 == qt.CloseAction {
-					return native.Quit()
-				}
-			}
-		}
-	}
 }

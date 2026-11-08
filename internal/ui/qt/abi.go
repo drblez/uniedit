@@ -56,6 +56,11 @@ const (
 	AcceptEditCommand       = C.UE_CMD_ACCEPT_EDIT
 	SetTabStateCommand      = C.UE_CMD_SET_TAB_STATE
 	GlobalActionsCommand    = C.UE_CMD_GLOBAL_ACTIONS
+	OpenDialogCommand       = C.UE_CMD_OPEN_DIALOG
+	NoticeCommand           = C.UE_CMD_NOTICE
+	OpenPathDoneCommand     = C.UE_CMD_OPEN_PATH_DONE
+	CancelOpenCommand       = C.UE_CMD_CANCEL_OPEN
+	OpenPathEvent           = C.UE_EVENT_OPEN_PATH
 	NewAction               = C.UE_ACTION_NEW
 	OpenAction              = C.UE_ACTION_OPEN
 	SaveAsAction            = C.UE_ACTION_SAVE_AS

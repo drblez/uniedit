@@ -21,6 +21,35 @@ type recordingGate struct {
 	deny   CallKind
 }
 
+func TestDirectoryBarrierRequiresStateWriterAndPropagatesFailure(t *testing.T) {
+	dir, gate, _ := stateTestRoot(t)
+	ctx := context.Background()
+	for _, policy := range []ServicePolicy{{}, {ReadOnly: true}, {StateWriter: true, ReadOnly: true}, {StateWriter: true}} {
+		service := NewIOService(policy)
+		handle, err := service.keep(serviceObject{directory: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := len(gate.calls)
+		_, err = service.Execute(ctx, gate, ServiceRequest{Command: SyncDirectoryCommand, Handle: handle})
+		if !policy.StateWriter || policy.ReadOnly {
+			if !errors.Is(err, ErrPermissions) || len(gate.calls) != before {
+				t.Fatal("роль обошла barrier policy", err)
+			}
+			continue
+		}
+		if err != nil || len(gate.calls) != before+1 || gate.calls[before].Kind != SyncCall {
+			t.Fatal("barrier не выполнила Sync", err)
+		}
+		gate.deny = SyncCall
+		_, err = service.Execute(ctx, gate, ServiceRequest{Command: SyncDirectoryCommand, Handle: handle})
+		gate.deny = ""
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("ошибка barrier потеряна", err)
+		}
+	}
+}
+
 func TestSealedCacheRejectsFurtherWritesWithoutSyscall(t *testing.T) {
 	dir, gate, _ := stateTestRoot(t)
 	service := NewIOService(ServicePolicy{StateWriter: true})

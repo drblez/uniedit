@@ -22,6 +22,7 @@ const (
 	ReadAtCommand         Command = "ReadAt"
 	WriteAtCommand        Command = "WriteAt"
 	SyncCommand           Command = "Sync"
+	SyncDirectoryCommand  Command = "SyncDirectory"
 	SizeCommand           Command = "Size"
 	CloseFileCommand      Command = "CloseFile"
 	CloseDirectoryCommand Command = "CloseDirectory"
@@ -34,7 +35,7 @@ func (c Command) Valid() bool {
 		return true
 	}
 	switch c {
-	case OpenRootCommand, OpenObjectCommand, ReadAtCommand, WriteAtCommand, SyncCommand, SizeCommand, CloseFileCommand, CloseDirectoryCommand, SpaceCommand, MemoryCommand:
+	case OpenRootCommand, OpenObjectCommand, ReadAtCommand, WriteAtCommand, SyncCommand, SizeCommand, CloseFileCommand, CloseDirectoryCommand, SpaceCommand, MemoryCommand, SyncDirectoryCommand:
 		return true
 	}
 	return false
@@ -209,6 +210,11 @@ func (s *IOService) Execute(ctx context.Context, gate IOGate, request ServiceReq
 			return ServiceReply{}, keepError
 		}
 		return ServiceReply{Handle: id}, err
+	case SyncDirectoryCommand:
+		if object.directory == nil || !s.policy.StateWriter || s.policy.ReadOnly || request.Offset != 0 || request.ReadBytes != 0 || len(request.Payload) != 0 {
+			return ServiceReply{}, ErrPermissions
+		}
+		return ServiceReply{}, object.directory.Sync(ctx)
 	case CloseDirectoryCommand:
 		if object.directory == nil {
 			return ServiceReply{}, ErrInvalid
@@ -337,4 +343,17 @@ func (s *IOService) File(handle uint64) (*StateFile, error) {
 		return nil, ErrInvalid
 	}
 	return object.file, nil
+}
+
+// StateDirectory заимствуется только тем же последовательным State handler.
+// Права проверяются до разбора пользовательского пути Save.
+func (s *IOService) StateDirectory(handle uint64) (*StateDir, error) {
+	if s == nil || !s.policy.StateWriter || s.policy.ReadOnly {
+		return nil, ErrPermissions
+	}
+	object, ok := s.objects[handle]
+	if !ok || object.directory == nil {
+		return nil, ErrInvalid
+	}
+	return object.directory, nil
 }

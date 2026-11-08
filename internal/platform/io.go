@@ -81,12 +81,13 @@ const (
 	SessionObject   ObjectKind = "session"
 	CacheObject     ObjectKind = "cache"
 	ManifestObject  ObjectKind = "manifest"
+	SaveObject      ObjectKind = "save"
 	TemporaryObject ObjectKind = "temp"
 )
 
 func (kind ObjectKind) valid() bool {
 	switch kind {
-	case BaseObject, AddObject, RootObject, HistoryObject, RecoveryObject, WALObject, SessionObject, CacheObject, ManifestObject, TemporaryObject:
+	case BaseObject, AddObject, RootObject, HistoryObject, RecoveryObject, WALObject, SessionObject, CacheObject, ManifestObject, TemporaryObject, SaveObject:
 		return true
 	default:
 		return false

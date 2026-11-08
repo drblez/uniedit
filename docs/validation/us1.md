@@ -7,6 +7,30 @@
 Фаза основы T001–T039 завершена локально; target OS acceptance не заявлена.
 В US1 задачи отмечаются по отдельности, полный SC-016 ожидает GUI/actions/Save.
 
+## T052 — whole-root Save и durable save manifest
+
+Завершены state machine и append-only журнал с root/history/catalogue binding,
+стадиями и подтверждённым Armed до замены. Формат и правила обследования —
+[save-journal-v1.md](../storage/save-journal-v1.md). SaveFrozenRoot удерживает pin
+на весь Save; concurrent Close не вызывает recursive RWMutex deadlock. Поздняя
+правка остаётся dirty, смена SourceID не очищает новую привязку даже при физически
+успешной записи. Отказ Armed journal не публикует temp.
+
+Unit проверяет потоковые пути >2 МиБ, все обрывы последней записи, footer/середину,
+schema/chain/binding/участников, barrier/short write/Sync/reread, запрет retry.
+Sink Commit выдаётся только после проверки всего record/footer. Реальный worker
+пишет private SaveObject и выполняет directory barrier; реальный Unix backend
+публикует весь frozen root на Btrfs. Три сценария сохранения/поздней правки/
+concurrent Close/ошибки журнала/смены SourceID прошли с race.
+
+После изменений: полный Go test/vet/Staticcheck/race — PASS. Полный integration
+race: integration 7,471 с, Qt 32,589 с — PASS; integration vet/Staticcheck — PASS.
+Windows platform cross-build/vet/Staticcheck — PASS, native Windows/macOS NOT_RUN.
+Worker и GUI пересобраны, CLI help/version/ошибка аргумента/check-runtime 4/4 PASS
+в изолированном offscreen-профиле. Native код после матрицы 70/70 не менялся.
+GUI Save/Save As, action dispatcher и startup обследование остаются в T055/T060;
+полная US1 и SC-016 ещё не приняты.
+
 ## T040/T043 — начальные регрессии и provenance
 
 `integration/editor_actions_test.go` проверяет выбор всего дискового root из
@@ -51,8 +75,8 @@ CancelledBeforePublish; неопределённые участники удер
 мог состояться. Ошибки не выводят исходный PathError/текст panic.
 
 Это модельный fault adapter, не native ReplaceFileW/Unix adapter acceptance.
-Unix-реализация T050 проверена ниже; Windows T051, durable save manifest
-и привязка pinned root к GUI ожидают своих задач. T052 пока содержит ядро state machine и остаётся открытой.
+Unix-реализация T050 проверена ниже; Windows T051 и durable save manifest T052
+описаны в следующих разделах. Привязка pinned root к GUI остаётся в T055/T060.
 
 ## Проверки основы recovery до завершения T046/T047
 
@@ -170,7 +194,7 @@ Unix rename существующего и link+unlink нового файла н
 Backup — отдельная проверенная и синхронизированная копия, не hardlink: прежний
 внешний fd не может изменить её после замены. Итог проверяется повторным чтением,
 Sync каталога и durable записью стадии через обязательный SaveRecorder.
-Сам durable recorder и пользовательское подключение остаются в T052/T055.
+Durable recorder завершён в T052; пользовательское подключение остаётся в T055.
 
 Сохраняются поддержанные mode/uid/gid. Hardlink, symlink, set-id, чужой owner,
 неизвестный том и расширенные ACL/xattrs отклоняются до публикации с Save As;
@@ -240,14 +264,8 @@ T047: ReadSession/RewriteSession сохраняют совместимые minor
 Cancel, resource refusal и реальные raw stores. Unit/race и интеграционный тест
 SessionRoot — PASS. Формат и границы описаны в docs/storage/session-v1.md.
 
-T054 в работе, checkbox оставлен открытым. Добавлены ParseArguments (--read-only,
---, help/version/runtime-check и коды 0/1/2) и индекс OpenDocuments. Реальный
-worker проверяет источник; hardlink/другое имя того же FileIdentity активирует
-прежний DocumentID, pending подготовка возвращает Busy, внешний новый inode под
-прежним именем становится новым источником. Отмена не резервирует вкладку;
-read-only/dirty/history открытого буфера повторным запросом не меняются. Unit/race
-и интеграционный тест с реальным worker — PASS. QFileDialog/drag-drop, связь
-аргументов с запуском и полный пользовательский open ещё не реализованы.
+T054 завершена следующим приращением, описанным ниже; её исходные unit/worker
+проверки индекса FileIdentity и ParseArguments сохранены.
 
 Итог проверки этого приращения на текущем Linux-хосте: go test ./..., go vet
 ./..., go tool staticcheck ./..., go test -race ./..., integration vet/staticcheck
@@ -257,4 +275,71 @@ PASS; новые OpenDocuments и progress/recovery/session проверки д�
 GUI пересобрана с -a для актуального native static archive; --check-runtime с
 изолированным offscreen окружением — код 0. Native: 63/0/0 в каждом из обычного,
 ASan/LSan и UBSan наборов (passed/failed/skipped); native код после этого не менялся.
-Текущая отметка tasks.md: 51/147; T054 и полная приёмка US1 не завершены.
+На этой контрольной точке было 51/147; последующее завершение T054/T051/T052
+описано отдельно. Полная приёмка US1 не завершена.
+
+## T054 — локальное открытие и CLI
+
+Начальные Qt Test воспроизвели отсутствие drag/drop и OpenDialog command: 3 passed,
+2 failed (компиляция успешна). Реализованы QFileDialog, приём локальных URL на shell
+и внутри текстового viewport, token/backpressure для любого конечного выбора,
+CancelOpen без позднего продолжения. URL другого scheme отвергаются. Go Client
+ограничивает pending ACK, сохраняет handle при Cancel после принятого Submit.
+
+CLI использует ParseArguments: --help/--version дают 0 без GUI, неверный синтаксис 2;
+GUI ошибки проходят в код 1, обычный runtime/shutdown — 0. --read-only/-- и literal
+имена передаются в общий обработчик. RunDesktop инспектирует через настоящий worker,
+показывает ограниченный SourceRoot Browse, сохраняет readonly preference и активирует
+ту же FileIdentity вместо повторной вкладки. Редактирование ещё не подключено (T055),
+поэтому эта проверка не является приёмкой всего US1.
+
+Go integration с настоящим Qt/worker: CLI Unicode-файл → alias activation → два
+независимых отказа (malformed encoding/нет файла) → пустой файл → drag/drop → закрыть
+одну вкладку, сохранив остальные → Dispose всех views и Stop/Wait workers. PASS,
+включая race. Отдельно UTF-8/UTF-16 LE/BE BOM, mixed EOL, CR/LF через fragment/page
+boundary, sparse файл 1 ГиБ при bounded первом экране и внешняя смена версии — PASS.
+Общие Go test/vet/Staticcheck/race и integration race пройдены на текущем хосте;
+нативный обычный набор — 70 passed, 0 failed, 0 skipped. ASan/LSan и UBSan также прошли по 70 тестов без ошибок/пропусков.
+GUI пересобрана с -a; CLI smoke реального бинаря: help/version/runtime 0,
+unknown option 2. T054 отмечена [X] после этих результатов; всего 52/147.
+
+## T051 — Windows adapter и проверки на текущем хосте
+
+Добавлен WindowsSaveBackend с private transaction directory/participants,
+сохранением поддержанных DACL/metadata, самостоятельным snapshot backup и отдельным
+ReplaceFileW backup. Реализованы no-replace MoveFileEx нового файла, повторная
+проверка candidate/original, проверка published identity/hash/metadata, flush и
+one-shot публикация без удаления участников/слепого retry. Unsupported metadata
+отклоняются до публикации. Подробности и API источники: docs/storage/windows-save.md.
+
+Host unit/race проверяет 1175/1176/1177/ACL-denied/lost reply и stream metadata parser;
+Windows cross-build (включая native tests), vet и Staticcheck — PASS. Общие Linux
+Go test/vet/Staticcheck/race и регрессия UnixSave на реальном Btrfs — PASS.
+Нативные Windows tests **NOT_RUN** согласно принятому профилю текущего хоста.
+T051 отмечена по этим проверкам; это не утверждение о нативной NTFS приёмке.
+
+## Компонент T055 — State Save RPC (задача открыта)
+
+NativeSave и durable SaveJournal связаны внутри изолированного State worker.
+RemoteSave передаёт ограниченные raw chunks и стадии, сохраняет publication
+evidence при ошибке Publish и не удаляет участников при Close. Bulk/Viewport
+отклоняют Save до разбора пути. Supervisor переносит permit/EndIO evidence
+между RPC только для той же capability/operation, сохраняя отдельные сроки I/O.
+
+Реальные Btrfs integration/race проверяют существующий/новый файл, конфликт
+версии, no-clobber и запрет других ролей. Дополнен тест настоящего frozen root
+через RPC: полный Save при поздней правке, durable manifest и сохранённый dirty.
+Регрессия supervisor проверяет evidence после промежуточного другого State RPC
+и отказ чужому operation ID/handle. New Save As без новой SourceID отклоняется
+до CreateTemp, тот же backend после отказа остаётся пригоден для обычного Save.
+
+T055 не отмечена: action dispatcher/clipboard/GUI Edit и Save ещё предстоит
+подключить. Компонент RPC сам по себе не завершает пользовательскую приёмку.
+
+Финальная проверка компонента: Go test/vet/Staticcheck/race — PASS; integration
+race 6,768 с / Qt 32,107 с — PASS, после проверки привязки Save As целевой Save
+integration/race повторён — PASS (2,550 с). Integration vet/Staticcheck — PASS.
+Windows platform/worker cross-build и platform/session/worker vet/Staticcheck —
+PASS, нативный Windows/macOS запуск — NOT_RUN. GUI/worker пересобраны,
+CLI smoke 4/4 и git diff --check — PASS. Native код после матрицы 70/70
+normal/ASan+LSan/UBSan не изменялся. Tasks: 54/147, T055 открыта.
