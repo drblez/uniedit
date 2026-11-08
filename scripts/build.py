@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Воспроизводимая сборка native-компонентов и двух бинарей UniEdit."""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shlex
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def run(command: list[str], *, cwd: Path | None = None, env: dict | None = None, capture: bool = False) -> str:
+    result = subprocess.run(command, cwd=cwd, env=env, check=True, timeout=1800,
+                            text=True, stdout=subprocess.PIPE if capture else None)
+    return result.stdout.strip() if capture else ""
+
+
+def sdk_path(root: Path, value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else root / path
+
+
+def validate_sdk(root: Path) -> dict:
+    manifest_file = root / "third_party/manifest.json"
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    sdk = json.loads((root / "third_party/qt-build.json").read_text(encoding="utf-8"))
+    if manifest.get("schema") != 1 or sdk.get("schema") != 1:
+        raise ValueError("Неподдерживаемая схема manifest/SDK")
+    if sdk.get("manifest_sha256") != digest(manifest_file):
+        raise ValueError("SDK не соответствует текущему manifest")
+    base = next(c for c in manifest["components"] if c["name"] == "qtbase")
+    compat = next(c for c in manifest["components"] if c["name"] == "qt5compat")
+    patch = next(c for c in manifest["components"] if c["name"] == "qt5compat-security-patch")
+    if sdk.get("qt_version") != base["version"] or sdk["source"].get("patch_sha256") != patch["archive"]["sha256"]:
+        raise ValueError("Версия Qt или обязательное исправление не подтверждены")
+    context = hashlib.sha256(json.dumps(patch.get("context_adjustments", {}), sort_keys=True).encode()).hexdigest()
+    if sdk["source"].get("archive_sha256") != compat["archive"]["sha256"] or sdk["source"].get("context_sha256") != context:
+        raise ValueError("Происхождение исходников или адаптации исправлений не подтверждены")
+    expected = patch["apply_order"]
+    if [p["file"] for p in sdk["source"].get("patches", [])] != expected:
+        raise ValueError("Применены не все обязательные исправления Qt")
+    libraries = sdk["libraries"]
+    if {lib["module"] for lib in libraries} != {"Core", "Gui", "Widgets", "Core5Compat"}:
+        raise ValueError("Некорректный состав Qt SDK")
+    for lib in [*libraries, sdk["qmake"]]:
+        path = sdk_path(root, lib["path"])
+        if not path.is_file() or digest(path) != lib["sha256"]:
+            raise ValueError("Изменён или отсутствует проверенный компонент SDK: " + lib["path"])
+    if sdk["host_os"] != platform.system() or sdk["host_arch"] != platform.machine():
+        raise ValueError("SDK подготовлен для другой ОС/архитектуры")
+    return sdk
+
+
+def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, system: str) -> None:
+    if cc_target != cxx_target:
+        raise ValueError("C и C++ компиляторы принадлежат разным kit")
+    if system == "Windows":
+        if spec != "win32-g++" or "mingw" not in cxx_target or version != "15.1.0":
+            raise ValueError("Windows требует согласованный MinGW-w64 15.1, не MSVC")
+    elif system == "Darwin":
+        if spec != "macx-clang" or "darwin" not in cxx_target:
+            raise ValueError("macOS требует согласованный Qt/Clang kit")
+    elif not spec.startswith("linux-g++") or "linux" not in cxx_target:
+        raise ValueError("Linux требует согласованный Qt/GCC kit")
+
+
+def shell_environment(values: dict[str, str], kind: str) -> str:
+    lines = ["# Окружение только текущего процесса; системные настройки не меняются."]
+    prepend = {"PATH", "PKG_CONFIG_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"}
+    for key, value in values.items():
+        if kind == "sh":
+            suffix = f':"${{{key}:-}}"' if key in prepend else ""
+            lines.append(f"export {key}={shlex.quote(value)}{suffix}")
+        else:
+            quoted = "'" + value.replace("'", "''") + "'"
+            suffix = f" + [IO.Path]::PathSeparator + $env:{key}" if key in prepend else ""
+            lines.append(f"$env:{key} = {quoted}{suffix}")
+    return "\n".join(lines) + "\n"
+
+
+def pc_quote(value: Path | str) -> str:
+    # pkg-config передаёт C-кавычки в cgo; пробелы не превращаются в новые флаги.
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def pkg_config_files(output: Path, sdk: dict) -> None:
+    directory = output / "pkgconfig"
+    directory.mkdir(parents=True, exist_ok=True)
+    runtime = "-lc++" if sys.platform == "darwin" else "-lstdc++"
+    if sys.platform.startswith("linux"):
+        runtime += " -lm"
+    prefix = sdk_path(ROOT, sdk["core5compat_prefix"])
+    include = prefix / "include/qt6"
+    if not include.exists():
+        include = prefix / "include"
+    common = "Version: 1\n"
+    ui = ("Name: uniedit-ui\nDescription: Статический мост Qt/Scintilla UniEdit\n" + common
+          + "Requires: Qt6Widgets Qt6Core5Compat\n"
+          + f"Libs: -L{pc_quote(output / 'lib')} -luniedit_ui -lScintillaEditBase -L{pc_quote(prefix / 'lib')} {runtime}\n"
+          + f"Cflags: -I{pc_quote(ROOT / 'native/ui')} -I{pc_quote(include)}\n")
+    lex = ("Name: uniedit-lex\nDescription: Статический мост Lexilla без Qt\n" + common
+           + f"Libs: -L{pc_quote(output / 'lib')} -luniedit_lex -llexilla {runtime}\n"
+           + f"Cflags: -I{pc_quote(ROOT / 'native/lex')}\n")
+    (directory / "uniedit-ui.pc").write_text(ui, encoding="utf-8")
+    (directory / "uniedit-lex.pc").write_text(lex, encoding="utf-8")
+
+
+def build_cpp_archive(sources: list[Path], includes: list[Path], target: Path, cxx: str, ar: str, jobs: int, mode: str) -> None:
+    objects = target.parent.parent / "obj" / target.stem
+    objects.mkdir(parents=True, exist_ok=True)
+    flags = ["-std=c++17", "-O2" if mode == "release" else "-O0", "-DNDEBUG" if mode == "release" else "-g"]
+    if os.name != "nt":
+        flags += ["-fPIC", "-fvisibility=hidden"]
+    flags += ["-I" + str(p) for p in includes]
+    def compile_one(item: tuple[int, Path]) -> Path:
+        index, source = item
+        obj = objects / f"{index:04d}-{source.stem}.o"
+        run([cxx, *flags, "-c", str(source), "-o", str(obj)])
+        return obj
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        built = list(pool.map(compile_one, enumerate(sources)))
+    response = objects / "archive.rsp"
+    response.write_text("\n".join(shlex.quote(str(p)) for p in built) + "\n", encoding="utf-8")
+    temporary = target.with_suffix(".a.new")
+    temporary.unlink(missing_ok=True)
+    run([ar, "rcs", str(temporary), "@" + str(response)])
+    temporary.replace(target)
+
+
+def build_qt(project: Path, output: Path, sdk: dict, jobs: int, mode: str, target: str) -> None:
+    directory = output / "obj" / target
+    directory.mkdir(parents=True, exist_ok=True)
+    qmake = str(sdk_path(ROOT, sdk["qmake"]["path"]))
+    run([qmake, "CONFIG+=staticlib", "CONFIG-=shared", "CONFIG+=" + mode, str(project),
+         "-after", "CONFIG-=lib_bundle", "DEFINES+=EXPORT_IMPORT_API=", "DESTDIR=" + str(output / "lib"),
+         "TARGET=" + target, "QMAKE_CXXFLAGS+=-std=c++17"], cwd=directory)
+    make = shutil.which("mingw32-make" if os.name == "nt" else "make")
+    if not make:
+        raise ValueError("Не найден make выбранного Qt kit")
+    run([make, "-s", "-j" + str(jobs)], cwd=directory)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=["release", "debug"], default="release")
+    parser.add_argument("--output", type=Path, default=ROOT / "build")
+    parser.add_argument("--emit-env", choices=["sh", "powershell"], default="powershell" if os.name == "nt" else "sh")
+    parser.add_argument("--native-only", action="store_true")
+    parser.add_argument("--jobs", type=int, default=2)
+    args = parser.parse_args()
+    try:
+        if not 1 <= args.jobs <= 4:
+            raise ValueError("Число работников сборки должно быть от 1 до 4")
+        if os.environ.get("GOEXPERIMENT"):
+            raise ValueError("Контрольная сборка требует Go без GOEXPERIMENT")
+        output = args.output.resolve()
+        output.mkdir(parents=True, exist_ok=True)
+        for name in ["lib", "bin", "reports"]:
+            (output / name).mkdir(exist_ok=True)
+        sdk = validate_sdk(ROOT)
+        qmake = sdk_path(ROOT, sdk["qmake"]["path"])
+        version = run([str(qmake), "-query", "QT_VERSION"], capture=True)
+        if version != sdk["qt_version"]:
+            raise ValueError("qmake сообщает другую версию Qt")
+        cxx = shutil.which("clang++" if sys.platform == "darwin" else "g++")
+        cc = shutil.which("clang" if sys.platform == "darwin" else "gcc")
+        ar = shutil.which("ar")
+        if not cxx or not cc or not ar:
+            raise ValueError("Не найден согласованный C/C++ kit и ar")
+        cxx_target = run([cxx, "-dumpmachine"], capture=True)
+        validate_kit(run([str(qmake), "-query", "QMAKE_XSPEC"], capture=True),
+                     run([cc, "-dumpmachine"], capture=True), cxx_target,
+                     run([cc, "-dumpfullversion", "-dumpversion"], capture=True), platform.system())
+        go = shutil.which("go")
+        if not go:
+            raise ValueError("Не найден Go")
+        values = {"GOTOOLCHAIN": "go1.27.3", "GOPATH": str(ROOT / "build/cache/gopath"),
+                  "GOMODCACHE": str(ROOT / "build/cache/gomod"), "GOCACHE": str(ROOT / "build/cache/gobuild"),
+                  "STATICCHECK_CACHE": str(ROOT / "build/cache/staticcheck"),
+                  "CGO_ENABLED": "1", "CC": cc, "CXX": cxx,
+                  "PKG_CONFIG_PATH": str(output / "pkgconfig")}
+        patched = sdk_path(ROOT, sdk["core5compat_prefix"])
+        if os.name == "nt":
+            values["PATH"] = os.pathsep.join([str(patched / "bin"), str(Path(sdk["base_prefix"]) / "bin"), str(Path(cc).parent)])
+        else:
+            values["DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"] = str(patched / "lib")
+        environment = os.environ.copy()
+        for key, value in values.items():
+            environment[key] = value + (os.pathsep + environment[key] if (key == "PATH" or key.endswith("_PATH")) and environment.get(key) else "")
+        go_version = run([go, "version"], env=environment, capture=True)
+        if not go_version.startswith("go version go1.27.3 "):
+            raise ValueError("Нужен официальный Go 1.27.3 без локального суффикса")
+        run([sys.executable, str(ROOT / "scripts/prepare-deps.py")])
+        if not args.native_only and any(not (ROOT / "cmd" / name / "main.go").is_file() for name in ["uniedit", "uniedit-worker"]):
+            raise ValueError("Исходники обоих приложений ещё не реализованы; --native-only проверяет имеющиеся native-компоненты")
+        scintilla = ROOT / "third_party/scintilla"
+        lexilla = ROOT / "third_party/lexilla"
+        build_qt(scintilla / "qt/ScintillaEditBase/ScintillaEditBase.pro", output, sdk, args.jobs, args.mode, "ScintillaEditBase")
+        sources = sorted((lexilla / "src").glob("*.cxx")) + sorted((lexilla / "lexlib").glob("*.cxx")) + sorted((lexilla / "lexers").glob("*.cxx"))
+        build_cpp_archive(sources, [lexilla / "include", lexilla / "lexlib", scintilla / "include"], output / "lib/liblexilla.a", cxx, ar, args.jobs, args.mode)
+        bridge_ui = ROOT / "native/ui/ui.pro"
+        if bridge_ui.is_file():
+            build_qt(bridge_ui, output, sdk, args.jobs, args.mode, "uniedit_ui")
+        bridge_lex = sorted((ROOT / "native/lex").glob("*.cpp"))
+        if bridge_lex:
+            build_cpp_archive(bridge_lex, [lexilla / "include", lexilla / "lexlib", scintilla / "include"], output / "lib/libuniedit_lex.a", cxx, ar, args.jobs, args.mode)
+        pkg_config_files(output, sdk)
+        name = "env.sh" if args.emit_env == "sh" else "env.ps1"
+        (output / name).write_text(shell_environment(values, args.emit_env), encoding="utf-8")
+        if not args.native_only:
+            if not bridge_ui.exists() or not bridge_lex:
+                raise ValueError("Не реализованы native-мосты UI/Lexilla")
+            for binary in ["uniedit", "uniedit-worker"]:
+                suffix = ".exe" if os.name == "nt" else ""
+                # Внешние .a/.pc не участвуют в Go cache key: принудительно обновляем cgo.
+                run([go, "build", "-a", "-trimpath", "-o", str(output / "bin" / (binary + suffix)), "./cmd/" + binary], cwd=ROOT, env=environment)
+        report = {"schema": 1, "status": "PASS", "scope": "native-components" if args.native_only else "application-build",
+                  "go": go_version, "qt": version, "compiler": run([cxx, "--version"], capture=True).splitlines()[0],
+                  "target": cxx_target, "manifest_sha256": digest(ROOT / "third_party/manifest.json"),
+                  "artifacts": {p.name: digest(p) for p in sorted((output / "lib").glob("*.a"))}}
+        (output / "reports/build.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return 0
+    except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError) as exc:
+        print(f"Сборка остановлена: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

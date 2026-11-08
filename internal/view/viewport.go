@@ -1,0 +1,283 @@
+package view
+
+import (
+	"context"
+	"errors"
+	"unicode/utf8"
+
+	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/source"
+)
+
+const (
+	MaxPageBytes     = 4 << 20
+	MaxFragmentBytes = 64 << 10
+	fragmentOverhead = 384
+	pageOverhead     = 1024
+)
+
+var ErrPageFull = errors.New("экранная страница заполнена")
+
+type ViewportRequest struct {
+	DocumentID               document.DocumentID
+	RootID                   document.RootID
+	Revision                 document.Revision
+	WindowGeneration         uint64
+	Start                    document.DocPosition
+	PageBytes, FragmentBytes uint32
+}
+
+func (r ViewportRequest) Validate() error {
+	if r.DocumentID == 0 || r.RootID == 0 || r.Revision == 0 || r.WindowGeneration == 0 || r.Start.Validate() != nil || r.Start.RootID != r.RootID || r.PageBytes < pageOverhead+2*fragmentOverhead+4 || r.PageBytes > MaxPageBytes || r.FragmentBytes < 4 || r.FragmentBytes > MaxFragmentBytes {
+		return document.ErrInvalid
+	}
+	return nil
+}
+
+type LineReference struct {
+	Number document.Count
+	Start  document.DocPosition
+}
+type Fragment struct {
+	Text                                       []byte
+	Range                                      document.DocRange
+	Encoding                                   document.Encoding
+	OriginalLine                               LineReference
+	ContinuesBefore, ContinuesAfter, Synthetic bool
+}
+type ViewportPage struct {
+	DocumentID       document.DocumentID
+	Revision         document.Revision
+	WindowGeneration uint64
+	Fragments        []Fragment
+	WindowMap        document.WindowMap
+	Bytes            uint64
+	More             bool
+}
+
+func rawRuneBytes(r rune, encoding document.Encoding) (uint64, error) {
+	return source.EncodedRuneBytes(encoding, r)
+}
+func rawTextBytes(text []byte, encoding document.Encoding) (uint64, error) {
+	var size uint64
+	for len(text) > 0 {
+		r, n := utf8.DecodeRune(text)
+		value, err := rawRuneBytes(r, encoding)
+		if err != nil {
+			return 0, err
+		}
+		size, err = document.Add64(size, value)
+		if err != nil {
+			return 0, err
+		}
+		text = text[n:]
+	}
+	return size, nil
+}
+func (f Fragment) validate(root document.RootID, limit uint32) error {
+	if len(f.Text) == 0 || len(f.Text) > int(limit) || !utf8.Valid(f.Text) || f.OriginalLine.Number.Validate() != nil || f.OriginalLine.Number.Known && f.OriginalLine.Number.Value == 0 {
+		return document.ErrInvalid
+	}
+	if f.Synthetic {
+		return nil
+	}
+	if f.Range.Validate() != nil || f.Range.Start.RootID != root || f.Range.Start.PieceID != f.Range.End.PieceID {
+		return document.ErrInvalid
+	}
+	if f.OriginalLine.Number.Known && (f.OriginalLine.Start.Validate() != nil || f.OriginalLine.Start.RootID != root) {
+		return document.ErrInvalid
+	}
+	size, err := rawTextBytes(f.Text, f.Encoding)
+	if err != nil {
+		return err
+	}
+	end, err := document.Add64(f.Range.Start.Offset, size)
+	if err != nil || end != f.Range.End.Offset {
+		return document.ErrInvalid
+	}
+	for i, b := range f.Text {
+		if b == '\r' && i != len(f.Text)-1 && !(i == len(f.Text)-2 && f.Text[i+1] == '\n') || b == '\n' && i != len(f.Text)-1 {
+			return document.ErrInvalid
+		}
+	}
+	return nil
+}
+
+type PageBuilder struct {
+	request  ViewportRequest
+	page     ViewportPage
+	finished bool
+}
+
+func NewPageBuilder(request ViewportRequest) (*PageBuilder, error) {
+	if err := request.Validate(); err != nil {
+		return nil, err
+	}
+	capacity := int((request.PageBytes - pageOverhead) / (2 * fragmentOverhead))
+	// Метаданные заранее зарезервированы: рост Go-срезов не увеличивает peak.
+	return &PageBuilder{request: request, page: ViewportPage{DocumentID: request.DocumentID, Revision: request.Revision, WindowGeneration: request.WindowGeneration, Bytes: pageOverhead + uint64(capacity)*fragmentOverhead, Fragments: make([]Fragment, 0, capacity), WindowMap: document.WindowMap{RootID: request.RootID, Revision: request.Revision, Generation: request.WindowGeneration, EmptyAnchor: request.Start, Segments: make([]document.WindowSegment, 0, capacity)}}}, nil
+}
+func (b *PageBuilder) Remaining() uint32 { return uint32(uint64(b.request.PageBytes) - b.page.Bytes) }
+func (b *PageBuilder) Add(fragment Fragment) error {
+	if b.finished {
+		return document.ErrInvalid
+	}
+	if err := fragment.validate(b.request.RootID, b.request.FragmentBytes); err != nil {
+		return err
+	}
+	needed := uint64(len(fragment.Text))
+	if needed > uint64(b.Remaining()) || len(b.page.Fragments) == cap(b.page.Fragments) {
+		return ErrPageFull
+	}
+	fragment.Text = append([]byte(nil), fragment.Text...)
+	start := b.page.WindowMap.Length
+	b.page.WindowMap.Length += uint64(len(fragment.Text))
+	b.page.WindowMap.EmptyAnchor = document.DocPosition{}
+	b.page.WindowMap.Segments = append(b.page.WindowMap.Segments, document.WindowSegment{LocalStart: start, LocalEnd: b.page.WindowMap.Length, Range: fragment.Range, Synthetic: fragment.Synthetic})
+	b.page.Fragments = append(b.page.Fragments, fragment)
+	b.page.Bytes += needed
+	return nil
+}
+func (b *PageBuilder) Finish(more bool) (ViewportPage, error) {
+	if b.finished {
+		return ViewportPage{}, document.ErrInvalid
+	}
+	if err := b.page.WindowMap.Validate(); err != nil {
+		return ViewportPage{}, err
+	}
+	b.page.More = more
+	b.finished = true
+	return b.page, nil
+}
+
+// FragmentSource не владеет видимым текстом: это потребитель потокового
+// root/source чтения. Он соблюдает запрошенную порцию и подтверждает EOF явно.
+type FragmentSource interface {
+	Next(context.Context, uint32) (Fragment, bool, error)
+}
+
+func BuildViewport(ctx context.Context, request ViewportRequest, source FragmentSource) (ViewportPage, error) {
+	if ctx == nil || source == nil {
+		return ViewportPage{}, document.ErrInvalid
+	}
+	builder, err := NewPageBuilder(request)
+	if err != nil {
+		return ViewportPage{}, err
+	}
+	for {
+		if err = ctx.Err(); err != nil {
+			return ViewportPage{}, err
+		}
+		if builder.Remaining() < 4 || len(builder.page.Fragments) == cap(builder.page.Fragments) {
+			return builder.Finish(true)
+		}
+		limit := min(request.FragmentBytes, builder.Remaining())
+		fragment, ok, err := source.Next(ctx, limit)
+		if errors.Is(err, ErrPageFull) {
+			return builder.Finish(true)
+		}
+		if err != nil {
+			return ViewportPage{}, err
+		}
+		if !ok {
+			return builder.Finish(false)
+		}
+		if uint32(len(fragment.Text)) > limit {
+			return ViewportPage{}, document.ErrInvalid
+		}
+		if err = builder.Add(fragment); err != nil {
+			return ViewportPage{}, err
+		}
+	}
+}
+
+// Position переводит native UTF-8 offset через данные только этой страницы.
+// Стоимость ≤64 КиБ: raw длина Unicode-символа зависит от исходной кодировки.
+func (p *ViewportPage) Position(offset uint64, revision document.Revision, generation uint64) (document.DocPosition, error) {
+	segment, err := p.WindowMap.Segment(offset, revision, generation)
+	if err != nil {
+		return document.DocPosition{}, err
+	}
+	if len(p.Fragments) == 0 {
+		return p.WindowMap.EmptyAnchor, nil
+	}
+	var fragment *Fragment
+	for i, entry := range p.WindowMap.Segments {
+		if entry.LocalStart == segment.LocalStart {
+			if i >= len(p.Fragments) {
+				return document.DocPosition{}, document.ErrInvalid
+			}
+			fragment = &p.Fragments[i]
+			break
+		}
+	}
+	if fragment == nil {
+		return document.DocPosition{}, document.ErrInvalid
+	}
+	within := offset - segment.LocalStart
+	if within > uint64(len(fragment.Text)) || within < uint64(len(fragment.Text)) && !utf8.RuneStart(fragment.Text[within]) {
+		return document.DocPosition{}, document.ErrInvalid
+	}
+	raw, err := rawTextBytes(fragment.Text[:within], fragment.Encoding)
+	if err != nil {
+		return document.DocPosition{}, err
+	}
+	position := fragment.Range.Start
+	position.Offset, err = document.Add64(position.Offset, raw)
+	return position, err
+}
+
+// Range проверяет и внутренние synthetic segments, а не только две крайние точки.
+func (p *ViewportPage) Range(start, end uint64, revision document.Revision, generation uint64) (document.DocRange, error) {
+	if p == nil || start > end {
+		return document.DocRange{}, document.ErrInvalid
+	}
+	for _, segment := range p.WindowMap.Segments {
+		if segment.Synthetic && segment.LocalStart < end && segment.LocalEnd > start {
+			return document.DocRange{}, document.ErrSynthetic
+		}
+	}
+	a, err := p.Position(start, revision, generation)
+	if err != nil {
+		return document.DocRange{}, err
+	}
+	b, err := p.Position(end, revision, generation)
+	if err != nil {
+		return document.DocRange{}, err
+	}
+	return document.DocRange{Start: a, End: b}, nil
+}
+
+func (p *ViewportPage) PositionUTF16(fragmentIndex int, units uint64, revision document.Revision, generation uint64) (document.DocPosition, error) {
+	if revision != p.Revision || generation != p.WindowGeneration {
+		return document.DocPosition{}, document.ErrStale
+	}
+	if fragmentIndex < 0 || fragmentIndex >= len(p.Fragments) || fragmentIndex >= len(p.WindowMap.Segments) {
+		return document.DocPosition{}, document.ErrInvalid
+	}
+	fragment := p.Fragments[fragmentIndex]
+	offset := uint64(0)
+	consumed := uint64(0)
+	for offset < uint64(len(fragment.Text)) && consumed < units {
+		r, size := utf8.DecodeRune(fragment.Text[offset:])
+		step := uint64(1)
+		if r > 0xffff {
+			step = 2
+		}
+		if step > units-consumed {
+			return document.DocPosition{}, document.ErrInvalid
+		}
+		consumed += step
+		offset += uint64(size)
+	}
+	if consumed != units {
+		return document.DocPosition{}, document.ErrInvalid
+	}
+	if offset == uint64(len(fragment.Text)) && !fragment.Synthetic {
+		if err := p.WindowMap.Validate(); err != nil {
+			return document.DocPosition{}, err
+		}
+		return fragment.Range.End, nil
+	}
+	return p.Position(p.WindowMap.Segments[fragmentIndex].LocalStart+offset, revision, generation)
+}

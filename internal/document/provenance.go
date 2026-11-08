@@ -1,0 +1,113 @@
+package document
+
+import "context"
+
+// Provenance заимствует единственный immutable root. Упорядоченные raw base/add
+// диапазоны и EOL находятся в его pieces; отдельного массива текста/дерева нет.
+// BOM принадлежит Format, base range для текста начинается после BOM.
+type Provenance struct{ root *Root }
+
+// RawRange сохраняет логические координаты оригинального piece. Piece — его
+// вырезанный raw диапазон в том же store, без изменения ownership/encoding.
+type RawRange struct {
+	Range DocRange
+	Piece Piece
+}
+
+func NewProvenance(root *Root) (*Provenance, error) {
+	if root == nil || root.ID() == 0 || root.Format().Validate() != nil {
+		return nil, ErrInvalid
+	}
+	return &Provenance{root: root}, nil
+}
+
+func (p *Provenance) RootID() RootID { return p.root.ID() }
+func (p *Provenance) Format() Format { return p.root.Format() }
+
+func (p *Provenance) WholeRange(ctx context.Context) (DocRange, error) {
+	if p == nil || p.root == nil || ctx == nil {
+		return DocRange{}, ErrInvalid
+	}
+	first, err := p.root.PositionAtStoredOffset(ctx, 0)
+	if err != nil {
+		return DocRange{}, err
+	}
+	last, err := p.root.PositionAtStoredOffset(ctx, p.root.Stats().StoredBytes)
+	if err != nil {
+		return DocRange{}, err
+	}
+	return DocRange{Start: first, End: last}, nil
+}
+
+// WalkRange посещает O(log P+K) страниц: поддеревья вне диапазона не читаются.
+// Это raw API; границы символов доказывает strict codec при декодировании либо
+// BoundaryCheck перед Splice. Ошибка не означает, что callback не получал draft.
+func (p *Provenance) WalkRange(ctx context.Context, span DocRange, visit func(RawRange) error) error {
+	if p == nil || p.root == nil || ctx == nil || visit == nil {
+		return ErrInvalid
+	}
+	root := p.root
+	if span.Start.RootID != root.ID() || span.End.RootID != root.ID() {
+		return ErrStale
+	}
+	if span.Validate() != nil || span.Start.PieceID > span.End.PieceID {
+		return ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if root.tree.Pieces == 0 {
+		if span.Start.PieceID != 1 || span.End.PieceID != 1 || span.Start.Offset != 0 || span.End.Offset != 0 {
+			return ErrInvalid
+		}
+		return nil
+	}
+	// Сначала проверяются обе границы; malformed endpoint не запускает callback.
+	if _, err := root.PieceAt(ctx, span.Start); err != nil {
+		return err
+	}
+	if _, err := root.PieceAt(ctx, span.End); err != nil {
+		return err
+	}
+	var walk func(treeLink, uint64) error
+	walk = func(link treeLink, base uint64) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if link.Ref.ID == 0 || base+link.Pieces < uint64(span.Start.PieceID) || base >= uint64(span.End.PieceID) {
+			return nil
+		}
+		node, err := root.node(ctx, link)
+		if err != nil {
+			return err
+		}
+		ordinal := PieceID(base + node.Left.Pieces + 1)
+		if err = walk(node.Left, base); err != nil {
+			return err
+		}
+		if ordinal >= span.Start.PieceID && ordinal <= span.End.PieceID {
+			start, end := uint64(0), node.Piece.Length
+			if ordinal == span.Start.PieceID {
+				start = span.Start.Offset
+			}
+			if ordinal == span.End.PieceID {
+				end = span.End.Offset
+			}
+			if start < end {
+				piece := node.Piece
+				piece.Start += start
+				piece.Length = end - start
+				if start != 0 || end != node.Piece.Length {
+					piece.UTF8Bytes = Count{}
+					piece.LineBreaks = Count{}
+				}
+				raw := RawRange{Range: DocRange{Start: DocPosition{RootID: root.ID(), PieceID: ordinal, Offset: start}, End: DocPosition{RootID: root.ID(), PieceID: ordinal, Offset: end}}, Piece: piece}
+				if err = visit(raw); err != nil {
+					return err
+				}
+			}
+		}
+		return walk(node.Right, uint64(ordinal))
+	}
+	return walk(root.tree, 0)
+}

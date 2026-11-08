@@ -1,0 +1,61 @@
+#ifndef UNIEDIT_SCINTILLA_VIEW_H
+#define UNIEDIT_SCINTILLA_VIEW_H
+
+#include "bridge.h"
+#include <QByteArray>
+#include <QPointer>
+#include <QThread>
+#include <functional>
+#include <memory>
+#include <unordered_map>
+
+class ScintillaEditBase;
+namespace uniedit {
+struct BrowseDocument;
+using NativeEventSink = std::function<ue_status(ue_event)>;
+struct NativeEventChannel {
+    NativeEventSink sendEvent;
+    std::function<ue_status(size_t)> reserve;
+    NativeEventSink publishReserved;
+    std::function<void(size_t)> release;
+};
+ue_handle newHandle() noexcept;
+
+// Сами immutable segments и перевод UTF-8 -> raw принадлежат Go Viewport.
+// Native хранит привязку к той же карте, а не объявляет offset адресом файла.
+struct WindowMapBinding {
+    uint64_t root = 0, revision = 0, generation = 0, length = 0;
+};
+struct NativeDocument {
+    ue_handle handle = 0;
+    uint64_t documentID = 0, projectedRevision = 0, windowGeneration = 0;
+    ue_projection mode = UE_FULL;
+    WindowMapBinding windowMap;
+    uint64_t pendingSeq = 0, lastNativeSeq = 0, references = 1;
+    QPointer<ScintillaEditBase> editor;
+    bool loading = false, programmatic = false, failedProjection = false, inputEnabled = false,
+         provisionalEdit = false;
+    WindowMapBinding staged;
+    ue_projection stagedMode = UE_FULL;
+    uint64_t loaded = 0;
+    uint8_t utf8Remaining = 0, utf8Low = 0x80, utf8High = 0xbf;
+};
+
+class NativeController final {
+  public:
+    explicit NativeController(NativeEventChannel channel);
+    ~NativeController();
+    ue_status execute(const ue_request &request, const QByteArray &payload, ue_event &reply);
+    bool empty() const;
+
+  private:
+    QThread *thread_;
+    NativeEventChannel channel_;
+    std::unordered_map<ue_handle, std::unique_ptr<NativeDocument>> views_;
+    std::unordered_map<ue_handle, std::unique_ptr<BrowseDocument>> browse_;
+    ue_status create(const ue_request &request, ue_event &reply);
+    ue_status createBrowse(const ue_request &request, ue_event &reply);
+    ue_status executeBrowse(const ue_request &request, const QByteArray &payload, ue_event &reply);
+};
+} // namespace uniedit
+#endif

@@ -1,6 +1,6 @@
 # Модель данных UniEdit
 
-Дата: 2026-11-07. Основание: [spec.md](spec.md), [plan.md](plan.md), конституция 2.0.0.
+Дата: 2026-11-07. Основание: [spec.md](spec.md), [plan.md](plan.md), конституция 3.0.0.
 Единственный авторитет — постраничный DocumentRoot и история Go на диске.
 Native Scintilla full/windowed и Browse — проекции; переключение не меняет авторитет.
 

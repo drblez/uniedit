@@ -1,0 +1,377 @@
+//go:build windows
+
+package platform
+
+import (
+	"context"
+	"errors"
+	"io"
+	"math"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unsafe"
+
+	"git.drblez.ru/drblez/uniedit/internal/source"
+	"golang.org/x/sys/windows"
+)
+
+type nativeFile struct {
+	handle         windows.Handle
+	token          uint64
+	closeAttempted bool
+	closeError     error
+}
+
+func (file *nativeFile) close(ctx context.Context, gate IOGate) error {
+	if file.closeAttempted {
+		return file.closeError
+	}
+	err := gate.Do(ctx, IOCall{Kind: CloseCall, Handle: file.token}, func() error { file.closeAttempted = true; return windows.CloseHandle(file.handle) })
+	if file.closeAttempted {
+		file.closeError = err
+		if err == nil {
+			gate.ReleaseFile(file.token)
+		}
+	}
+	return err
+}
+
+func openNative(ctx context.Context, gate IOGate, parent windows.Handle, path string, directory bool, mode OpenMode, sd *windows.SECURITY_DESCRIPTOR) (*nativeFile, error) {
+	name, err := windows.NewNTUnicodeString(path)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	token, err := gate.AcquireFile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	file := &nativeFile{handle: windows.InvalidHandle, token: token}
+	oa := windows.OBJECT_ATTRIBUTES{Length: uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})), RootDirectory: parent, ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: sd}
+	access := uint32(windows.FILE_GENERIC_READ)
+	options := uint32(windows.FILE_OPEN_REPARSE_POINT | windows.FILE_SYNCHRONOUS_IO_NONALERT)
+	if directory {
+		options |= windows.FILE_DIRECTORY_FILE
+	} else {
+		options |= windows.FILE_NON_DIRECTORY_FILE
+		if mode != ReadOnly {
+			access |= windows.FILE_GENERIC_WRITE
+		}
+	}
+	disposition := uint32(windows.FILE_OPEN)
+	if mode == CreateNew {
+		disposition = windows.FILE_CREATE
+	}
+	var iosb windows.IO_STATUS_BLOCK
+	err = gate.Do(ctx, IOCall{Kind: OpenCall, Handle: token}, func() error {
+		return windows.NtCreateFile(&file.handle, access, &oa, &iosb, nil, windows.FILE_ATTRIBUTE_NORMAL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, disposition, options, 0, 0)
+	})
+	if file.handle == 0 || file.handle == windows.InvalidHandle {
+		gate.ReleaseFile(token)
+		return nil, err
+	}
+	return file, err
+}
+
+func ntNotFound(err error) bool {
+	var status windows.NTStatus
+	return errors.As(err, &status) && (status.Errno() == windows.ERROR_FILE_NOT_FOUND || status.Errno() == windows.ERROR_PATH_NOT_FOUND)
+}
+
+func privateSD(sid *windows.SID, directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
+	flags := ""
+	if directory {
+		flags = "OICI"
+	}
+	return windows.SecurityDescriptorFromString("O:" + sid.String() + "D:P(A;" + flags + ";FA;;;" + sid.String() + ")")
+}
+
+func verifyPrivate(ctx context.Context, gate IOGate, file *nativeFile, sid *windows.SID) error {
+	var sd *windows.SECURITY_DESCRIPTOR
+	err := gate.Do(ctx, IOCall{Kind: PermissionsCall, Handle: file.token}, func() error {
+		var err error
+		sd, err = windows.GetSecurityInfo(file.handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil || !owner.Equals(sid) {
+		return ErrPermissions
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		return ErrPermissions
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount != 1 {
+		return ErrPermissions
+	}
+	var ace *windows.ACCESS_ALLOWED_ACE
+	if err = windows.GetAce(acl, 0, &ace); err != nil {
+		return err
+	}
+	if ace == nil || ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Mask != 0x001f01ff || ace.Header.AceSize < uint16(unsafe.Offsetof(windows.ACCESS_ALLOWED_ACE{}.SidStart))+8 {
+		return ErrPermissions
+	}
+	allowed := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+	if !allowed.IsValid() || !allowed.Equals(sid) {
+		return ErrPermissions
+	}
+	return nil
+}
+
+// Дочерние имена разрешаются NtCreateFile относительно открытого каталога.
+// OBJ_DONT_REPARSE и FILE_OPEN_REPARSE_POINT запрещают обход reparse points.
+type StateDir struct {
+	mu      sync.Mutex
+	gate    IOGate
+	current *nativeFile
+	owned   []*nativeFile
+	user    *windows.Tokenuser
+	ready   bool
+}
+
+func OpenStateRoot(ctx context.Context, gate IOGate, absolute string) (*StateDir, error) {
+	return openStateRoot(ctx, gate, absolute, true, true)
+}
+
+func OpenExistingStateRoot(ctx context.Context, gate IOGate, absolute string) (*StateDir, error) {
+	return openStateRoot(ctx, gate, absolute, false, true)
+}
+
+func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, protected bool) (*StateDir, error) {
+	if ctx == nil || gate == nil {
+		return nil, ErrInvalid
+	}
+	path, err := source.NormalizePath("", absolute)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	volume := filepath.VolumeName(path)
+	if len(volume) != 2 || volume[1] != ':' || protected && path == volume+`\` {
+		return nil, ErrInvalid
+	}
+	dir := &StateDir{gate: gate}
+	parent, err := openNative(ctx, gate, 0, `\??\`+volume+`\`, true, ReadOnly, nil)
+	if parent != nil {
+		dir.current = parent
+		dir.owned = append(dir.owned, parent)
+	}
+	if err != nil {
+		if parent == nil {
+			return nil, safeError(err)
+		}
+		return dir, safeError(err)
+	}
+	err = gate.Do(ctx, IOCall{Kind: PermissionsCall, Handle: parent.token}, func() error {
+		var err error
+		dir.user, err = windows.GetCurrentProcessToken().GetTokenUser()
+		return err
+	})
+	if err != nil {
+		return dir, safeError(err)
+	}
+	sd, err := privateSD(dir.user.User.Sid, true)
+	if err != nil {
+		return dir, safeError(err)
+	}
+	var parts []string
+	if path != volume+`\` {
+		parts = strings.Split(strings.TrimPrefix(path, volume+`\`), `\`)
+	}
+	for i, part := range parts {
+		child, openError := openNative(ctx, gate, parent.handle, part, true, ReadOnly, nil)
+		if ntNotFound(openError) && child == nil && create {
+			child, openError = openNative(ctx, gate, parent.handle, part, true, CreateNew, sd)
+		}
+		if child != nil {
+			dir.owned = append(dir.owned, child)
+		}
+		if openError != nil {
+			return dir, safeError(openError)
+		}
+		var info windows.ByHandleFileInformation
+		err = gate.Do(ctx, IOCall{Kind: StatCall, Handle: child.token}, func() error { return windows.GetFileInformationByHandle(child.handle, &info) })
+		if err != nil {
+			return dir, safeError(err)
+		}
+		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+			return dir, ErrPermissions
+		}
+		if protected && i == len(parts)-1 {
+			if err = verifyPrivate(ctx, gate, child, dir.user.User.Sid); err != nil {
+				return dir, safeError(err)
+			}
+		}
+		if err = parent.close(ctx, gate); err != nil {
+			return dir, safeError(err)
+		}
+		dir.owned = dir.owned[1:]
+		parent = child
+		dir.current = child
+	}
+	dir.ready = true
+	return dir, nil
+}
+
+func (dir *StateDir) Close(ctx context.Context) error {
+	dir.mu.Lock()
+	defer dir.mu.Unlock()
+	dir.ready = false
+	var failures []error
+	for _, file := range dir.owned {
+		if err := file.close(ctx, dir.gate); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return safeError(errors.Join(failures...))
+}
+
+var queryVolume = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtQueryVolumeInformationFile")
+
+type fullVolumeSize struct {
+	Total, CallerAvailable, ActualAvailable int64
+	SectorsPerUnit, BytesPerSector          uint32
+}
+
+func (dir *StateDir) Space(ctx context.Context) (DiskSpace, error) {
+	dir.mu.Lock()
+	defer dir.mu.Unlock()
+	if !dir.ready {
+		return DiskSpace{}, ErrClosed
+	}
+	var size fullVolumeSize
+	var iosb windows.IO_STATUS_BLOCK
+	err := dir.gate.Do(ctx, IOCall{Kind: SpaceCall, Handle: dir.current.token}, func() error {
+		status, _, _ := queryVolume.Call(uintptr(dir.current.handle), uintptr(unsafe.Pointer(&iosb)), uintptr(unsafe.Pointer(&size)), unsafe.Sizeof(size), 7)
+		if int32(status) < 0 {
+			return windows.NTStatus(status)
+		}
+		return nil
+	})
+	if err != nil {
+		return DiskSpace{}, safeError(err)
+	}
+	unit := uint64(size.SectorsPerUnit) * uint64(size.BytesPerSector)
+	if unit == 0 || size.Total < 0 || size.CallerAvailable < 0 || size.CallerAvailable > size.Total || uint64(size.Total) > math.MaxUint64/unit {
+		return DiskSpace{}, ErrInvalid
+	}
+	return DiskSpace{AvailableBytes: uint64(size.CallerAvailable) * unit, CapacityBytes: uint64(size.Total) * unit, ObservedAt: time.Now()}, nil
+}
+
+type StateFile struct {
+	mu              sync.Mutex
+	gate            IOGate
+	file            *nativeFile
+	ready, writable bool
+}
+
+func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenMode) (*StateFile, error) {
+	dir.mu.Lock()
+	defer dir.mu.Unlock()
+	if name.Validate() != nil || mode > CreateNew {
+		return nil, ErrInvalid
+	}
+	if !dir.ready {
+		return nil, ErrClosed
+	}
+	sd, err := privateSD(dir.user.User.Sid, false)
+	if err != nil {
+		return nil, safeError(err)
+	}
+	file, err := openNative(ctx, dir.gate, dir.current.handle, objectFilename(name), false, mode, sd)
+	if file == nil {
+		return nil, safeError(err)
+	}
+	result := &StateFile{gate: dir.gate, file: file, writable: mode != ReadOnly}
+	if err != nil {
+		return result, safeError(err)
+	}
+	var info windows.ByHandleFileInformation
+	err = dir.gate.Do(ctx, IOCall{Kind: StatCall, Handle: file.token}, func() error { return windows.GetFileInformationByHandle(file.handle, &info) })
+	if err != nil {
+		return result, safeError(err)
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_DEVICE) != 0 || info.NumberOfLinks != 1 {
+		return result, ErrPermissions
+	}
+	if err = verifyPrivate(ctx, dir.gate, file, dir.user.User.Sid); err != nil {
+		return result, safeError(err)
+	}
+	result.ready = true
+	return result, nil
+}
+
+func (file *StateFile) ReadAt(ctx context.Context, data []byte, offset int64) (int, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if !file.ready {
+		return 0, ErrClosed
+	}
+	if !validTransfer(data, offset) {
+		return 0, ErrInvalid
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	var n uint32
+	position := windows.Overlapped{Offset: uint32(offset), OffsetHigh: uint32(uint64(offset) >> 32)}
+	err := file.gate.Do(ctx, IOCall{Kind: ReadCall, Handle: file.file.token, Bytes: uint32(len(data))}, func() error { return windows.ReadFile(file.file.handle, data, &n, &position) })
+	if errors.Is(err, windows.ERROR_HANDLE_EOF) || err == nil && int(n) < len(data) {
+		err = io.EOF
+	}
+	return int(n), safeError(err)
+}
+
+func (file *StateFile) WriteAt(ctx context.Context, data []byte, offset int64) (int, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if !file.ready {
+		return 0, ErrClosed
+	}
+	if !file.writable || !validTransfer(data, offset) {
+		return 0, ErrInvalid
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	var n uint32
+	position := windows.Overlapped{Offset: uint32(offset), OffsetHigh: uint32(uint64(offset) >> 32)}
+	err := file.gate.Do(ctx, IOCall{Kind: WriteCall, Handle: file.file.token, Bytes: uint32(len(data))}, func() error { return windows.WriteFile(file.file.handle, data, &n, &position) })
+	if err == nil && int(n) != len(data) {
+		err = io.ErrShortWrite
+	}
+	return int(n), safeError(err)
+}
+
+func (file *StateFile) Sync(ctx context.Context) error {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if !file.ready {
+		return ErrClosed
+	}
+	return safeError(file.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: file.file.token}, func() error { return windows.FlushFileBuffers(file.file.handle) }))
+}
+
+func (file *StateFile) Size(ctx context.Context) (uint64, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if !file.ready {
+		return 0, ErrClosed
+	}
+	var info windows.ByHandleFileInformation
+	err := file.gate.Do(ctx, IOCall{Kind: StatCall, Handle: file.file.token}, func() error { return windows.GetFileInformationByHandle(file.file.handle, &info) })
+	if err != nil {
+		return 0, safeError(err)
+	}
+	return uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow), nil
+}
+func (file *StateFile) Close(ctx context.Context) error {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	file.ready = false
+	return safeError(file.file.close(ctx, file.gate))
+}

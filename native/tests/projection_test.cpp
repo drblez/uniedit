@@ -1,0 +1,174 @@
+#include "ScintillaEditBase.h"
+#include "bridge.h"
+#include <QApplication>
+#include <QScopeGuard>
+#include <QtTest/QTest>
+#include <limits>
+
+class ProjectionTest final : public QObject {
+    Q_OBJECT
+    ue_handle app_ = 0, view_ = 0;
+    uint64_t id_ = 0, revision_ = 1, generation_ = 1;
+    ue_event call(uint32_t kind, uint64_t arg0 = 0, uint64_t arg1 = 0, uint32_t flags = 0,
+                  QByteArray data = {}) {
+        ue_request request{};
+        request.size = sizeof(request);
+        request.major = 1;
+        request.kind = kind;
+        request.request_id = ++id_;
+        request.view_handle = view_;
+        request.document_id = 17;
+        request.expected_revision = revision_;
+        request.window_generation = generation_;
+        request.arg0 = arg0;
+        request.arg1 = arg1;
+        request.flags = flags;
+        if (!data.isNull()) {
+            if (ue_payload_create(reinterpret_cast<const uint8_t *>(data.constData()), data.size(),
+                                  &request.payload_handle) != UE_OK)
+                qFatal("payload");
+        }
+        const auto submitted = ue_submit(app_, &request);
+        if (request.payload_handle)
+            ue_payload_free(request.payload_handle);
+        if (submitted != UE_OK)
+            qFatal("submit %d", int(submitted));
+        ue_event event{};
+        event.size = sizeof(event);
+        event.major = 1;
+        for (int attempt = 0; attempt != 1000; ++attempt) {
+            QCoreApplication::processEvents();
+            const auto status = ue_poll_event(app_, &event);
+            if (status == UE_OK)
+                return event;
+            if (status != UE_EMPTY)
+                qFatal("poll %d", int(status));
+            QTest::qWait(1);
+        }
+        qFatal("event timeout");
+        return event;
+    }
+    ScintillaEditBase *editor() {
+        const auto name = QStringLiteral("uniedit-editor-%1").arg(view_);
+        for (auto *widget : QApplication::topLevelWidgets())
+            if (widget->objectName() == name)
+                return qobject_cast<ScintillaEditBase *>(widget);
+        return nullptr;
+    }
+    void load(QByteArray text, ue_projection mode) {
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, text.size(), mode).status, uint32_t(UE_OK));
+        uint64_t offset = 0;
+        while (offset < uint64_t(text.size())) {
+            const auto chunk = text.mid(qsizetype(offset), UE_MAX_PAYLOAD_BYTES);
+            QCOMPARE(call(UE_CMD_APPEND_PROJECTION, offset, 0, 0, chunk).status, uint32_t(UE_OK));
+            offset += uint64_t(chunk.size());
+        }
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
+    }
+  private slots:
+    void init() {
+        QCOMPARE(ue_app_create(1, &app_), UE_OK);
+        revision_ = 1;
+        generation_ = 1;
+        view_ = 0;
+        const auto reply = call(UE_CMD_CREATE_EDITOR, 31, 0, UE_FULL);
+        QCOMPARE(reply.status, uint32_t(UE_OK));
+        view_ = reply.view_handle;
+        QVERIFY(view_);
+        QVERIFY(editor());
+    }
+    void cleanup() {
+        // Dispose пользуется binding staged, если тест оставил незавершённую загрузку.
+        call(UE_CMD_DISPOSE_VIEW);
+        view_ = 0;
+        QCOMPARE(ue_app_dispose(app_), UE_OK);
+    }
+    void fullWindowedFullOwnsProjectionOnly() {
+        load(QByteArray(3 * 1024 * 1024, 'x'), UE_FULL);
+        auto *widget = editor();
+        QVERIFY(widget);
+        const auto firstDocument = widget->send(SCI_GETDOCPOINTER);
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(3 * 1024 * 1024));
+        QCOMPARE(widget->send(SCI_GETCODEPAGE), sptr_t(SC_CP_UTF8));
+        QCOMPARE(widget->send(SCI_GETUNDOCOLLECTION), sptr_t(0));
+        QCOMPARE(widget->send(SCI_CANUNDO), sptr_t(0));
+        load("window", UE_WINDOWED);
+        QVERIFY(widget->send(SCI_GETDOCPOINTER) != firstDocument);
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(6));
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 2, 5).status, uint32_t(UE_OK));
+        QCOMPARE(widget->send(SCI_GETSELECTIONSTART), sptr_t(2));
+        QCOMPARE(widget->send(SCI_GETSELECTIONEND), sptr_t(5));
+        load("again", UE_FULL);
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(5));
+        QCOMPARE(widget->send(SCI_CANUNDO), sptr_t(0));
+    }
+    void staleMapAndInvalidSelection() {
+        load(QByteArray::fromHex("61d18f62"), UE_WINDOWED);
+        --generation_;
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 0, 1).status, uint32_t(UE_STALE_REVISION));
+        ++generation_;
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 2, 3).status, uint32_t(UE_INVALID));
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 1, 3).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 0, 99).status, uint32_t(UE_INVALID));
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 99, 0, UE_FULL).status, uint32_t(UE_STALE_REVISION));
+        --generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, std::numeric_limits<uint64_t>::max(), UE_FULL).status,
+                 uint32_t(UE_STALE_REVISION));
+    }
+    void utf8AcrossFramesAndMalformedRollback() {
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, 4, UE_FULL).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, QByteArray::fromHex("f09f")).status,
+                 uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_INVALID));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 2, 0, 0, QByteArray::fromHex("9880")).status,
+                 uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, 3, UE_WINDOWED).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, QByteArray::fromHex("eda080")).status,
+                 uint32_t(UE_INVALID));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_INVALID));
+        load("root restored", UE_WINDOWED);
+        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(13));
+    }
+    void retainedHandleAndLateQueuedRequest() {
+        load("abc", UE_FULL);
+        QCOMPARE(call(UE_CMD_RETAIN_VIEW).arg0, uint64_t(2));
+        QCOMPARE(call(UE_CMD_DISPOSE_VIEW).status, uint32_t(UE_BUSY));
+        QCOMPARE(call(UE_CMD_RELEASE_VIEW).arg0, uint64_t(1));
+        const auto disposed = view_;
+        QCOMPARE(call(UE_CMD_DISPOSE_VIEW).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_SELECTION).status, uint32_t(UE_STALE_HANDLE));
+        view_ = 0;
+        const auto next = call(UE_CMD_CREATE_EDITOR, 31, 0, UE_WINDOWED);
+        QCOMPARE(next.status, uint32_t(UE_OK));
+        view_ = next.view_handle;
+        QVERIFY(view_ != disposed);
+    }
+    void globalActionsBypassScintilla() {
+        load("window", UE_WINDOWED);
+        auto *widget = editor();
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 1, 3).status, uint32_t(UE_OK));
+        QTest::keyClick(widget, Qt::Key_A, Qt::ControlModifier);
+        ue_event event{};
+        event.size = sizeof(event);
+        event.major = 1;
+        QCOMPARE(ue_poll_event(app_, &event), UE_OK);
+        QCOMPARE(event.kind, uint32_t(UE_EVENT_ACTION));
+        QCOMPARE(event.arg0, uint64_t(UE_ACTION_SELECT_ALL));
+        QCOMPARE(event.window_generation, generation_);
+        QCOMPARE(widget->send(SCI_GETSELECTIONSTART), sptr_t(1));
+        QCOMPARE(widget->send(SCI_GETSELECTIONEND), sptr_t(3));
+        for (auto key : {Qt::Key_Z, Qt::Key_S, Qt::Key_F2}) {
+            QTest::keyClick(widget, key, key == Qt::Key_F2 ? Qt::NoModifier : Qt::ControlModifier);
+            QCOMPARE(ue_poll_event(app_, &event), UE_OK);
+            QCOMPARE(event.kind, uint32_t(UE_EVENT_ACTION));
+        }
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(6));
+    }
+};
+QTEST_MAIN(ProjectionTest)
+#include "projection_test.moc"

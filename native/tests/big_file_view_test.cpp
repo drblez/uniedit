@@ -1,0 +1,111 @@
+#include "big_file_view.h"
+#include "bridge.h"
+#include <QApplication>
+#include <QImage>
+#include <QtEndian>
+#include <QtTest/QTest>
+
+class BigFileViewTest final : public QObject {
+    Q_OBJECT
+  private slots:
+    void abiBindsOriginalNumbersAndRejectsStalePage() {
+        ue_handle app = 0, view = 0;
+        QCOMPARE(ue_app_create(1, &app), UE_OK);
+        uint64_t generation = 1, id = 0;
+        auto call = [&](uint32_t kind, uint64_t arg0 = 0, uint64_t arg1 = 0, QByteArray data = {}) {
+            ue_request request{};
+            request.size = sizeof(request);
+            request.major = 1;
+            request.kind = kind;
+            request.request_id = ++id;
+            request.view_handle = view;
+            request.document_id = 7;
+            request.expected_revision = 1;
+            request.window_generation = generation;
+            request.arg0 = arg0;
+            request.arg1 = arg1;
+            if (!data.isNull() && ue_payload_create(reinterpret_cast<const uint8_t *>(data.constData()),
+                                                    data.size(), &request.payload_handle) != UE_OK)
+                qFatal("payload");
+            if (ue_submit(app, &request) != UE_OK)
+                qFatal("submit");
+            if (request.payload_handle)
+                ue_payload_free(request.payload_handle);
+            QCoreApplication::processEvents();
+            ue_event reply{};
+            reply.size = sizeof(reply);
+            reply.major = 1;
+            if (ue_poll_event(app, &reply) != UE_OK)
+                qFatal("reply");
+            return reply;
+        };
+        auto reply = call(UE_CMD_CREATE_BROWSE, 11);
+        QCOMPARE(reply.status, uint32_t(UE_OK));
+        view = reply.view_handle;
+        ++generation;
+        QCOMPARE(call(UE_CMD_BEGIN_PAGE, 11, 3).status, uint32_t(UE_OK));
+        QByteArray payload(27, 0);
+        qToLittleEndian<quint64>(998877, payload.data());
+        payload.replace(24, 3, "abc");
+        QCOMPARE(call(UE_CMD_APPEND_FRAGMENT, 0, 0, payload).status, uint32_t(UE_OK));
+        payload.fill('x');
+        QCOMPARE(call(UE_CMD_FINISH_PAGE).status, uint32_t(UE_OK));
+        uniedit::BigFileView *widget = nullptr;
+        for (auto *candidate : QApplication::topLevelWidgets())
+            if (candidate->objectName() == QStringLiteral("uniedit-browse-%1").arg(view))
+                widget = dynamic_cast<uniedit::BigFileView *>(candidate);
+        QVERIFY(widget);
+        QCOMPARE(widget->originalLine(0), uint64_t(998877));
+        QCOMPARE(widget->textLength(), uint64_t(3));
+        --generation;
+        QCOMPARE(call(UE_CMD_SHOW_VIEW).status, uint32_t(UE_STALE_REVISION));
+        ++generation;
+        QCOMPARE(call(UE_CMD_DISPOSE_VIEW).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SHOW_VIEW).status, uint32_t(UE_STALE_HANDLE));
+        QCOMPARE(ue_app_dispose(app), UE_OK);
+    }
+    void longLineIsFragmentedAndPaintsOnlyVisibleFragments() {
+        uniedit::BigFileView widget([](ue_event) { return UE_OK; });
+        widget.resize(800, 300);
+        widget.beginPage();
+        const QByteArray fragment(64 * 1024, 'x');
+        for (uint64_t index = 0; index < 40; ++index)
+            QCOMPARE(widget.appendFragment(123, index * fragment.size(), 3, fragment), UE_OK);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        widget.show();
+        QCoreApplication::processEvents();
+        QImage image(widget.size(), QImage::Format_ARGB32);
+        widget.render(&image);
+        QCOMPARE(widget.fragmentCount(), size_t(40));
+        QVERIFY(widget.pageBytes() <= 4 * 1024 * 1024);
+        QVERIFY(widget.maxPaintBytes() <= 64 * 1024);
+        QCOMPARE(widget.originalLine(0), uint64_t(123));
+        QCOMPARE(widget.originalLine(39), uint64_t(123));
+    }
+    void pageAndFragmentBoundsAndMalformedUTF8() {
+        uniedit::BigFileView widget([](ue_event) { return UE_OK; });
+        widget.beginPage();
+        QCOMPARE(widget.appendFragment(1, 0, 0, QByteArray(65537, 'x')), UE_INVALID);
+        QCOMPARE(widget.appendFragment(1, 0, 0, QByteArray::fromHex("eda080")), UE_INVALID);
+        QCOMPARE(widget.appendFragment(1, 1, 0, "x"), UE_INVALID);
+        const QByteArray fragment(65536, 'x');
+        uint64_t offset = 0;
+        size_t count = 0;
+        while (widget.appendFragment(900, offset, 3, fragment) == UE_OK) {
+            offset += fragment.size();
+            ++count;
+        }
+        QVERIFY(count > 30);
+        QVERIFY(count < 64);
+        QVERIFY(widget.pageBytes() <= 4 * 1024 * 1024);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        QCOMPARE(widget.appendFragment(901, offset, 0, "x"), UE_BUSY);
+        widget.beginPage();
+        QCOMPARE(widget.fragmentCount(), size_t(0));
+        QCOMPARE(widget.appendFragment(0, 0, 4, "скрытые строки"), UE_OK);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        QCOMPARE(widget.originalLine(0), uint64_t(0));
+    }
+};
+QTEST_MAIN(BigFileViewTest)
+#include "big_file_view_test.moc"

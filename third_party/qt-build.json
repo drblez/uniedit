@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "qt_version": "6.12.0",
+  "host_os": "Linux",
+  "host_arch": "x86_64",
+  "base_prefix": "/usr",
+  "core5compat_prefix": "build/deps/qt/usr",
+  "qmake": {
+    "path": "/usr/lib/qt6/bin/qmake",
+    "sha256": "74df2888e6ecd5d14ef2a001668989673c77b21ff29332f57d48553ecbe95943"
+  },
+  "libraries": [
+    {
+      "module": "Core",
+      "path": "/usr/lib/libQt6Core.so.6.12.0",
+      "sha256": "10635d6f11ff08ed0d81ce3dd6b461b54e90ce29b23aa45d85ad4d50074e022e",
+      "origin": "qt6-base 6.12.0-3; пакет системы, подтверждённый проверкой SDK"
+    },
+    {
+      "module": "Gui",
+      "path": "/usr/lib/libQt6Gui.so.6.12.0",
+      "sha256": "eb4dffb79a4f7a5b3f718aa0e0280ccb26cd4b434616e6a2c51f782a3c69d71a",
+      "origin": "qt6-base 6.12.0-3; пакет системы, подтверждённый проверкой SDK"
+    },
+    {
+      "module": "Widgets",
+      "path": "/usr/lib/libQt6Widgets.so.6.12.0",
+      "sha256": "e22996a9f97885f36820dd1f94ed7a7486068ec23994501366da1aaf3275eaca",
+      "origin": "qt6-base 6.12.0-3; пакет системы, подтверждённый проверкой SDK"
+    },
+    {
+      "module": "Core5Compat",
+      "path": "build/deps/qt/usr/lib/libQt6Core5Compat.so.6.12.0",
+      "sha256": "7222dcfa18b57c3a95607fc12b2adb2d7384cb55ab4128b9710a564bdb2e9d1b",
+      "origin": "Проверенный qt5compat 6.12.0 с четырьмя официальными исправлениями и адаптациями контекста из manifest"
+    }
+  ],
+  "source": {
+    "archive_sha256": "78cf1c283795312a7fa31c73eb7f7f556b48374adc484f10ad5a3c0bcb59264e",
+    "patch_sha256": "bff25f2a369acc55e1a1ef8dd095e2765634144eceecaee1eb618d6740de04ce",
+    "context_sha256": "ee7e4fa70d941c19ddacbac1f342c060a98e4675409c5ad785e5286f290a9767",
+    "path": "build/deps/sources/qt5compat",
+    "tree_sha256": "45997228b17af8bec2cdafff11f76d9d259427aac129de554bfa0cc4818d8098",
+    "patches": [
+      {
+        "file": "CVE-2026-100140-qt5compat-6.12-0004.diff",
+        "sha256": "565af1d1f98f17bac696919390e4d1991a77dd4f87200167b3503d4242e2c549"
+      },
+      {
+        "file": "CVE-2026-100140-qt5compat-6.12-0001.diff",
+        "sha256": "8bf906bde7df90166de6051bf811cbb5729d50ccbf878f0e46def04ec0243ecb"
+      },
+      {
+        "file": "CVE-2026-100140-qt5compat-6.12-0002.diff",
+        "sha256": "b4037445307b1a8e557d6766cf68436b09efe343dc3de678875daaa48d2c04a9",
+        "context_sha256": "39b332bd15bcf00726da9208e25f437a3adfb5a352e199a68d60e0813915955b"
+      },
+      {
+        "file": "CVE-2026-100140-qt5compat-6.12-0003.diff",
+        "sha256": "313caaafdea4bfa1ba65a5ed534a75e82afb0b1969d08b0e7374b2663d8c7972",
+        "context_sha256": "4d8e0b0adaec72bf77ea78570fda0908873910cf54fe87ef3f0e0cd88cad8f4a"
+      }
+    ]
+  },
+  "manifest_sha256": "f0706d5ceda5371b75f0eda0a2559ff32827f0de8dae8bd4fda0e7cd783726e6",
+  "compiler": "g++ (GCC) 16.2.1 20260810",
+  "cmake_version": "4.4.5",
+  "test": {
+    "report": "build/reports/qt5compat-sax.txt",
+    "passed": 1866,
+    "failed": 0,
+    "skipped": 1,
+    "skip_reason": "Официальный тест >INT_MAX требует ≥4 ГиБ; пропущен при QTEST_ENVIRONMENT=ci, не считается выполненным"
+  },
+  "acceptance_platform_status": "NOT_RUN: полная P1 приёмка ещё не выполнена; текущий Omarchy Linux/GCC 16.2.1 — обязательная среда проверок по конституции 3.0.0"
+}

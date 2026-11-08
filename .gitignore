@@ -1,0 +1,45 @@
+# Сборка, локальные зависимости, измерения и большие контрольные данные.
+/build/
+/bin/
+/out/
+/tmp/
+/fixtures/
+/testdata/generated/
+/vendor/
+/third_party/scintilla/
+/third_party/lexilla/
+
+# Исполняемые файлы и промежуточные результаты Go/C++/Qt.
+*.exe
+*.test
+*.out
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.pro.user
+*.pro.user.*
+.qmake.stash
+moc_*.cpp
+
+# Локальная среда и кэш средств подготовки.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Указатель текущей функции остаётся локальным для этого checkout.
+/.specify/feature.json

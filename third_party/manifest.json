@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "name": "scintilla",
+      "version": "5.6.9",
+      "archive": {
+        "filename": "scintilla569.tgz",
+        "url": "https://www.scintilla.org/scintilla569.tgz",
+        "sha256": "1622546ce1d3804b589292f1adae98ad1d87fa8c43bb401edc098adae12dcacb"
+      },
+      "source_prefix": "scintilla",
+      "license": "LicenseRef-Scintilla",
+      "verification": "HTTPS официального выпуска, версия внутри архива"
+    },
+    {
+      "name": "lexilla",
+      "version": "5.5.5",
+      "archive": {
+        "filename": "lexilla555.tgz",
+        "url": "https://www.scintilla.org/lexilla555.tgz",
+        "sha256": "fa4093ad5c48acf49a6f3eca1b75143a5c824ef1a6f5b0ee59e8c3d6a970f229"
+      },
+      "source_prefix": "lexilla",
+      "license": "LicenseRef-Scintilla",
+      "verification": "HTTPS официального выпуска, версия внутри архива"
+    },
+    {
+      "name": "qtbase",
+      "version": "6.12.0",
+      "archive": {
+        "filename": "qtbase-everywhere-src-6.12.0.tar.xz",
+        "url": "https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz",
+        "sha256": "a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307",
+        "mirrors": [
+          "https://ftp.fau.de/qtproject/archive/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz"
+        ]
+      },
+      "source_prefix": "qtbase-everywhere-src-6.12.0",
+      "license": "LGPL-3.0-only OR GPL-3.0-only OR LicenseRef-Qt-Commercial",
+      "verification": "SHA-256 из официального файла qtbase-everywhere-src-6.12.0.tar.xz.sha256"
+    },
+    {
+      "name": "qt5compat",
+      "version": "6.12.0",
+      "archive": {
+        "filename": "qt5compat-everywhere-src-6.12.0.tar.xz",
+        "url": "https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/qt5compat-everywhere-src-6.12.0.tar.xz",
+        "sha256": "78cf1c283795312a7fa31c73eb7f7f556b48374adc484f10ad5a3c0bcb59264e",
+        "mirrors": [
+          "https://ftp.fau.de/qtproject/archive/qt/6.12/6.12.0/submodules/qt5compat-everywhere-src-6.12.0.tar.xz"
+        ]
+      },
+      "source_prefix": "qt5compat-everywhere-src-6.12.0",
+      "license": "LGPL-3.0-only OR GPL-3.0-only OR LicenseRef-Qt-Commercial",
+      "verification": "SHA-256 из официального файла qt5compat-everywhere-src-6.12.0.tar.xz.sha256"
+    },
+    {
+      "name": "qt5compat-security-patch",
+      "version": "CVE-2026-100140",
+      "archive": {
+        "filename": "CVE-2026-100140-qt5compat-6.12.zip",
+        "url": "https://download.qt.io/official_releases/qt/6.12/CVE-2026-100140-qt5compat-6.12.zip",
+        "sha256": "bff25f2a369acc55e1a1ef8dd095e2765634144eceecaee1eb618d6740de04ce"
+      },
+      "license": "Qt5Compat: см. licenses/qt5compat/",
+      "verification": "SHA-256 официальной mirrorlist",
+      "apply_order": [
+        "CVE-2026-100140-qt5compat-6.12-0004.diff",
+        "CVE-2026-100140-qt5compat-6.12-0001.diff",
+        "CVE-2026-100140-qt5compat-6.12-0002.diff",
+        "CVE-2026-100140-qt5compat-6.12-0003.diff"
+      ],
+      "context_adjustments": {
+        "CVE-2026-100140-qt5compat-6.12-0002.diff": {
+          "source_file": "tests/auto/core5/sax/qxmlsimplereader/tst_qxmlsimplereader.cpp",
+          "original_source_sha256": "b571048e18eb9fdc79bdcb822e4a7c81b37d81c668a6ac95ff57bd907618314d",
+          "replacement_diff": "third_party/patches/qt5compat-CVE-2026-100140-tests-context.diff",
+          "replacement_sha256": "39b332bd15bcf00726da9208e25f437a3adfb5a352e199a68d60e0813915955b",
+          "reason": "Адаптация только контекста к дополнительным строкам архива; непустые добавления/удаления побайтно совпадают с официальными"
+        },
+        "CVE-2026-100140-qt5compat-6.12-0003.diff": {
+          "source_file": "src/core5/sax/qxml.cpp",
+          "original_source_sha256": "0f0496471f869637a549b5ad17b5f685397bc8e009b0455d14e009b9606ca968",
+          "replacement_diff": "third_party/patches/qt5compat-CVE-2026-100140-include-context.diff",
+          "replacement_sha256": "4d8e0b0adaec72bf77ea78570fda0908873910cf54fe87ef3f0e0cd88cad8f4a",
+          "reason": "Адаптация только контекста к дополнительным строкам архива; непустые добавления/удаления побайтно совпадают с официальными"
+        }
+      }
+    }
+  ],
+  "build_tools": [
+    {
+      "name": "cmake",
+      "version": "4.4.5",
+      "platform": "linux-x86_64",
+      "archive": {
+        "filename": "cmake-4.4.5-linux-x86_64.tar.gz",
+        "url": "https://github.com/Kitware/CMake/releases/download/v4.4.5/cmake-4.4.5-linux-x86_64.tar.gz",
+        "sha256": "ed85135c5a5135b45e50423cb406dea04ca3338da0b8ef3c9ede963559680be0"
+      },
+      "source_prefix": "cmake-4.4.5-linux-x86_64",
+      "license": "BSD-3-Clause; включённые компоненты имеют собственные лицензии",
+      "verification": "Официальный cmake-4.4.5-SHA-256.txt",
+      "purpose": "Локальная сборка исправленного Qt5Compat; не поставляется с приложением"
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+//go:build integration
+
+package qtprobe
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
+)
+
+var application *qt.Application
+
+func TestMain(m *testing.M) {
+	runtime.LockOSThread()
+	profile, err := os.MkdirTemp("", "uniedit-qt-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "не удалось создать тестовый профиль")
+		os.Exit(1)
+	}
+	_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(profile, "config"))
+	_ = os.Setenv("XDG_CACHE_HOME", filepath.Join(profile, "cache"))
+	_ = os.Setenv("XDG_STATE_HOME", filepath.Join(profile, "state"))
+	_ = os.Setenv("QT_QPA_PLATFORM", "offscreen")
+	_ = os.Setenv("QT_QPA_PLATFORMTHEME", "generic")
+	_ = os.Setenv("QT_STYLE_OVERRIDE", "Fusion")
+	_ = os.Setenv("QT_IM_MODULE", "compose")
+	application, err = qt.NewApplication()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "не удалось создать тестовый QApplication")
+		os.Exit(1)
+	}
+	if err = application.Show(); err != nil {
+		fmt.Fprintln(os.Stderr, "не удалось создать тестовую оболочку")
+		os.Exit(1)
+	}
+	result := make(chan int, 1)
+	go func() { code := m.Run(); result <- code; _ = application.Quit() }()
+	_, err = application.Run()
+	code := <-result
+	if err != nil {
+		code = 1
+	}
+	if err = application.Dispose(); err != nil {
+		code = 1
+	}
+	if err = os.RemoveAll(profile); err != nil {
+		code = 1
+	}
+	os.Exit(code)
+}
