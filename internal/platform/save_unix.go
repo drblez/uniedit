@@ -31,6 +31,8 @@ type UnixSaveBackend struct {
 	owned                                                        []*nativeFile
 	ready, checked, armed, attempted, published, durable, closed bool
 	checkAttempted, armAttempted                                 bool
+	// verifiedVersion удерживает metadata того же inode после полного hash Verify.
+	verifiedVersion source.SourceVersion
 }
 type unixSaveTemp struct {
 	mu                     sync.Mutex
@@ -209,7 +211,7 @@ func (b *UnixSaveBackend) RecordStage(ctx context.Context, stage SaveStage) erro
 			return ErrInvalid
 		}
 	case SaveDurable:
-		if !b.durable || b.evidence.Stage != SavePublishedStage {
+		if !b.durable || b.evidence.Stage != SavePublishedStage || b.verifiedVersion.Validate() != nil {
 			return ErrInvalid
 		}
 	default:
@@ -549,6 +551,7 @@ func (b *UnixSaveBackend) VerifyPublished(ctx context.Context) error {
 	if b.closed || !b.published {
 		return ErrInvalid
 	}
+	b.verifiedVersion = source.SourceVersion{}
 	file, err := b.open(ctx, filepath.Base(b.evidence.Destination), unix.O_RDONLY, 0)
 	if err != nil {
 		return err
@@ -581,13 +584,31 @@ func (b *UnixSaveBackend) VerifyPublished(ctx context.Context) error {
 	if after.Dev != stat.Dev || after.Ino != stat.Ino || after.Size != stat.Size || after.Mtim != stat.Mtim || after.Mode != stat.Mode || after.Nlink != stat.Nlink || after.Uid != stat.Uid || after.Gid != stat.Gid {
 		return ErrSaveConflict
 	}
-	return safeError(file.close(ctx, b.gate))
+	if err = file.close(ctx, b.gate); err != nil {
+		return safeError(err)
+	}
+	generation := uint64(1)
+	if b.evidence.Options.Existing {
+		generation = b.evidence.Options.Expected.Generation
+	}
+	b.verifiedVersion = source.SourceVersion{Generation: generation, Identity: saveIdentity(stat), Size: uint64(stat.Size), Modified: source.Timestamp{Seconds: stat.Mtim.Sec, Nanoseconds: uint32(stat.Mtim.Nsec)}, HasFullHash: true, FullHash: digest}
+	return nil
+}
+
+// PublishedVersion возвращает (version, true) только после полного Verify,
+// directory Sync и durable manifest. При незавершённом Save возвращает нули/false.
+// Файловых вызовов нет; более поздняя внешняя запись обнаруживается следующим Save.
+func (b *UnixSaveBackend) PublishedVersion() (source.SourceVersion, bool) {
+	if b == nil || !b.durable || b.evidence.Stage != SaveDurable || b.verifiedVersion.Validate() != nil {
+		return source.SourceVersion{}, false
+	}
+	return b.verifiedVersion, true
 }
 func (b *UnixSaveBackend) SyncPublication(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
 	}
-	if b.closed || !b.published {
+	if b.closed || !b.published || b.verifiedVersion.Validate() != nil {
 		return ErrInvalid
 	}
 	err := b.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: b.parent.current.token, ConfirmsDurability: true}, func() error { return unix.Fsync(b.parent.current.fd) })

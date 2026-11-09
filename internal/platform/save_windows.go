@@ -36,6 +36,8 @@ type WindowsSaveBackend struct {
 	replace                                                      *windows.LazyProc
 	ready, closed, checked, armed, attempted, published, durable bool
 	checkAttempted, armAttempted                                 bool
+	// verifiedVersion — наблюдаемая версия опубликованного handle после Verify.
+	verifiedVersion source.SourceVersion
 }
 type windowsSaveTemp struct {
 	mu                     sync.Mutex
@@ -371,7 +373,7 @@ func (b *WindowsSaveBackend) RecordStage(ctx context.Context, stage SaveStage) e
 			return ErrInvalid
 		}
 	case SaveDurable:
-		if !b.durable || b.evidence.Stage != SavePublishedStage {
+		if !b.durable || b.evidence.Stage != SavePublishedStage || b.verifiedVersion.Validate() != nil {
 			return ErrInvalid
 		}
 	default:
@@ -709,6 +711,7 @@ func (b *WindowsSaveBackend) VerifyPublished(ctx context.Context) error {
 	if ctx == nil || b.closed || !b.published {
 		return ErrInvalid
 	}
+	b.verifiedVersion = source.SourceVersion{}
 	file, err := b.open(ctx, filepath.Base(b.evidence.Destination), ReadWrite, false)
 	if err != nil {
 		return err
@@ -735,10 +738,27 @@ func (b *WindowsSaveBackend) VerifyPublished(ctx context.Context) error {
 	if metadata != b.evidence.MetadataSHA256 {
 		return ErrPermissions
 	}
+	generation := uint64(1)
+	if b.evidence.Options.Existing {
+		generation = b.evidence.Options.Expected.Generation
+	}
+	b.verifiedVersion = windowsSaveVersion(info, generation)
+	b.verifiedVersion.HasFullHash = true
+	b.verifiedVersion.FullHash = hash
 	return nil
 }
+
+// PublishedVersion возвращает (version, true) после Verify/Flush/durable journal;
+// при незавершённой операции результат нулевой и false. Метод не обращается к ОС
+// и не гарантирует отсутствие последующей внешней записи в опубликованный файл.
+func (b *WindowsSaveBackend) PublishedVersion() (source.SourceVersion, bool) {
+	if b == nil || !b.durable || b.evidence.Stage != SaveDurable || b.verifiedVersion.Validate() != nil {
+		return source.SourceVersion{}, false
+	}
+	return b.verifiedVersion, true
+}
 func (b *WindowsSaveBackend) SyncPublication(ctx context.Context) error {
-	if ctx == nil || b.closed || !b.published || b.publishedFile == nil || b.durable {
+	if ctx == nil || b.closed || !b.published || b.publishedFile == nil || b.durable || b.verifiedVersion.Validate() != nil {
 		return ErrInvalid
 	}
 	// Windows подтверждает flush опубликованного handle с GENERIC_WRITE. Ошибка

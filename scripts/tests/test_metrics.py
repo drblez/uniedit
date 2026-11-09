@@ -32,6 +32,25 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(sample["rss_bytes"], 600 * 1024)
             self.assertEqual(sample["pids"], [10, 11, 12])
 
+    def test_exit_mm_without_zombie_state_is_not_missing_rss(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            parent = root / "10"
+            child = root / "11"
+            parent.mkdir()
+            child.mkdir()
+            (parent / "stat").write_text("10 (parent) S 1 " + "0 " * 20)
+            (parent / "status").write_text("VmRSS: 100 kB\n")
+            (child / "stat").write_text("11 (exiting) R 10 " + "0 " * 20)
+            (child / "status").write_text("State: R (running)\n")
+            self.assertEqual(linux_snapshot(10, root)["rss_bytes"], 100 * 1024)
+            # У живого ненулевого address space отсутствие VmRSS остаётся ошибкой.
+            fields = ["R", "10"] + ["0"] * 20
+            fields[20] = "4096"
+            (child / "stat").write_text("11 (live) " + " ".join(fields))
+            with self.assertRaises(ValueError):
+                linux_snapshot(10, root)
+
     def test_p95_uses_at_least_one_hundred_raw_samples(self):
         result = ui_summary([1.0] * 95 + [200.0] * 5)
         self.assertEqual(result["p95_ms"], 1.0)

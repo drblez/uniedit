@@ -28,6 +28,12 @@ func TestStoredOffsetUsesTreeWithoutFlatteningOrNativeAssumptions(t *testing.T) 
 		if index >= uint64(len(pieces)) || starts[index]+position.Offset != offset || position.RootID != root.ID() {
 			t.Fatal(offset, position)
 		}
+		if sample < 20 {
+			stored, err := root.StoredOffsetOf(context.Background(), position)
+			if err != nil || stored != offset {
+				t.Fatal(offset, stored, err)
+			}
+		}
 	}
 	if backend.reads-before > 16000 {
 		t.Fatal("поиск разворачивает дерево", backend.reads-before)
@@ -38,5 +44,35 @@ func TestStoredOffsetUsesTreeWithoutFlatteningOrNativeAssumptions(t *testing.T) 
 	empty := rootFor(t, pages)
 	if position, err := empty.PositionAtStoredOffset(context.Background(), 0); err != nil || position.PieceID != 1 || position.Offset != 0 {
 		t.Fatal(position, err)
+	}
+}
+
+// TestUTF8OffsetsUseKnownTreeAggregates проверяет путь к дальнему piece и
+// сохранение точных byte counts после разреза UTF-8 piece без линейного обхода.
+func TestUTF8OffsetsUseKnownTreeAggregates(t *testing.T) {
+	ctx := context.Background()
+	pages, backend := testPageStore(t)
+	pieces := make([]doc.Piece, 4095)
+	for index := range pieces {
+		pieces[index] = piece(uint64(index+1), 8)
+		pieces[index].UTF8Bytes = doc.Count{Known: true, Value: 8}
+	}
+	root := rootFor(t, pages, pieces...)
+	span := doc.DocRange{Start: doc.DocPosition{RootID: root.ID(), PieceID: 4090, Offset: 2}, End: doc.DocPosition{RootID: root.ID(), PieceID: 4090, Offset: 3}}
+	root, err := root.Splice(ctx, 2, span, doc.PieceStream{}, root.Format(), asciiBoundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := root.Stats().UTF8Bytes; !count.Known || count.Value != 4095*8-1 {
+		t.Fatal(count)
+	}
+	before := backend.reads
+	position, within, err := root.PieceAtUTF8Offset(ctx, 4094*8)
+	if err != nil || backend.reads-before > 64 {
+		t.Fatal(position, within, backend.reads-before, err)
+	}
+	prefix, err := root.StoredOffsetOf(ctx, position)
+	if err != nil || prefix+within != 4094*8 {
+		t.Fatal(prefix, within, err)
 	}
 }

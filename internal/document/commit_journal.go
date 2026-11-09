@@ -45,7 +45,7 @@ func reservePublication(ctx context.Context, doc *Document, history *History, ex
 	if doc.reservation != nil || history.reservation != nil {
 		return nil, ErrBusy
 	}
-	if doc.state.Mode == Browse {
+	if doc.state.Mode == Browse || doc.readOnly {
 		return nil, ErrReadOnly
 	}
 	if doc.state.RootID != RootID(before.ID) || doc.state.Revision != expected || doc.state.HistoryID != history.state.Snapshot.ID || history.state.Snapshot.Root != before || history.state.Snapshot.Revision != expected {

@@ -49,7 +49,13 @@ func observedSource(expected source.FileSource, metadata source.Metadata) bool {
 // автономной base/WAL нет Edit и нет обещания защищённой истории. Отдельный
 // пользовательский Edit action переводит ту же модель в защищённый root.
 // Caller резервирует peak перед вызовом; source открывает/закрывает только worker.
-func ReadOpenedSource(ctx context.Context, pool *worker.Pool, ticket *OpenTicket, pageBytes uint32) (result *OpenedSource, failure error) {
+func ReadOpenedSource(ctx context.Context, pool *worker.Pool, ticket *OpenTicket, pageBytes uint32) (*OpenedSource, error) {
+	return readOpenedFormat(ctx, pool, ticket, pageBytes, nil)
+}
+
+// readOpenedFormat применяет явную кодировку до первого декодирования; BOM
+// проверяется тем же строгим codec, а не удаляется по догадке о legacy файле.
+func readOpenedFormat(ctx context.Context, pool *worker.Pool, ticket *OpenTicket, pageBytes uint32, explicit *document.Format) (result *OpenedSource, failure error) {
 	if ctx == nil || pool == nil || ticket == nil {
 		return nil, ErrInvalid
 	}
@@ -86,6 +92,15 @@ func ReadOpenedSource(ctx context.Context, pool *worker.Pool, ticket *OpenTicket
 		}
 	}
 	format, bom, err := probeSourceFormat(prefix[:count])
+	if explicit != nil {
+		format = *explicit
+		var preamble []byte
+		preamble, err = source.Preamble(format)
+		bom = uint64(len(preamble))
+		if err == nil && (bom > count || !bytes.Equal(prefix[:bom], preamble)) {
+			err = source.ErrBOM
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

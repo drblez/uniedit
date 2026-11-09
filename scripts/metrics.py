@@ -67,7 +67,19 @@ def linux_snapshot(root_pid: int, proc: Path = Path("/proc")) -> dict:
         value = next((int(line.split()[1]) * 1024 for line in lines if line.startswith("VmRSS:")), None)
         if value is None:
             # Зомби уже не владеет памятью; исчезновение root завершает измерение.
-            if any(line.startswith("State:") and "Z" in line for line in lines):
+            state = next((line.split()[1] for line in lines if line.startswith("State:")), "")
+            exited = state in {"Z", "X", "x"}
+            if not exited:
+                # exit_mm может освободить адресное пространство раньше перехода
+                # task в Z. Проверяем нулевые vsize/RSS в отдельном чтении stat;
+                # отсутствие счётчика у живого адресного пространства остаётся ошибкой.
+                try:
+                    raw_stat = (proc / str(pid) / "stat").read_text()
+                    tail = raw_stat[raw_stat.rindex(")") + 2:].split()
+                    exited = len(tail) > 21 and int(tail[20]) == 0 and int(tail[21]) == 0
+                except (FileNotFoundError, ProcessLookupError):
+                    exited = True
+            if exited:
                 if pid == root_pid:
                     raise ProcessLookupError(root_pid)
                 continue
@@ -180,7 +192,7 @@ class RssSampler:
             except ProcessLookupError:
                 break
             except (OSError, ValueError, NotImplementedError, subprocess.SubprocessError) as exc:
-                self.errors.append(type(exc).__name__)
+                self.errors.append(type(exc).__name__ + ": " + str(exc))
                 break
             self._stop.wait(self.interval)
 
@@ -194,7 +206,7 @@ class RssSampler:
         if self._thread.is_alive():
             raise RuntimeError("Не завершился сборщик RSS")
         if self.errors or not self.samples:
-            raise ValueError("Измерение RSS не выполнено полностью")
+            raise ValueError("Измерение RSS не выполнено полностью: " + repr(self.errors) + "; samples=" + str(len(self.samples)))
         return {"application_pid": self.pid, "interval_s": self.interval,
                 "peak_rss_bytes": max(s["rss_bytes"] for s in self.samples),
                 "raw": self.samples, "method": "sampled-sum-rss-parent-and-descendants"}

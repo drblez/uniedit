@@ -47,7 +47,7 @@ func TestDesktopOpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors(t *tes
 	observed := make(chan app.DesktopEvent, 32)
 	done := make(chan error, 1)
 	go func() {
-		done <- app.RunDesktop(ctx, application, app.DesktopOptions{BasePath: base, WorkerExecutable: workerPath, Startup: app.StartupOptions{ReadOnly: true, Paths: []string{original, alias, broken, filepath.Join(base, "missing"), empty}}, Observe: func(event app.DesktopEvent) { observed <- event }})
+		done <- app.RunDesktop(ctx, application, app.DesktopOptions{BasePath: base, WorkerExecutable: workerPath, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{ReadOnly: true, Paths: []string{original, alias, broken, filepath.Join(base, "missing"), empty}}, Observe: func(event app.DesktopEvent) { observed <- event }})
 	}()
 	stopped := false
 	defer func() {
@@ -65,22 +65,27 @@ func TestDesktopOpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors(t *tes
 	}()
 	receive := func(kind string) app.DesktopEvent {
 		t.Helper()
-		select {
-		case event := <-observed:
-			if event.Kind != kind {
-				t.Fatal("ожидалось", kind, "получено", event.Kind)
+		for {
+			select {
+			case event := <-observed:
+				if event.Kind == "BrowseReady" || event.Kind == "Preparing" || event.Kind == "Protected" || event.Kind == "ProtectionLagging" || event.Kind == "Browsed" {
+					continue
+				}
+				if event.Kind != kind {
+					t.Fatal("ожидалось", kind, "получено", event.Kind)
+				}
+				return event
+			case err := <-done:
+				stopped = true
+				t.Fatal("desktop завершился раньше", err)
+			case <-time.After(15 * time.Second):
+				t.Fatal("событие не получено", kind)
 			}
-			return event
-		case err := <-done:
-			stopped = true
-			t.Fatal("desktop завершился раньше", err)
-		case <-time.After(15 * time.Second):
-			t.Fatal("событие не получено", kind)
+			return app.DesktopEvent{}
 		}
-		return app.DesktopEvent{}
 	}
 	first := receive("Opened")
-	if first.DocumentID == 0 || !first.ReadOnly || first.Mode != document.Browse || first.Bytes != uint64(len(raw)) {
+	if first.DocumentID == 0 || !first.ReadOnly || first.Mode != document.EditFull || first.Bytes != uint64(len(raw)) {
 		t.Fatal(first)
 	}
 	duplicate := receive("Activated")

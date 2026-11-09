@@ -56,6 +56,7 @@ func TestFrameLengthsRejectedBeforeReadingOrAllocatingBody(t *testing.T) {
 		var header [20]byte
 		copy(header[:4], "UEIP")
 		binary.LittleEndian.PutUint16(header[4:6], 1)
+		binary.LittleEndian.PutUint16(header[6:8], IPCMinor)
 		binary.LittleEndian.PutUint32(header[8:12], 1)
 		binary.LittleEndian.PutUint32(header[field:field+4], ^uint32(0))
 		reader := &headerOnlyReader{header: header[:]}

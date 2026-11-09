@@ -80,7 +80,7 @@ func TestSaveWorkerPublishesOnlyInStateAndRetainsManifest(t *testing.T) {
 					offset = end
 				}
 				return nil
-			}}, options, backend)
+			}}, options, delayedSaveStep{backend})
 			if scenario == "conflict" || scenario == "no-clobber" {
 				if result.Outcome != app.SaveConflict || !errors.Is(err, platform.ErrSaveConflict) {
 					t.Fatal(result, err)
@@ -138,4 +138,17 @@ func TestSaveWorkerPublishesOnlyInStateAndRetainsManifest(t *testing.T) {
 			}
 		})
 	}
+}
+
+// delayedSaveStep принудительно оставляет промежуток для supervisor tick после
+// ArmPublication, когда публикация ещё не запущена, а capability принадлежит owner.
+type delayedSaveStep struct{ app.SaveBackend }
+
+// ArmPublication сохраняет настоящий протокол, затем моделирует паузу GUI/caller.
+func (s delayedSaveStep) ArmPublication(ctx context.Context, options app.SaveOptions) error {
+	if err := s.SaveBackend.ArmPublication(ctx, options); err != nil {
+		return err
+	}
+	time.Sleep(50 * time.Millisecond)
+	return nil
 }

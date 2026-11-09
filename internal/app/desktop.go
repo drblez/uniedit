@@ -6,18 +6,34 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/platform"
+	"git.drblez.ru/drblez/uniedit/internal/search"
+	"git.drblez.ru/drblez/uniedit/internal/session"
 	"git.drblez.ru/drblez/uniedit/internal/source"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
+	"git.drblez.ru/drblez/uniedit/internal/view"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
+// DesktopOptions задаёт входные файлы, worker executable, private state и наблюдение.
 type DesktopOptions struct {
-	Startup                    StartupOptions
+	// Startup задаёт CLI пути и право readonly.
+	Startup StartupOptions
+	// BasePath — абсолютная база относительных имён; WorkerExecutable — абсолютный helper.
 	BasePath, WorkerExecutable string
-	Observe                    func(DesktopEvent)
+	// StatePath задаёт изолированное служебное хранилище; пустое значение выбирает каталог ОС.
+	StatePath string
+	// MaxWorkingBytes ограничивает дополнительный peak операции, ноль — политика ОС.
+	MaxWorkingBytes uint64
+	// BudgetUpdates принимает новые RAM бюджеты от владельца конфигурации; nil отключает обновления.
+	// Последнее значение применяется к проекции активного документа без правки текста.
+	BudgetUpdates <-chan uint64
+	// Observe синхронно принимает счётчики без текста/путей; callback должен быстро возвращаться.
+	Observe func(DesktopEvent)
 }
 
 // События не содержат текста или путей и пригодны для локальных метрик/приёмки.
@@ -28,35 +44,102 @@ type DesktopEvent struct {
 	Mode       document.Mode
 	Duration   time.Duration
 	Bytes      uint64
+	// Action — номер выполненного native действия; Revision — текущая ревизия модели.
+	Action   uint64
+	Revision document.Revision
+	// Format используется только ответом явного выбора кодировки открытия.
+	Format document.Format
+	// View и XOffset описывают логические позиции текущей проекции без текста/путей.
+	View    view.ViewState
+	XOffset uint64
 }
+
+// desktopJob — owned ограниченное задание единственного action actor.
 type desktopJob struct {
+	style                *desktopStyleResult
+	format               *document.Format
+	context              context.Context
 	path                 string
 	action               uint64
 	document             uint64
 	token                uint64
 	view                 qt.Handle
 	revision, generation uint64
+	// frame и snapshot уже скопированы из owned native payload.
+	frame    *qt.EditFrame
+	snapshot *qt.ViewSnapshot
+	arg      uint64
 }
+
+// desktopResult возвращает terminal исход одного задания transport loop.
 type desktopResult struct {
 	job     desktopJob
 	event   DesktopEvent
 	failure error
 }
+
+// desktopRecord связывает одну Go-модель с текущей native проекцией и pending I/O.
 type desktopRecord struct {
+	// pendingProjection сохраняет Browse до ресурсного допуска и полного native swap.
+	pendingProjection bool
+	// hidden удерживает дополнительный native handle при неизвестном Dispose/swap.
+	hidden *desktopRecord
+	// styleUsed позволяет сбросить прежнюю тему при Save As в обычный текст.
+	styleUsed   bool
+	styleStatus qt.StylingStatus
+	// saveTarget/saveAs удерживают конкретное назначение отказавшего Save As до решения пользователя.
+	saveTarget string
+	saveAs     bool
+	discard    bool
 	source     *OpenedSource
 	handle     qt.Handle
 	generation uint64
-}
-type desktopOwner struct {
-	options   DesktopOptions
-	client    *qt.Client
-	pool      *worker.Pool
-	governor  *worker.MemoryGovernor
-	index     *OpenDocuments
-	records   map[document.DocumentID]desktopRecord
-	operation uint64
+	// revision/root описывают показанную native проекцию, даже если модель уже продвинулась.
+	revision uint64
+	root     document.RootID
+	editor   *Editor
+	page     *view.ViewportPage
+	serial   uint64
+	xOffset  uint64
+	full     bool
+	seq      uint64
+	edit     *desktopEdit
+	find     search.Request
+	// pendingSave сохраняется до BeginSave; после аварии блокирует слепой повтор.
+	pendingSave  platform.ObjectName
+	heldSave     *worker.RemoteSave
+	heldSnapshot *document.RootSnapshot
 }
 
+// desktopOwner сериализует мутации всех документов; Poll и WAL работают независимо.
+type desktopOwner struct {
+	preparing       atomic.Uint64     // preparing адресует Browse, обслуживаемый progress callback.
+	cancelPreparing atomic.Bool       // cancelPreparing отменяет копию между I/O порциями.
+	browse          chan desktopJob   // browse удерживает максимум один запрос соседнего экрана.
+	progress        chan DesktopEvent // progress содержит только счётчики, без текста/путей.
+	// running ограничивает независимый coordinator подсветки сроком всего desktop.
+	running      context.Context
+	styles       *desktopStyles
+	styleResults chan desktopStyleResult
+	options      DesktopOptions
+	client       *qt.Client
+	pool         *worker.Pool
+	governor     *worker.MemoryGovernor
+	index        *OpenDocuments
+	records      map[document.DocumentID]*desktopRecord
+	state        *worker.RemoteDirectory
+	namespace    uint64
+	protection   *desktopProtection
+	prompts      chan qt.Event
+
+	registry       *session.Registry
+	registryFile   *worker.RemoteFile
+	restoreEntries map[document.DocumentID]session.RegistryEntry
+	active         document.DocumentID
+	operation      uint64
+}
+
+// nextContext выдаёт ненулевой монотонный operation ID для следующего задания.
 func (o *desktopOwner) nextContext(ctx context.Context) (context.Context, error) {
 	if o.operation == math.MaxUint64 {
 		return nil, ErrInvalid
@@ -64,6 +147,8 @@ func (o *desktopOwner) nextContext(ctx context.Context) (context.Context, error)
 	o.operation++
 	return worker.WithOperationID(ctx, o.operation), nil
 }
+
+// waitPoolReady ограничивает ожидание Ready четырёх workers тремя секундами.
 func waitPoolReady(ctx context.Context, pool *worker.Pool) error {
 	startup, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -87,6 +172,8 @@ func waitPoolReady(ctx context.Context, pool *worker.Pool) error {
 		}
 	}
 }
+
+// awaitDesktopMeasurement дренирует события и ждёт единственный memory result.
 func awaitDesktopMeasurement(ctx context.Context, future *worker.Future) (worker.CallResult, error) {
 	for {
 		select {
@@ -102,6 +189,8 @@ func awaitDesktopMeasurement(ctx context.Context, future *worker.Future) (worker
 		}
 	}
 }
+
+// reserve обновляет OS memory observation и допускает только оценённый peak.
 func (o *desktopOwner) reserve(ctx context.Context, screen bool) (*worker.MemoryLease, error) {
 	if o.pool == nil {
 		pool, err := worker.NewPool(o.options.WorkerExecutable, worker.DefaultIOPolicy())
@@ -131,12 +220,20 @@ func (o *desktopOwner) reserve(ctx context.Context, screen bool) (*worker.Memory
 	if screen {
 		peak = worker.PeakEstimate{Known: true, NativeText: 1 << 20, Layout: 1 << 20, Decode: 256 << 10, GoBuffers: 1 << 20, Queues: 1 << 20}
 	}
-	return o.governor.Reserve(ctx, worker.ViewportRole, worker.Browsing, peak, now)
+	profile := worker.Editing
+	if screen {
+		profile = worker.Browsing
+	}
+	return o.governor.Reserve(ctx, worker.ViewportRole, profile, peak, now)
 }
-func (o *desktopOwner) request(record desktopRecord, kind uint32) qt.Request {
+
+// request копирует binding показанного native окна, а не новой ревизии модели.
+func (o *desktopOwner) request(record *desktopRecord, kind uint32) qt.Request {
 	state := record.source.Document.Snapshot()
-	return qt.Request{Kind: kind, View: record.handle, DocumentID: uint64(state.ID), ExpectedRevision: uint64(state.Revision), WindowGeneration: record.generation}
+	return qt.Request{Kind: kind, View: record.handle, DocumentID: uint64(state.ID), ExpectedRevision: record.revision, WindowGeneration: record.generation}
 }
+
+// open показывает bounded Browse до подготовки автономной редактируемой базы.
 func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopEvent, failure error) {
 	lease, err := o.reserve(ctx, false)
 	if err != nil {
@@ -153,6 +250,14 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 			return event, ErrInvalid
 		}
 		_, err = o.client.Call(ctx, o.request(record, qt.ShowViewCommand), nil)
+		o.active = decision.Existing
+		if err == nil {
+			if record.editor == nil {
+				err = o.prepareRecord(ctx, record)
+			} else if record.pendingProjection {
+				err = o.installEditor(ctx, record)
+			}
+		}
 		return DesktopEvent{Kind: "Activated", DocumentID: decision.Existing, Mode: document.Browse, ReadOnly: record.source.ReadOnlyRequested}, err
 	}
 	ticket := decision.Ticket
@@ -168,7 +273,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 		return event, err
 	}
 	defer screenLease.Release()
-	opened, err := ReadOpenedSource(ctx, o.pool, ticket, 256<<10)
+	opened, err := readOpenedFormat(ctx, o.pool, ticket, 256<<10, job.format)
 	if err != nil {
 		return event, err
 	}
@@ -177,7 +282,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 	if reply.View == 0 {
 		return event, errors.Join(err, ErrInvalid)
 	}
-	record := desktopRecord{source: opened, handle: reply.View, generation: 1}
+	record := &desktopRecord{source: opened, handle: reply.View, generation: 1, revision: 1, root: state.RootID}
 	// Сохраняем owner даже при Cancel после Create ACK для последующего Dispose.
 	o.records[state.ID] = record
 	defer func() {
@@ -206,30 +311,9 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 	if beginError != nil {
 		return event, beginError
 	}
-	offset := uint64(0)
-	for _, fragment := range opened.Page.Fragments {
-		line := uint64(0)
-		if fragment.OriginalLine.Number.Known {
-			line = fragment.OriginalLine.Number.Value
-		}
-		flags := uint64(0)
-		if fragment.ContinuesBefore {
-			flags |= 1
-		}
-		if fragment.ContinuesAfter {
-			flags |= 2
-		}
-		if fragment.Synthetic {
-			flags |= 4
-		}
-		payload, err := qt.BrowseFragmentPayload(line, offset, flags, fragment.Text)
-		if err != nil {
-			return event, err
-		}
-		if _, err = o.client.Call(ctx, o.request(record, qt.AppendFragmentCommand), payload); err != nil {
-			return event, err
-		}
-		offset += uint64(len(fragment.Text))
+	offset, err := o.appendBrowseFragments(ctx, record, &opened.Page)
+	if err != nil {
+		return event, err
 	}
 	if _, err = o.client.Call(ctx, o.request(record, qt.FinishPageCommand), nil); err != nil {
 		return event, err
@@ -251,10 +335,15 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 	}
 	committed = true
 	// Native уже владеет своей ограниченной копией; Go не хранит дубликат экрана.
-	opened.Page.Fragments = nil
-	opened.Page.WindowMap.Segments = nil
-	return DesktopEvent{Kind: "Opened", DocumentID: state.ID, ReadOnly: opened.ReadOnlyRequested, Mode: document.Browse, Bytes: offset}, nil
+	record.page = &opened.Page
+	if err = o.prepareRecord(ctx, record); err != nil {
+		// Browse остаётся доступным; не выдаём незащищённую модель за готовый Edit.
+		return DesktopEvent{DocumentID: state.ID}, err
+	}
+	return DesktopEvent{Kind: "Opened", DocumentID: state.ID, ReadOnly: opened.ReadOnlyRequested, Mode: opened.Document.Snapshot().Mode, Bytes: offset}, nil
 }
+
+// closeTab забывает identity только после подтверждённого native Dispose.
 func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEvent, error) {
 	record, ok := o.records[document.DocumentID(job.document)]
 	if !ok || record.handle != job.view {
@@ -273,25 +362,74 @@ func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEve
 	}
 	return DesktopEvent{Kind: "Closed", DocumentID: document.DocumentID(job.document)}, nil
 }
+
+// shutdown выполняет ограниченный drain вне GUI и не выдаёт неизвестный Wait за успех.
 func (o *desktopOwner) shutdown() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx = worker.WithOperationID(ctx, math.MaxUint64-1)
 	defer cancel()
 	_, failure := o.client.Call(ctx, qt.Request{Kind: qt.CancelOpenCommand}, nil)
+	if o.protection != nil {
+		o.protection.stop()
+		select {
+		case err := <-o.protection.done:
+			failure = errors.Join(failure, err)
+		case <-ctx.Done():
+			failure = errors.Join(failure, ctx.Err())
+		}
+	}
 	for id, record := range o.records {
+		if record.edit != nil && record.edit.proposal != nil {
+			failure = errors.Join(failure, record.edit.proposal.Abort())
+		}
+		if record.editor != nil {
+			failure = errors.Join(failure, record.editor.Log.Sync(ctx))
+			failure = errors.Join(failure, o.checkpointRecord(ctx, record, false))
+		}
+		if record.hidden != nil {
+			_, err := o.client.Call(ctx, o.request(record.hidden, qt.DisposeViewCommand), nil)
+			if !qt.IsStatus(err, qt.StaleHandle) {
+				failure = errors.Join(failure, err)
+			}
+		}
 		_, err := o.client.Call(ctx, o.request(record, qt.DisposeViewCommand), nil)
 		failure = errors.Join(failure, err)
 		if err == nil {
 			delete(o.records, id)
 		}
 	}
+	if o.registryFile != nil {
+		failure = errors.Join(failure, o.registryFile.Close(ctx))
+	}
+	if o.state != nil {
+		failure = errors.Join(failure, o.state.Close(ctx))
+	}
+	// Только после critical State barrier допускается отмена производного цвета.
+	if o.styles != nil {
+		o.styles.cancel()
+		select {
+		case err := <-o.styles.done:
+			failure = errors.Join(failure, err)
+		case <-ctx.Done():
+			failure = errors.Join(failure, ctx.Err())
+		}
+	}
 	if o.pool != nil {
 		o.pool.Stop()
-		failure = errors.Join(failure, o.pool.Wait(ctx))
+		waitErr := o.pool.Wait(ctx)
+		failure = errors.Join(failure, waitErr)
+		if waitErr == nil && o.styles != nil {
+			failure = errors.Join(failure, o.styles.releaseHeld())
+		}
 	}
 	return failure
 }
+
+// desktopNotice переводит внутреннюю ошибку в сообщение без путей и содержимого.
 func desktopNotice(err error) string {
 	switch {
+	case errors.Is(err, session.ErrGenerationUncertain):
+		return "Исход сохранения не установлен. Журнал и участники сохранены для обследования; повторная публикация заблокирована."
 	case errors.Is(err, source.ErrInvalidEncoding), errors.Is(err, source.ErrBOM):
 		return "Не удалось открыть: неверная или неподдерживаемая кодировка."
 	case errors.Is(err, source.ErrStaleSource):
@@ -312,14 +450,19 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	if ctx == nil || native == nil || !filepath.IsAbs(options.BasePath) || !filepath.IsAbs(options.WorkerExecutable) {
 		return ErrInvalid
 	}
-	governor, err := worker.NewMemoryGovernor(worker.DefaultBudget())
+	budget := worker.DefaultBudget()
+	budget.MaxAllocationBytes = options.MaxWorkingBytes
+	governor, err := worker.NewMemoryGovernor(budget)
 	if err != nil {
 		return err
 	}
 	client := qt.NewClient(native)
-	owner := &desktopOwner{options: options, client: client, governor: governor, index: NewOpenDocuments(), records: map[document.DocumentID]desktopRecord{}}
+	owner := &desktopOwner{options: options, client: client, governor: governor, index: NewOpenDocuments(), records: map[document.DocumentID]*desktopRecord{}, prompts: make(chan qt.Event, 1), browse: make(chan desktopJob, 1), progress: make(chan DesktopEvent, 1)}
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	owner.running = workCtx
+	owner.styleResults = make(chan desktopStyleResult, 1)
+	owner.protection = newDesktopProtection(workCtx)
 	jobs := make(chan desktopJob, 1)
 	results := make(chan desktopResult, 1)
 	finished := make(chan error, 1)
@@ -331,14 +474,16 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				case <-workCtx.Done():
 					return nil
 				case job := <-jobs:
-					jobCtx, err := owner.nextContext(workCtx)
+					jobCtx, err := owner.nextContext(job.context)
 					started := time.Now()
 					result := desktopResult{job: job}
 					if err == nil {
 						err = Guard(owner.operation, Open, func() error {
 							var err error
-							if job.action == qt.CloseTabAction {
-								result.event, err = owner.closeTab(jobCtx, job)
+							if job.frame != nil {
+								result.event, err = owner.editFrame(jobCtx, job)
+							} else if job.action != 0 {
+								result.event, err = owner.action(jobCtx, job)
 							} else {
 								result.event, err = owner.open(jobCtx, job)
 							}
@@ -347,6 +492,14 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					}
 					result.failure = err
 					result.event.Duration = time.Since(started)
+					result.event.Action = job.action
+					if record := owner.records[result.event.DocumentID]; record != nil {
+						result.event.Revision = record.source.Document.Snapshot().Revision
+						if record.editor != nil {
+							result.event.View = record.editor.View.Snapshot()
+							result.event.XOffset = record.xOffset
+						}
+					}
 					select {
 					case results <- result:
 					case <-workCtx.Done():
@@ -368,17 +521,45 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	closing, busy, transportFailed := false, false, false
 	initial := 0
 	var pending *desktopJob
-	var controls []desktopJob
+	var pendingCancel *desktopJob
+	var busyFrame bool
+	var busyAction uint64
+	var controls = []desktopJob{{action: desktopInitialize}}
+	var edits []desktopJob
 	var token uint64
 	notice := ""
 	var failedCount, openedCount uint64
 	lastFailure := ""
 	openDialog, enableOpen := false, true
+	var explicitFormat *document.Format
+	var cancelOperation context.CancelFunc
+	defer func() {
+		if cancelOperation != nil {
+			cancelOperation()
+		}
+	}()
 	var stopped <-chan error = finished
 	contextDone := ctx.Done()
+	budgetUpdates := options.BudgetUpdates
+	var pendingBudget *uint64
 	controlRequests := map[uint64]uint32{}
+	lastProtection := time.Now()
 	for {
 		select {
+		case progress := <-owner.progress:
+			observe(progress)
+		case styled := <-owner.styleResults:
+			if len(controls) < qt.QueueCapacity {
+				copy := styled
+				controls = append(controls, desktopJob{action: desktopStyleStatus, style: &copy})
+			}
+			observe(DesktopEvent{Kind: styled.kind, DocumentID: document.DocumentID(styled.binding.DocumentID), Revision: document.Revision(styled.binding.ExpectedRevision)})
+		case budget, ok := <-budgetUpdates:
+			if !ok {
+				budgetUpdates = nil
+			} else {
+				pendingBudget = &budget
+			}
 		case <-contextDone:
 			closing = true
 			cancel()
@@ -388,18 +569,36 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			observe(DesktopEvent{Kind: "Stopped"})
 			return failure
 		case result := <-results:
+			if cancelOperation != nil {
+				cancelOperation()
+				cancelOperation = nil
+			}
 			busy = false
 			if result.job.token != 0 {
 				token = result.job.token
 			}
-			if result.failure != nil {
+			if errors.Is(result.failure, context.Canceled) && !errors.Is(result.failure, worker.ErrIOStalled) && !errors.Is(result.failure, worker.ErrResourceBlocked) {
+				result.event.Kind = "Cancelled"
+			} else if result.failure != nil {
+				if result.job.action == desktopInitialize {
+					failure = errors.Join(failure, result.failure)
+					closing = true
+					cancel()
+				}
 				failedCount++
 				lastFailure = desktopNotice(result.failure)
 				result.event.Kind = "Failed"
 			} else {
 				switch result.event.Kind {
+				case "OpenEncoding":
+					format := result.event.Format
+					explicitFormat = &format
+					openDialog = true
 				case "Opened":
 					openedCount++
+				case "Exit":
+					closing = true
+					cancel()
 				case "Closed":
 					if openedCount > 0 {
 						openedCount--
@@ -410,8 +609,19 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			if failedCount != 0 {
 				notice = fmt.Sprintf("Вкладок: %d. Ошибок: %d. %s", openedCount, failedCount, lastFailure)
 			}
-			observe(result.event)
+			if result.event.Kind != "Initialized" {
+				observe(result.event)
+			}
 		case <-ticker.C:
+			if time.Since(lastProtection) >= time.Second {
+				owner.protection.observe(func(e DesktopEvent) {
+					observe(e)
+					if e.Kind == "ProtectionFailed" {
+						notice = "Защита изменений не подтверждена. Ввод остановлен; данные сохранены для обследования."
+					}
+				})
+				lastProtection = time.Now()
+			}
 			if !transportFailed {
 				for i := 0; i < qt.QueueCapacity; i++ {
 					event, ok, err := native.Poll()
@@ -458,6 +668,46 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						pending = &desktopJob{path: path, token: event.Arg1}
 						continue
 					}
+					if event.Kind == qt.DialogEvent {
+						select {
+						case owner.prompts <- event:
+						default:
+							if event.Payload != 0 {
+								_ = qt.FreePayload(event.Payload)
+							}
+							failure = ErrInvalid
+							closing = true
+							cancel()
+						}
+						continue
+					}
+					if event.Kind == qt.EditBeginEvent || event.Kind == qt.EditDataEvent || event.Kind == qt.EditEndEvent {
+						frame, decodeErr := qt.DecodeEditFrame(event)
+						if decodeErr != nil {
+							failure = decodeErr
+							closing = true
+							cancel()
+							continue
+						}
+						if len(edits) >= qt.QueueCapacity {
+							failure = ErrInvalid
+							closing = true
+							cancel()
+							continue
+						}
+						edits = append(edits, desktopJob{document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration, frame: &frame})
+						continue
+					}
+					var snapshot *qt.ViewSnapshot
+					if event.Kind == qt.ActionEvent && event.Payload != 0 {
+						value, decodeErr := qt.DecodeViewSnapshot(event)
+						if decodeErr != nil {
+							notice = desktopNotice(decodeErr)
+							continue
+						}
+						snapshot = &value
+						event.Payload = 0
+					}
 					if event.Payload != 0 {
 						if err = qt.FreePayload(event.Payload); err != nil {
 							failure = errors.Join(failure, err)
@@ -469,8 +719,14 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						continue
 					}
 					if event.Arg0 == qt.CloseAction && event.View == 0 {
-						closing = true
-						cancel()
+						// Закрытие не ждёт полного копирования большого источника: preparation
+						// отменяется на ближайшей подтверждённой границе I/O, затем идёт drain.
+						if owner.preparing.Load() != 0 {
+							owner.cancelPreparing.Store(true)
+						}
+						if len(controls) < qt.QueueCapacity {
+							controls = append(controls, desktopJob{action: qt.CloseAction})
+						}
 						continue
 					}
 					if closing {
@@ -478,10 +734,28 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					}
 					switch event.Arg0 {
 					case qt.OpenAction:
+						explicitFormat = nil
 						openDialog = true
-					case qt.CloseTabAction:
+					case qt.CancelAction:
+						if busy && busyAction == 0 && !busyFrame && owner.preparing.Load() != 0 {
+							owner.cancelPreparing.Store(true)
+						} else if cancelOperation != nil && !busyFrame && busyAction != qt.PasteAction {
+							cancelOperation()
+						}
+						pendingCancel = &desktopJob{action: qt.CancelAction, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration}
+					default:
+						if event.Arg0 == qt.CloseTabAction && event.DocumentID == owner.preparing.Load() {
+							owner.cancelPreparing.Store(true)
+						}
+						if (event.Arg0 == qt.NextPageAction || event.Arg0 == qt.PreviousPageAction) && event.DocumentID == owner.preparing.Load() {
+							select {
+							case owner.browse <- desktopJob{action: event.Arg0, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration}:
+							default:
+							}
+							continue
+						}
 						if len(controls) < qt.QueueCapacity {
-							controls = append(controls, desktopJob{action: event.Arg0, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration})
+							controls = append(controls, desktopJob{action: event.Arg0, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration, snapshot: snapshot, arg: event.Arg1})
 						} else {
 							notice = "Очередь действий занята. Повторите закрытие вкладки."
 						}
@@ -496,7 +770,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			kind := 0
 			switch {
 			case enableOpen:
-				request = qt.Request{Kind: qt.GlobalActionsCommand, Arg0: uint64(1) << qt.OpenAction}
+				request = qt.Request{Kind: qt.GlobalActionsCommand, Arg0: uint64(1)<<qt.OpenAction | uint64(1)<<qt.NewAction | uint64(1)<<qt.OpenEncodingAction | uint64(1)<<qt.CancelAction}
 				kind = 1
 			case token != 0:
 				request = qt.Request{Kind: qt.OpenPathDoneCommand, Arg0: token}
@@ -532,6 +806,15 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				var job desktopJob
 				ready := true
 				switch {
+				case pendingCancel != nil:
+					job = *pendingCancel
+					pendingCancel = nil
+				case len(edits) > 0:
+					job = edits[0]
+					edits = edits[1:]
+				case pendingBudget != nil:
+					job = desktopJob{action: desktopReproject, arg: *pendingBudget}
+					pendingBudget = nil
 				case len(controls) > 0:
 					job = controls[0]
 					controls = controls[1:]
@@ -548,8 +831,14 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					if job.action == 0 {
 						notice = "Открытие файла…"
 					}
+					if job.path != "" {
+						job.format = explicitFormat
+					}
+					job.context, cancelOperation = desktopJobContext(workCtx)
 					jobs <- job
 					busy = true
+					busyFrame = job.frame != nil
+					busyAction = job.action
 				}
 			}
 		}
@@ -561,4 +850,11 @@ func (o DesktopOptions) String() string {
 	return fmt.Sprintf("DesktopOptions(files=%d)", len(o.Startup.Paths))
 }
 
+// GoString возвращает безопасное описание o без путей и опций; I/O не выполняется.
 func (o DesktopOptions) GoString() string { return o.String() }
+
+// desktopJobContext передаёт владение cancel одному transport loop до результата
+// задания или выхода RunDesktop; callback остаётся доступным для пользовательского Esc.
+func desktopJobContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(parent)
+}

@@ -187,7 +187,7 @@ type StateFile struct {
 func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenMode) (*StateFile, error) {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
-	if name.Validate() != nil || mode > CreateNew {
+	if name.Validate() != nil || mode > OpenOrCreate {
 		return nil, ErrInvalid
 	}
 	if !dir.ready {
@@ -196,6 +196,9 @@ func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenM
 	flags := unix.O_RDONLY
 	if mode != ReadOnly {
 		flags = unix.O_RDWR
+	}
+	if mode == OpenOrCreate {
+		flags |= unix.O_CREAT
 	}
 	if mode == CreateNew {
 		flags |= unix.O_CREAT | unix.O_EXCL

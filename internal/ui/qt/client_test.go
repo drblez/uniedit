@@ -55,3 +55,34 @@ func TestClientKnownSubmitRejectionDoesNotLeakPending(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestClientAbandonedACKFreesOwnedPayload проверяет оба порядка гонки timeout/ACK
+// без настоящего ожидания трёх секунд; повторного владельца native payload нет.
+func TestClientAbandonedACKFreesOwnedPayload(t *testing.T) {
+	for _, beforeDelivery := range []bool{true, false} {
+		client := NewClient(submitFunc(func(Request) error { return nil }))
+		receipt, err := client.Start(Request{Kind: CaptureViewCommand}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := NewPayload([]byte("owned"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if beforeDelivery {
+			client.abandon(receipt)
+		}
+		if !client.Deliver(Event{Kind: Acknowledged, RequestID: receipt.ID, Payload: payload}) {
+			t.Fatal("ACK lost")
+		}
+		if !beforeDelivery {
+			client.abandon(receipt)
+		}
+		if client.Pending() != 0 {
+			t.Fatal("pending leak")
+		}
+		if err = FreePayload(payload); !IsStatus(err, StaleHandle) {
+			t.Fatal("payload leak", err)
+		}
+	}
+}

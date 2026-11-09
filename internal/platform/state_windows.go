@@ -50,6 +50,9 @@ func openNative(ctx context.Context, gate IOGate, parent windows.Handle, path st
 	file := &nativeFile{handle: windows.InvalidHandle, token: token}
 	oa := windows.OBJECT_ATTRIBUTES{Length: uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})), RootDirectory: parent, ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: sd}
 	access := uint32(windows.FILE_GENERIC_READ)
+	if mode == cacheDeleteMode {
+		access |= windows.DELETE
+	}
 	options := uint32(windows.FILE_OPEN_REPARSE_POINT | windows.FILE_SYNCHRONOUS_IO_NONALERT)
 	if directory {
 		options |= windows.FILE_DIRECTORY_FILE
@@ -60,6 +63,9 @@ func openNative(ctx context.Context, gate IOGate, parent windows.Handle, path st
 		}
 	}
 	disposition := uint32(windows.FILE_OPEN)
+	if mode == OpenOrCreate {
+		disposition = windows.FILE_OPEN_IF
+	}
 	if mode == CreateNew {
 		disposition = windows.FILE_CREATE
 	}
@@ -344,7 +350,7 @@ type StateFile struct {
 func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenMode) (*StateFile, error) {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
-	if name.Validate() != nil || mode > CreateNew {
+	if name.Validate() != nil || mode > OpenOrCreate {
 		return nil, ErrInvalid
 	}
 	if !dir.ready {

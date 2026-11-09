@@ -4,7 +4,8 @@
 #include <limits>
 
 namespace uniedit {
-EditEvents::EditEvents(ScintillaEditBase *editor, NativeDocument &document, NativeEventChannel channel)
+EditEvents::EditEvents(ScintillaEditBase *editor, NativeDocument &document,
+                       NativeEventChannel channel)
     : QObject(editor), document_(document), editor_(editor), channel_(std::move(channel)) {
     QObject::connect(editor, &ScintillaEditBase::modified, this,
                      [this](Scintilla::ModificationFlags type, Scintilla::Position position,
@@ -19,22 +20,32 @@ EditEvents::~EditEvents() {
     release(reserved_);
     if (metadata_)
         ue_payload_free(metadata_);
+    if (editCredit_ && channel_.releaseEdit)
+        channel_.releaseEdit();
 }
 bool EditEvents::ready() const {
     return document_.inputEnabled && !document_.loading && !document_.failedProjection &&
-           !document_.pendingSeq && !capturing_ && !producing_;
+           !document_.pendingSeq && !capturing_ && !producing_ &&
+           (!channel_.editAvailable || channel_.editAvailable());
 }
 bool EditEvents::acquire(size_t count) {
     if (!ready() || document_.lastNativeSeq == std::numeric_limits<uint64_t>::max())
         return false;
-    if (channel_.reserve(count) != UE_OK)
+    if (channel_.tryAcquireEdit && !channel_.tryAcquireEdit())
         return false;
+    if (channel_.reserve(count) != UE_OK) {
+        if (channel_.releaseEdit)
+            channel_.releaseEdit();
+        return false;
+    }
+    editCredit_ = true;
     reserved_ = count;
     failure_ = UE_OK;
     hasRange_ = false;
     insertion_.clear();
     offset_ = 0;
     sourceOffset_ = 0;
+    selectionSerial_ = document_.selectionSerial;
     return true;
 }
 void EditEvents::release(size_t count) noexcept {
@@ -51,6 +62,7 @@ ue_event EditEvents::makeEvent(uint32_t kind) const {
     result.revision = document_.projectedRevision;
     result.window_generation = document_.windowGeneration;
     result.arg0 = document_.pendingSeq;
+    result.request_id = selectionSerial_;
     return result;
 }
 bool EditEvents::publish(ue_event value) {
@@ -87,6 +99,9 @@ bool EditEvents::beginCapture() {
         --document_.lastNativeSeq;
         document_.pendingSeq = 0;
         release(reserved_);
+        if (editCredit_ && channel_.releaseEdit)
+            channel_.releaseEdit();
+        editCredit_ = false;
         return false;
     }
     capturing_ = true;
@@ -110,13 +125,15 @@ void EditEvents::modified(Scintilla::ModificationFlags type, Scintilla::Position
             return UE_INVALID;
         const auto pos = uint64_t(position), size = uint64_t(length);
         if (bits & SC_MOD_DELETETEXT) {
-            if (hasRange_ || !insertion_.isEmpty() || size > std::numeric_limits<uint64_t>::max() - pos)
+            if (hasRange_ || !insertion_.isEmpty() ||
+                size > std::numeric_limits<uint64_t>::max() - pos)
                 return UE_INVALID;
             start_ = pos;
             end_ = pos + size;
             hasRange_ = true;
         } else {
-            if (size != uint64_t(text.size()) || size > UE_MAX_PAYLOAD_BYTES - uint64_t(insertion_.size()))
+            if (size != uint64_t(text.size()) ||
+                size > UE_MAX_PAYLOAD_BYTES - uint64_t(insertion_.size()))
                 return UE_RESOURCE;
             if (!hasRange_) {
                 start_ = end_ = pos;
@@ -146,6 +163,9 @@ void EditEvents::finishCapture(ue_status outcome) noexcept {
         // Seq назначается только реально произведённому предложению.
         --document_.lastNativeSeq;
         document_.pendingSeq = 0;
+        if (editCredit_ && channel_.releaseEdit)
+            channel_.releaseEdit();
+        editCredit_ = false;
         return;
     }
     const auto result = guarded([&]() -> ue_status {
@@ -161,8 +181,9 @@ void EditEvents::finishCapture(ue_status outcome) noexcept {
             return UE_RESOURCE;
         if (failure_ == UE_OK && !insertion_.isEmpty()) {
             ue_handle owned = 0;
-            const auto status = ue_payload_create(reinterpret_cast<const uint8_t *>(insertion_.constData()),
-                                                  insertion_.size(), &owned);
+            const auto status =
+                ue_payload_create(reinterpret_cast<const uint8_t *>(insertion_.constData()),
+                                  insertion_.size(), &owned);
             if (status != UE_OK)
                 return status;
             auto data = makeEvent(UE_EVENT_EDIT_DATA);
@@ -193,6 +214,9 @@ bool EditEvents::proposeText(QString text, uint32_t origin) {
         --document_.lastNativeSeq;
         document_.pendingSeq = 0;
         release(reserved_);
+        if (editCredit_ && channel_.releaseEdit)
+            channel_.releaseEdit();
+        editCredit_ = false;
         return false;
     }
     auto begin = makeEvent(UE_EVENT_EDIT_BEGIN);
@@ -211,7 +235,7 @@ bool EditEvents::proposeText(QString text, uint32_t origin) {
     return true;
 }
 void EditEvents::pump() noexcept {
-    if (!producing_)
+    if (!producing_ || awaitingData_)
         return;
     const auto result = guarded([&]() -> ue_status {
         if (sourceOffset_ == source_.size()) {
@@ -220,7 +244,8 @@ void EditEvents::pump() noexcept {
         }
         // ≤3 байт на UTF-16 unit; surrogate pair не разрывается.
         auto count = std::min<qsizetype>(UE_MAX_PAYLOAD_BYTES / 3, source_.size() - sourceOffset_);
-        if (sourceOffset_ + count < source_.size() && source_[sourceOffset_ + count - 1].isHighSurrogate())
+        if (sourceOffset_ + count < source_.size() &&
+            source_[sourceOffset_ + count - 1].isHighSurrogate())
             --count;
         const auto part = QStringView(source_).mid(sourceOffset_, count);
         for (qsizetype index = 0; index < count; ++index) {
@@ -234,8 +259,8 @@ void EditEvents::pump() noexcept {
         if (uint64_t(bytes.size()) > std::numeric_limits<uint64_t>::max() - offset_)
             return UE_RESOURCE;
         ue_handle owned = 0;
-        const auto status =
-            ue_payload_create(reinterpret_cast<const uint8_t *>(bytes.constData()), bytes.size(), &owned);
+        const auto status = ue_payload_create(reinterpret_cast<const uint8_t *>(bytes.constData()),
+                                              bytes.size(), &owned);
         if (status != UE_OK)
             return status;
         auto data = makeEvent(UE_EVENT_EDIT_DATA);
@@ -248,13 +273,22 @@ void EditEvents::pump() noexcept {
         }
         offset_ += uint64_t(bytes.size());
         sourceOffset_ += count;
+        awaitingData_ = true;
         return UE_OK;
     });
     if (result != UE_OK && result != UE_BUSY)
         complete(result);
 }
+ue_status EditEvents::dataDone(uint64_t seq, uint64_t offset) {
+    if (!producing_ || !awaitingData_ || document_.pendingSeq != seq || offset != offset_)
+        return UE_STALE_REVISION;
+    awaitingData_ = false;
+    pump();
+    return UE_OK;
+}
 void EditEvents::complete(ue_status status) noexcept {
     producing_ = false;
+    awaitingData_ = false;
     timer_.stop();
     source_.clear();
     document_.inputEnabled = false;
@@ -274,9 +308,13 @@ void EditEvents::complete(ue_status status) noexcept {
 void EditEvents::abortProduction() noexcept {
     timer_.stop();
     producing_ = false;
+    awaitingData_ = false;
     source_.clear();
     insertion_.clear();
     release(reserved_);
     document_.inputEnabled = false;
+    if (editCredit_ && channel_.releaseEdit)
+        channel_.releaseEdit();
+    editCredit_ = false;
 }
 } // namespace uniedit

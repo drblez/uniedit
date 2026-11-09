@@ -24,7 +24,9 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(profile, "config"))
 	_ = os.Setenv("XDG_CACHE_HOME", filepath.Join(profile, "cache"))
 	_ = os.Setenv("XDG_STATE_HOME", filepath.Join(profile, "state"))
-	_ = os.Setenv("QT_QPA_PLATFORM", "offscreen")
+	if os.Getenv("UNIEDIT_QT_NATIVE") != "1" {
+		_ = os.Setenv("QT_QPA_PLATFORM", "offscreen")
+	}
 	_ = os.Setenv("QT_QPA_PLATFORMTHEME", "generic")
 	_ = os.Setenv("QT_STYLE_OVERRIDE", "Fusion")
 	_ = os.Setenv("QT_IM_MODULE", "compose")

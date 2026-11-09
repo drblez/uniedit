@@ -353,3 +353,17 @@ func (m *IOMonitor) Inspected() error {
 	return nil
 }
 func (m *IOMonitor) Snapshot() IOSnapshot { m.mu.Lock(); defer m.mu.Unlock(); return m.state }
+
+// continueOwnedSave отличает успешный промежуточный RPC живого Save owner от
+// завершения всей публикации. Вызывается Supervisor только для зарегистрированной
+// capability с тем же operation ID. При выходе владельца Exited снова требует
+// обследование; отменённый/зависший/ошибочный шаг этот метод не разблокирует.
+func (m *IOMonitor) continueOwnedSave(operation, request uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.matches(operation, request) || m.state.Phase != CompletedPhase || m.state.Active || m.wasStalled || m.ambiguousWrite {
+		return ErrProtocol
+	}
+	m.state.ResourceBlocked = false
+	return nil
+}

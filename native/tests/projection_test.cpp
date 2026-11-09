@@ -2,6 +2,7 @@
 #include "bridge.h"
 #include <QApplication>
 #include <QScopeGuard>
+#include <QtEndian>
 #include <QtTest/QTest>
 #include <limits>
 
@@ -103,6 +104,36 @@ class ProjectionTest final : public QObject {
         QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(5));
         QCOMPARE(widget->send(SCI_CANUNDO), sptr_t(0));
     }
+    void visibleDocumentSurvivesPendingAndRejectedProjection() {
+        load("old text\nsecond line\n", UE_WINDOWED);
+        auto *widget = editor();
+        const auto previous = widget->send(SCI_GETDOCPOINTER);
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 2, 5).status, uint32_t(UE_OK));
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, 8, UE_WINDOWED).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, "new text").status, uint32_t(UE_OK));
+        QTest::qWait(80);
+        QCOMPARE(widget->send(SCI_GETDOCPOINTER), previous);
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(21));
+        QCOMPARE(widget->send(SCI_GETANCHOR), sptr_t(2));
+        QCOMPARE(widget->send(SCI_GETCURRENTPOS), sptr_t(5));
+        QByteArray positions(32, 0);
+        qToLittleEndian<quint64>(1, positions.data());
+        qToLittleEndian<quint64>(4, positions.data() + 8);
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION_STATE, 0, 0, 0, positions).status, uint32_t(UE_OK));
+        QVERIFY(widget->send(SCI_GETDOCPOINTER) != previous);
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(8));
+        QCOMPARE(widget->send(SCI_GETANCHOR), sptr_t(1));
+        QCOMPARE(widget->send(SCI_GETCURRENTPOS), sptr_t(4));
+        const auto committed = widget->send(SCI_GETDOCPOINTER);
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, 3, UE_WINDOWED).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, QByteArray::fromHex("eda080")).status,
+                 uint32_t(UE_INVALID));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_INVALID));
+        QCOMPARE(widget->send(SCI_GETDOCPOINTER), committed);
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(8));
+    }
     void staleMapAndInvalidSelection() {
         load(QByteArray::fromHex("61d18f62"), UE_WINDOWED);
         --generation_;
@@ -114,8 +145,9 @@ class ProjectionTest final : public QObject {
         ++generation_;
         QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 99, 0, UE_FULL).status, uint32_t(UE_STALE_REVISION));
         --generation_;
-        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, std::numeric_limits<uint64_t>::max(), UE_FULL).status,
-                 uint32_t(UE_STALE_REVISION));
+        QCOMPARE(
+            call(UE_CMD_BEGIN_PROJECTION, 31, std::numeric_limits<uint64_t>::max(), UE_FULL).status,
+            uint32_t(UE_STALE_REVISION));
     }
     void utf8AcrossFramesAndMalformedRollback() {
         ++generation_;

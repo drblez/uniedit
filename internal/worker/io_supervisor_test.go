@@ -106,3 +106,34 @@ func TestLatePublicationEvidenceUpdatesUncertainOutcome(t *testing.T) {
 		t.Fatal("установленная публикация потеряна", m.Snapshot())
 	}
 }
+
+// TestOwnedSaveContinuationIsNotQuarantinedButExitStillRequiresInspection
+// отличает подтверждённый промежуточный RPC от неизвестной публикации после выхода.
+func TestOwnedSaveContinuationIsNotQuarantinedButExitStillRequiresInspection(t *testing.T) {
+	m, now := startedMonitor(t)
+	if err := m.Begin(1, 2, 1, "Rename", true, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.End(1, 2, 1, true, false, false, now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Finish(1, 2, "Completed", now.Add(2*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Snapshot().ResourceBlocked {
+		t.Fatal("generic incomplete publication must remain blocked")
+	}
+	if err := m.continueOwnedSave(1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if m.Snapshot().ResourceBlocked {
+		t.Fatal("known live owner cannot continue")
+	}
+	if actions := m.Tick(now.Add(time.Second)); len(actions) != 0 || m.Snapshot().ResourceBlocked {
+		t.Fatal(actions, m.Snapshot())
+	}
+	m.Exited(now.Add(2 * time.Second))
+	if !m.Snapshot().ResourceBlocked {
+		t.Fatal("exit lost mandatory inspection")
+	}
+}

@@ -681,6 +681,18 @@ func (s *Supervisor) run() {
 						}
 					}
 				}
+				// Completed здесь завершает RPC, а не всю многошаговую Save.
+				// У зарегистрированного живого owner остаётся право следующего шага;
+				// иначе случайный tick между Arm и Publish создавал ложный quarantine.
+				if s.role == StateRole && frame.Header.Kind == CompletedMessage && IsSaveCommand(active.frame.Header.Command) && saveHandle != 0 && active.frame.Header.Handle == saveHandle && frame.Header.OperationID == saveOperation {
+					if err := monitor.continueOwnedSave(frame.Header.OperationID, frame.Header.RequestID); err != nil {
+						stopping = true
+						abortCause = err
+						requestCancel(now)
+						continue
+					}
+				}
+				s.setState(func(v *SupervisorSnapshot) { v.IO = monitor.Snapshot() })
 				finishActive(CallResult{Frame: frame, Err: resultError, IO: monitor.Snapshot()})
 			case ViewportMessage, CommitBatchMessage, ProgressMessage:
 				select {

@@ -82,6 +82,9 @@ type DocumentOptions struct {
 	Mode      Mode
 	Format    Format
 	Recovery  RecoveryState
+	// ReadOnly запрещает мутации независимо от способа отображения документа.
+	// В сеансе флаг сохраняется как BufferPreferences.ReadOnly.
+	ReadOnly bool
 }
 
 type DocumentSnapshot struct {
@@ -106,6 +109,8 @@ type Document struct {
 	commitUncertain bool
 	savedRoot       RootID
 	savedFormat     Format
+	// readOnly — право пользовательской записи, отдельное от Full/Windowed.
+	readOnly bool
 }
 
 func NewDocument(options DocumentOptions) (*Document, error) {
@@ -119,7 +124,24 @@ func NewDocument(options DocumentOptions) (*Document, error) {
 	return &Document{state: DocumentSnapshot{ID: options.ID, RootID: options.RootID,
 		HistoryID: options.HistoryID, SourceID: options.SourceID, Mode: options.Mode,
 		Format: options.Format, Revision: 1, SaveRevision: 1, Recovery: options.Recovery},
-		savedRoot: options.RootID, savedFormat: options.Format}, nil
+		savedRoot: options.RootID, savedFormat: options.Format, readOnly: options.ReadOnly}, nil
+}
+
+// IsReadOnly возвращает true, если запрещены пользовательские изменения и Save.
+// Метод не обращается к диску; Browse дополнительно запрещает мутации своим Mode.
+func (doc *Document) IsReadOnly() bool { doc.mu.RLock(); defer doc.mu.RUnlock(); return doc.readOnly }
+
+// SetReadOnly устанавливает запрет правок из enabled, сохраняя root/history/dirty.
+// Возвращает ErrBusy во время публикации транзакции; флаг сохраняется отдельно
+// в BufferPreferences сеанса и не является изменением текста или undo-группой.
+func (doc *Document) SetReadOnly(enabled bool) error {
+	doc.mu.Lock()
+	defer doc.mu.Unlock()
+	if doc.reservation != nil {
+		return ErrBusy
+	}
+	doc.readOnly = enabled
+	return nil
 }
 
 func (doc *Document) Snapshot() DocumentSnapshot {
@@ -171,7 +193,7 @@ func (doc *Document) Apply(expected Revision, next RootID, format Format) error 
 	if expected != doc.state.Revision {
 		return ErrStale
 	}
-	if doc.state.Mode == Browse {
+	if doc.state.Mode == Browse || doc.readOnly {
 		return ErrReadOnly
 	}
 	if next == 0 || format.Validate() != nil || (next == doc.state.RootID && format != doc.state.Format) {
@@ -251,4 +273,23 @@ func (doc *Document) AdoptPreparedBase(expected Revision, root RootID, history H
 	doc.state.Revision, doc.state.SaveRevision, doc.state.Recovery = revision, revision, Protected
 	doc.savedRoot, doc.savedFormat = root, doc.state.Format
 	return nil
+}
+
+// RestoreDocument создаёт метаданные уже проверенного recovery root/history.
+// state содержит восстановленную revision и dirty, savedRoot/savedFormat —
+// подтверждённый снимок последнего Save, readOnly — сохранённое право записи.
+// Возвращает новый Document либо ErrInvalid при противоречивых полях. Проверка
+// CRC/hash и доступности страниц должна предшествовать вызову; файлов здесь нет.
+func RestoreDocument(state DocumentSnapshot, savedRoot RootID, savedFormat Format, readOnly bool) (*Document, error) {
+	doc, err := NewDocument(DocumentOptions{ID: state.ID, RootID: state.RootID, HistoryID: state.HistoryID, SourceID: state.SourceID, Mode: state.Mode, Format: state.Format, Recovery: state.Recovery, ReadOnly: readOnly})
+	if err != nil {
+		return nil, err
+	}
+	if state.Revision == 0 || state.SaveRevision == 0 || state.SaveRevision > state.Revision || savedRoot == 0 || savedFormat.Validate() != nil || state.Dirty != (state.RootID != savedRoot || state.Format != savedFormat) {
+		return nil, ErrInvalid
+	}
+	doc.state = state
+	doc.savedRoot = savedRoot
+	doc.savedFormat = savedFormat
+	return doc, nil
 }

@@ -8,6 +8,7 @@ import (
 
 	"git.drblez.ru/drblez/uniedit/internal/platform"
 	"git.drblez.ru/drblez/uniedit/internal/session"
+	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
 const (
@@ -44,6 +45,8 @@ type saveStepReply struct {
 	Code        string
 	Publication platform.SavePublication
 	Written     int
+	// Version передаётся только после durable stage, без пользовательского пути.
+	Version source.SourceVersion
 }
 type saveCapability struct {
 	id, operation  uint64
@@ -65,7 +68,13 @@ type SaveService struct {
 }
 
 func saveReply(capability uint64, publication platform.SavePublication, n int, err error) (Frame, error) {
+	return saveReplyVersion(capability, publication, n, err, source.SourceVersion{})
+}
+
+// saveReplyVersion сохраняет наблюдаемую version отдельно от кода отказа.
+func saveReplyVersion(capability uint64, publication platform.SavePublication, n int, err error, version source.SourceVersion) (Frame, error) {
 	reply := saveStepReply{Publication: publication, Written: n}
+	reply.Version = version
 	if err != nil {
 		switch {
 		case errors.Is(err, platform.ErrSaveConflict):
@@ -181,5 +190,9 @@ func (s *SaveService) Handle(ctx context.Context, request Frame, gate platform.I
 	}
 	// Даже при ошибке Publish Completed несёт установленную publication evidence.
 	// Failed frame server удалил бы payload и потерял эту часть результата.
-	return saveReply(c.id, publication, written, err)
+	var version source.SourceVersion
+	if err == nil {
+		version, _ = c.backend.PublishedVersion()
+	}
+	return saveReplyVersion(c.id, publication, written, err, version)
 }

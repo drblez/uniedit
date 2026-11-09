@@ -65,6 +65,8 @@ const (
 	ReadOnly OpenMode = iota
 	ReadWrite
 	CreateNew
+	// OpenOrCreate открывает private registry без усечения; запись разрешена после LockSession.
+	OpenOrCreate
 )
 
 func validTransfer(data []byte, offset int64) bool {

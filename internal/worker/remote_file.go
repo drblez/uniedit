@@ -224,7 +224,7 @@ func (ref *remoteReference) close(ctx context.Context, command platform.Command)
 func (d *RemoteDirectory) OpenObject(ctx context.Context, name platform.ObjectName, mode platform.OpenMode) (*RemoteFile, error) {
 	d.reference.mu.Lock()
 	defer d.reference.mu.Unlock()
-	if name.Validate() != nil || mode > platform.CreateNew {
+	if name.Validate() != nil || mode > platform.OpenOrCreate {
 		return nil, ErrProtocol
 	}
 	payload, err := json.Marshal(platform.OpenObjectArgs{Name: name, Mode: mode})
@@ -346,4 +346,42 @@ func (f *RemoteFile) Size(ctx context.Context) (uint64, error) {
 }
 func (f *RemoteFile) Close(ctx context.Context) error {
 	return f.reference.close(ctx, platform.CloseFileCommand)
+}
+
+// LockSession запрашивает неблокирующий эксклюзивный lock private registry у
+// State worker. ctx управляет RPC/deadline. Возвращает ошибку конкуренции/прав/I/O;
+// после успеха caller удерживает RemoteFile до конца сеанса, включая shutdown Sync.
+func (f *RemoteFile) LockSession(ctx context.Context) error {
+	f.reference.mu.Lock()
+	defer f.reference.mu.Unlock()
+	_, err := f.reference.call(ctx, platform.LockSessionCommand, nil, 0, 0)
+	return err
+}
+
+// RemoveCache удаляет только производный CacheObject name в пределах ctx.
+// Caller подтверждает Close всех собственных читателей до вызова; служба также
+// отклоняет открытый объект своего процесса. Возвращает ошибку прав/I/O/контекста,
+// не является средством удаления пользовательских файлов или recovery stores.
+func (d *RemoteDirectory) RemoveCache(ctx context.Context, name platform.ObjectName) error {
+	if name.Kind != platform.CacheObject || name.Validate() != nil {
+		return ErrProtocol
+	}
+	payload, err := json.Marshal(name)
+	if err != nil {
+		return ErrProtocol
+	}
+	d.reference.mu.Lock()
+	defer d.reference.mu.Unlock()
+	_, err = d.reference.call(ctx, platform.RemoveCacheCommand, payload, 0, 0)
+	return err
+}
+
+// SyncCache закрепляет имена CacheObject, созданных этой directory capability.
+// ctx управляет I/O и отменой. Возвращает отказ для readonly/чужой области или
+// capability без собственных cache writes; общий SyncDirectory остаётся только State.
+func (d *RemoteDirectory) SyncCache(ctx context.Context) error {
+	d.reference.mu.Lock()
+	defer d.reference.mu.Unlock()
+	_, err := d.reference.call(ctx, platform.SyncCacheDirectoryCommand, nil, 0, 0)
+	return err
 }

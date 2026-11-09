@@ -9,6 +9,7 @@ import (
 )
 
 var errRootMapComplete = errors.New("диапазон переведён")
+var errRootMapCodec = errors.New("для диапазона требуется codec")
 
 // MapRootUTF8Range переводит UTF-8 offsets относительно span в raw DocPosition
 // той же immutable ревизии. Это потоковый fallback без индекса: O(B) до end,
@@ -20,6 +21,52 @@ func MapRootUTF8Range(ctx context.Context, provenance *document.Provenance, span
 	}
 	if err := checkRootRange(ctx, provenance, span, resolver); err != nil {
 		return document.DocRange{}, err
+	}
+	// У UTF-8 диапазонов raw offsets уже являются UTF-8 offsets. Проходим
+	// metadata pieces, не декодируем весь префикс на каждое нажатие клавиши.
+	fast := document.DocRange{}
+	if start == 0 {
+		fast.Start = span.Start
+	}
+	if end == 0 {
+		fast.End = span.Start
+		return fast, nil
+	}
+	var prefix uint64
+	fastErr := provenance.WalkRange(ctx, span, func(raw document.RawRange) error {
+		if raw.Piece.Encoding != document.UTF8 {
+			return errRootMapCodec
+		}
+		next, err := document.Add64(prefix, raw.Piece.Length)
+		if err != nil {
+			return err
+		}
+		if fast.Start.RootID == 0 && start >= prefix && start <= next {
+			fast.Start = raw.Range.Start
+			fast.Start.Offset += start - prefix
+		}
+		if end >= prefix && end <= next {
+			fast.End = raw.Range.Start
+			fast.End.Offset += end - prefix
+			return errRootMapComplete
+		}
+		prefix = next
+		return nil
+	})
+	if errors.Is(fastErr, errRootMapComplete) {
+		if fast.Start.RootID == 0 {
+			return document.DocRange{}, document.ErrInvalid
+		}
+		if err := checkRootRange(ctx, provenance, fast, resolver); err != nil {
+			return document.DocRange{}, err
+		}
+		return fast, nil
+	}
+	if fastErr != nil && !errors.Is(fastErr, errRootMapCodec) {
+		return document.DocRange{}, fastErr
+	}
+	if fastErr == nil {
+		return document.DocRange{}, document.ErrInvalid
 	}
 	result := document.DocRange{}
 	haveStart, haveEnd := start == 0, end == 0

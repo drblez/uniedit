@@ -294,3 +294,53 @@ func TestSessionStreamingHasNoDocumentCountCutoff(t *testing.T) {
 		t.Fatal(result, err)
 	}
 }
+
+// rewriteFieldsSink сверяет расширения checkpoint без интерпретации opaque поля.
+type rewriteFieldsSink struct {
+	streamSink
+	path, pending []byte
+}
+
+// Field принимает путь/фиксированное расширение и продолжает hash opaque данных.
+func (s *rewriteFieldsSink) Field(ctx context.Context, tag uint32, offset uint64, data []byte, last bool) error {
+	if tag == SessionSourcePathField {
+		s.path = append(s.path, data...)
+	}
+	if tag == 100 {
+		s.pending = append(s.pending, data...)
+	}
+	return s.streamSink.Field(ctx, tag, offset, data, last)
+}
+
+// TestSessionRewriteExplicitFieldsMergeInTagOrder проверяет реальный порядок
+// path(2)/preferences(3)/opaque(77)/pending-save(100), удаление поля и auto generation.
+func TestSessionRewriteExplicitFieldsMergeInTagOrder(t *testing.T) {
+	ctx := context.Background()
+	src := streamManifest(t, []string{"path"}, 2<<20)
+	original := sha256.Sum256(src.data)
+	before := &streamSink{digest: sha256.New()}
+	if _, err := ReadSession(ctx, src, before, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := "/new/source.txt"
+	pending := []byte("save participant")
+	dst, spool := &walBytes{}, &walBytes{}
+	result, err := RewriteSessionWithOptions(ctx, src, dst, spool, 0, nil, nil, SessionRewriteOptions{SourcePath: &path, Fields: map[uint32][]byte{100: pending}})
+	if err != nil || result.Seal.Generation != 2 {
+		t.Fatal(result, err)
+	}
+	sink := &rewriteFieldsSink{streamSink: streamSink{digest: sha256.New()}}
+	checked, err := ReadSession(ctx, dst, sink, nil)
+	if err != nil || checked.Committed != 1 || checked.Header.Minor != 8 || checked.Header.Extra != ([48]byte{4, 5, 6}) || string(sink.path) != path || string(sink.pending) != string(pending) || !equalHashBytes(before.digest.Sum(nil), sink.digest.Sum(nil)) || sha256.Sum256(src.data) != original {
+		t.Fatal(checked, err)
+	}
+	next, nextSpool := &walBytes{}, &walBytes{}
+	if _, err = RewriteSessionWithOptions(ctx, dst, next, nextSpool, 0, nil, nil, SessionRewriteOptions{Fields: map[uint32][]byte{100: nil}}); err != nil {
+		t.Fatal(err)
+	}
+	final := &rewriteFieldsSink{}
+	read, err := ReadSession(ctx, next, final, nil)
+	if err != nil || read.Header.Generation != 3 || string(final.path) != path || len(final.pending) != 0 || final.unknownBytes != 2<<20 {
+		t.Fatal(read, err)
+	}
+}

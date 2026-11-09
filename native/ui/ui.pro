@@ -21,3 +21,12 @@ SOURCES += $$PWD/main_window.cpp
 
 HEADERS += $$PWD/file_dialog.h
 SOURCES += $$PWD/file_dialog.cpp
+
+HEADERS += $$PWD/actions.h
+SOURCES += $$PWD/actions.cpp
+
+HEADERS += $$PWD/dialogs.h
+SOURCES += $$PWD/dialogs.cpp
+
+HEADERS += $$PWD/editor_styling.h
+SOURCES += $$PWD/editor_styling.cpp

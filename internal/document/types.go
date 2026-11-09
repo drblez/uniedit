@@ -12,6 +12,8 @@ var (
 	ErrStale     = errors.New("устаревшая версия документа или окна")
 	ErrSynthetic = errors.New("искусственный экранный фрагмент не является текстом документа")
 	ErrReadOnly  = errors.New("документ доступен только для чтения")
+	// ErrUnknownAggregate требует потокового codec fallback, а не нулевой координаты.
+	ErrUnknownAggregate = errors.New("агрегат UTF-8 диапазона ещё не известен")
 )
 
 type DocumentID uint64

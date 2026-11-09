@@ -30,7 +30,8 @@ class EditEventsTest final : public QObject {
         if (event.payload_handle) {
             result.payload.resize(UE_MAX_PAYLOAD_BYTES);
             uint64_t written = 0;
-            if (ue_payload_read(event.payload_handle, 0, reinterpret_cast<uint8_t *>(result.payload.data()),
+            if (ue_payload_read(event.payload_handle, 0,
+                                reinterpret_cast<uint8_t *>(result.payload.data()),
                                 result.payload.size(), &written) != UE_OK)
                 qFatal("read payload");
             result.payload.resize(qsizetype(written));
@@ -78,7 +79,8 @@ class EditEventsTest final : public QObject {
             QCoreApplication::processEvents();
             OwnedEvent event;
             if (poll(event)) {
-                if (event.header.kind == UE_EVENT_ACK && event.header.request_id == header.request_id)
+                if (event.header.kind == UE_EVENT_ACK &&
+                    event.header.request_id == header.request_id)
                     return event.header;
                 other_.push_back(std::move(event));
             } else
@@ -105,6 +107,8 @@ class EditEventsTest final : public QObject {
     }
     std::vector<OwnedEvent> collect() {
         std::vector<OwnedEvent> events;
+        // origin отличает предварительную клавишную мутацию от streaming producer.
+        uint64_t origin = 0;
         for (int attempt = 0; attempt < 2000; ++attempt) {
             OwnedEvent event;
             if (!other_.empty()) {
@@ -115,6 +119,13 @@ class EditEventsTest final : public QObject {
                 continue;
             }
             const auto last = event.header.kind == UE_EVENT_EDIT_END;
+            if (event.header.kind == UE_EVENT_EDIT_BEGIN)
+                origin = event.header.arg1;
+            if (event.header.kind == UE_EVENT_EDIT_DATA && origin != 1) {
+                const auto received = event.header.arg1 + uint64_t(event.payload.size());
+                if (call(UE_CMD_EDIT_DATA_DONE, event.header.arg0, received).status != UE_OK)
+                    qFatal("Data credit rejected");
+            }
             events.push_back(std::move(event));
             if (last)
                 return events;
@@ -122,7 +133,8 @@ class EditEventsTest final : public QObject {
         qFatal("proposal timeout");
         return {};
     }
-    void checkBegin(const OwnedEvent &event, uint64_t seq, uint64_t start, uint64_t end, uint64_t origin) {
+    void checkBegin(const OwnedEvent &event, uint64_t seq, uint64_t start, uint64_t end,
+                    uint64_t origin) {
         QCOMPARE(event.header.kind, uint32_t(UE_EVENT_EDIT_BEGIN));
         QCOMPARE(event.header.arg0, seq);
         QCOMPARE(event.header.arg1, origin);
@@ -270,14 +282,14 @@ class EditEventsTest final : public QObject {
         ++generation_;
         QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 11, text.size(), UE_FULL).status, uint32_t(UE_OK));
         for (qsizetype offset = 0; offset < text.size(); offset += UE_MAX_PAYLOAD_BYTES)
-            QCOMPARE(
-                call(UE_CMD_APPEND_PROJECTION, uint64_t(offset), 0, 0, text.mid(offset, UE_MAX_PAYLOAD_BYTES))
-                    .status,
-                uint32_t(UE_OK));
+            QCOMPARE(call(UE_CMD_APPEND_PROJECTION, uint64_t(offset), 0, 0,
+                          text.mid(offset, UE_MAX_PAYLOAD_BYTES))
+                         .status,
+                     uint32_t(UE_OK));
         QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
         QCOMPARE(call(UE_CMD_SET_SELECTION, 0, text.size()).status, uint32_t(UE_OK));
-        QInputMethodQueryEvent query(Qt::ImSurroundingText | Qt::ImCursorPosition | Qt::ImCurrentSelection |
-                                     Qt::ImMaximumTextLength);
+        QInputMethodQueryEvent query(Qt::ImSurroundingText | Qt::ImCursorPosition |
+                                     Qt::ImCurrentSelection | Qt::ImMaximumTextLength);
         QCoreApplication::sendEvent(editor(), &query);
         const auto surrounding = query.value(Qt::ImSurroundingText).toString();
         QVERIFY(!surrounding.isEmpty());
@@ -293,8 +305,8 @@ class EditEventsTest final : public QObject {
         QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, text).status, uint32_t(UE_OK));
         QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
         QCOMPARE(call(UE_CMD_SET_SELECTION, 59994, 60006).status, uint32_t(UE_OK));
-        QInputMethodQueryEvent query(Qt::ImSurroundingText | Qt::ImCursorPosition | Qt::ImAnchorPosition |
-                                     Qt::ImCurrentSelection);
+        QInputMethodQueryEvent query(Qt::ImSurroundingText | Qt::ImCursorPosition |
+                                     Qt::ImAnchorPosition | Qt::ImCurrentSelection);
         QCoreApplication::sendEvent(editor(), &query);
         const auto surrounding = query.value(Qt::ImSurroundingText).toString();
         QVERIFY(surrounding.toUtf8().size() <= 65536);

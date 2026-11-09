@@ -143,6 +143,16 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
                 return request.arg0 ? UE_INVALID : window->notice(payload);
             return window->globalActions(request.arg0);
         }
+        if (request.kind == UE_CMD_DIALOG || request.kind == UE_CMD_CANCEL_DIALOG) {
+            if (!record->shell)
+                return UE_INVALID;
+            auto *window = static_cast<uniedit::MainWindow *>(record->shell.data());
+            if (request.kind == UE_CMD_CANCEL_DIALOG) {
+                window->cancelDialog();
+                return UE_OK;
+            }
+            return window->dialog(request, payload);
+        }
         const auto result = record->controller->execute(request, payload, event);
         if (result == UE_OK) {
             const auto synced = record->controller->syncShell(event.view_handle);
@@ -455,7 +465,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
         if (request->major != UE_ABI_MAJOR)
             return UE_ABI_MISMATCH;
         if (!request->request_id || request->kind < UE_CMD_BARRIER ||
-            request->kind > UE_CMD_CANCEL_OPEN)
+            request->kind > UE_CMD_FINISH_PROJECTION_STATE)
             return UE_INVALID;
         if (request->kind == UE_CMD_BARRIER && (request->flags || request->view_handle))
             return UE_INVALID;
@@ -463,8 +473,12 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
             request->flags)
             return UE_INVALID;
         if (request->kind != UE_CMD_BARRIER && request->kind != UE_CMD_APPEND_PROJECTION &&
-            request->kind != UE_CMD_APPEND_FRAGMENT && request->kind != UE_CMD_ACCEPT_EDIT &&
-            request->kind != UE_CMD_SET_TAB_STATE && request->kind != UE_CMD_NOTICE &&
+            request->kind != UE_CMD_APPEND_FRAGMENT && request->kind != UE_CMD_APPEND_FRAGMENTS &&
+            request->kind != UE_CMD_FINISH_PROJECTION_STATE &&
+            request->kind != UE_CMD_ACCEPT_EDIT && request->kind != UE_CMD_SET_TAB_STATE &&
+            request->kind != UE_CMD_NOTICE && request->kind != UE_CMD_CLIPBOARD_CHUNK &&
+            request->kind != UE_CMD_DIALOG && request->kind != UE_CMD_STYLE_PALETTE &&
+            request->kind != UE_CMD_STYLE_ROLES && request->kind != UE_CMD_STYLE_FOLDS &&
             request->payload_handle)
             return UE_INVALID;
         const ue_request copied = *request;

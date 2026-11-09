@@ -237,6 +237,9 @@ func SaveFrozenRoot(ctx context.Context, operationID uint64, doc *document.Docum
 	if ctx == nil || doc == nil || snapshot == nil || resolver == nil || !options.Existing && newSourceID == 0 {
 		return result, ErrInvalid
 	}
+	if doc.IsReadOnly() {
+		return result, document.ErrReadOnly
+	}
 	codec, err := source.NewRootSerializer(resolver)
 	if err != nil {
 		return result, err

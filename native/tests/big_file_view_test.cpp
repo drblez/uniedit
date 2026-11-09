@@ -24,8 +24,9 @@ class BigFileViewTest final : public QObject {
             request.window_generation = generation;
             request.arg0 = arg0;
             request.arg1 = arg1;
-            if (!data.isNull() && ue_payload_create(reinterpret_cast<const uint8_t *>(data.constData()),
-                                                    data.size(), &request.payload_handle) != UE_OK)
+            if (!data.isNull() &&
+                ue_payload_create(reinterpret_cast<const uint8_t *>(data.constData()), data.size(),
+                                  &request.payload_handle) != UE_OK)
                 qFatal("payload");
             if (ue_submit(app, &request) != UE_OK)
                 qFatal("submit");
@@ -57,6 +58,25 @@ class BigFileViewTest final : public QObject {
         QVERIFY(widget);
         QCOMPARE(widget->originalLine(0), uint64_t(998877));
         QCOMPARE(widget->textLength(), uint64_t(3));
+        ++generation;
+        QCOMPARE(call(UE_CMD_BEGIN_PAGE, 11, 4).status, uint32_t(UE_OK));
+        QCOMPARE(widget->textLength(), uint64_t(3));
+        QByteArray batch;
+        for (int i = 0; i < 2; ++i) {
+            QByteArray frame(26, 0);
+            qToLittleEndian<quint64>(100 + i, frame.data());
+            qToLittleEndian<quint64>(2 * i, frame.data() + 8);
+            frame.replace(24, 2, i == 0 ? "a\n" : "b\n");
+            char size[4];
+            qToLittleEndian<quint32>(frame.size(), size);
+            batch.append(size, 4);
+            batch.append(frame);
+        }
+        QCOMPARE(call(UE_CMD_APPEND_FRAGMENTS, 0, 0, batch).status, uint32_t(UE_OK));
+        QCOMPARE(widget->textLength(), uint64_t(3));
+        QCOMPARE(call(UE_CMD_FINISH_PAGE).status, uint32_t(UE_OK));
+        QCOMPARE(widget->fragmentCount(), size_t(2));
+        QCOMPARE(widget->originalLine(1), uint64_t(101));
         --generation;
         QCOMPARE(call(UE_CMD_SHOW_VIEW).status, uint32_t(UE_STALE_REVISION));
         ++generation;
@@ -82,6 +102,28 @@ class BigFileViewTest final : public QObject {
         QCOMPARE(widget.originalLine(0), uint64_t(123));
         QCOMPARE(widget.originalLine(39), uint64_t(123));
     }
+    void pendingPageNeverClearsVisiblePixels() {
+        uniedit::BigFileView widget([](ue_event) { return UE_OK; });
+        widget.resize(800, 300);
+        widget.beginPage();
+        QCOMPARE(widget.appendFragment(1, 0, 0, "old visible page"), UE_OK);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        widget.show();
+        QTest::qWait(20);
+        const auto before = widget.viewport()->grab().toImage();
+        widget.beginPage();
+        QCOMPARE(widget.appendFragment(2, 0, 0, "new page"), UE_OK);
+        QTest::qWait(80);
+        QCOMPARE(widget.textLength(), uint64_t(16));
+        QCOMPARE(widget.originalLine(0), uint64_t(1));
+        QCOMPARE(widget.viewport()->grab().toImage(), before);
+        QCOMPARE(widget.appendFragment(2, 8, 0, QByteArray::fromHex("eda080")), UE_INVALID);
+        QCOMPARE(widget.viewport()->grab().toImage(), before);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        QCOMPARE(widget.textLength(), uint64_t(8));
+        QCOMPARE(widget.originalLine(0), uint64_t(2));
+        QVERIFY(widget.viewport()->grab().toImage() != before);
+    }
     void pageAndFragmentBoundsAndMalformedUTF8() {
         uniedit::BigFileView widget([](ue_event) { return UE_OK; });
         widget.beginPage();
@@ -101,7 +143,7 @@ class BigFileViewTest final : public QObject {
         QCOMPARE(widget.finishPage(), UE_OK);
         QCOMPARE(widget.appendFragment(901, offset, 0, "x"), UE_BUSY);
         widget.beginPage();
-        QCOMPARE(widget.fragmentCount(), size_t(0));
+        QCOMPARE(widget.fragmentCount(), count);
         QCOMPARE(widget.appendFragment(0, 0, 4, "скрытые строки"), UE_OK);
         QCOMPARE(widget.finishPage(), UE_OK);
         QCOMPARE(widget.originalLine(0), uint64_t(0));

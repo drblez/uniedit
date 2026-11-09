@@ -17,6 +17,8 @@ type Client struct {
 	native  Submitter
 	next    uint64
 	pending map[uint64]chan Event
+	// abandoned помечает только pending ACK после таймаута Call (не более4).
+	abandoned map[uint64]bool
 }
 type Receipt struct {
 	ID    uint64
@@ -24,7 +26,7 @@ type Receipt struct {
 }
 
 func NewClient(native Submitter) *Client {
-	return &Client{native: native, pending: map[uint64]chan Event{}}
+	return &Client{native: native, pending: map[uint64]chan Event{}, abandoned: map[uint64]bool{}}
 }
 func IsStatus(err error, status Status) bool {
 	var fault *Error
@@ -80,15 +82,45 @@ func (c *Client) Deliver(event Event) bool {
 	}
 	c.mu.Lock()
 	reply := c.pending[event.RequestID]
+	abandoned := c.abandoned[event.RequestID]
 	if reply != nil {
 		delete(c.pending, event.RequestID)
+		delete(c.abandoned, event.RequestID)
+	}
+	// Отправка в заранее пустой buffered channel под mutex исключает окно между
+	// удалением pending и timeout-drain: owned payload всегда имеет получателя.
+	if reply != nil && !abandoned {
+		reply <- event
 	}
 	c.mu.Unlock()
-	if reply == nil {
-		return false
+	if reply == nil || abandoned {
+		if event.Payload != 0 {
+			_ = FreePayload(event.Payload)
+		}
+		return reply != nil
 	}
-	reply <- event
 	return true
+}
+
+// abandon оставляет место pending до позднего ACK, но снимает владение payload
+// после его прихода. Уже доставленный ACK забирается из receipt без второго reader.
+func (c *Client) abandon(receipt Receipt) {
+	c.mu.Lock()
+	if c.pending[receipt.ID] != nil {
+		c.abandoned[receipt.ID] = true
+		c.mu.Unlock()
+		return
+	}
+	var payload Handle
+	select {
+	case event := <-receipt.reply:
+		payload = event.Payload
+	default:
+	}
+	c.mu.Unlock()
+	if payload != 0 {
+		_ = FreePayload(payload)
+	}
 }
 
 // После принятого Submit Cancel не уничтожает ACK: caller получает view handle
@@ -131,6 +163,7 @@ func (c *Client) Call(ctx context.Context, request Request, payload []byte) (Eve
 		}
 		return event, ctx.Err()
 	case <-timeout.C:
+		c.abandon(receipt)
 		return Event{}, errors.Join(context.DeadlineExceeded, ctx.Err())
 	}
 }

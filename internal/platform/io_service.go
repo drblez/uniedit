@@ -28,6 +28,12 @@ const (
 	CloseDirectoryCommand Command = "CloseDirectory"
 	SpaceCommand          Command = "DiskSpace"
 	MemoryCommand         Command = "Memory"
+	// LockSessionCommand получает OS lock registry до чтения/изменения сеанса.
+	LockSessionCommand Command = "LockSession"
+	// RemoveCacheCommand удаляет только производные CacheObject после Close владельцев.
+	RemoveCacheCommand Command = "RemoveCache"
+	// SyncCacheDirectoryCommand закрепляет только имена кэша, созданные этой capability.
+	SyncCacheDirectoryCommand Command = "SyncCacheDirectory"
 )
 
 func (c Command) Valid() bool {
@@ -35,7 +41,7 @@ func (c Command) Valid() bool {
 		return true
 	}
 	switch c {
-	case OpenRootCommand, OpenObjectCommand, ReadAtCommand, WriteAtCommand, SyncCommand, SizeCommand, CloseFileCommand, CloseDirectoryCommand, SpaceCommand, MemoryCommand, SyncDirectoryCommand:
+	case SyncCacheDirectoryCommand, RemoveCacheCommand, LockSessionCommand, OpenRootCommand, OpenObjectCommand, ReadAtCommand, WriteAtCommand, SyncCommand, SizeCommand, CloseFileCommand, CloseDirectoryCommand, SpaceCommand, MemoryCommand, SyncDirectoryCommand:
 		return true
 	}
 	return false
@@ -64,6 +70,8 @@ type serviceObject struct {
 	name      ObjectName
 	mode      OpenMode
 	sealed    bool
+	// cacheNames отмечает собственные изменения имён производных CacheObject этого каталога.
+	cacheNames bool
 }
 
 // Capability metadata, без Stat. Sealed cache доступен только для чтения/Close.
@@ -198,6 +206,9 @@ func (s *IOService) Execute(ctx context.Context, gate IOGate, request ServiceReq
 		if err := decodeArgs(request.Payload, &args); err != nil {
 			return ServiceReply{}, err
 		}
+		if args.Mode == OpenOrCreate && (!s.policy.StateWriter || args.Name.Kind != ManifestObject) {
+			return ServiceReply{}, ErrPermissions
+		}
 		if s.policy.ReadOnly && args.Mode != ReadOnly || args.Mode != ReadOnly && !s.policy.StateWriter && args.Name.Kind != CacheObject && args.Name.Kind != TemporaryObject {
 			return ServiceReply{}, ErrPermissions
 		}
@@ -205,11 +216,37 @@ func (s *IOService) Execute(ctx context.Context, gate IOGate, request ServiceReq
 		if file == nil {
 			return ServiceReply{}, err
 		}
+		if args.Name.Kind == CacheObject && args.Mode == CreateNew {
+			object.cacheNames = true
+			s.objects[request.Handle] = object
+		}
 		id, keepError := s.keep(serviceObject{file: file, name: args.Name, mode: args.Mode})
 		if keepError != nil {
 			return ServiceReply{}, keepError
 		}
 		return ServiceReply{Handle: id}, err
+	case RemoveCacheCommand:
+		if object.directory == nil || s.policy.ReadOnly {
+			return ServiceReply{}, ErrPermissions
+		}
+		var name ObjectName
+		if err := decodeArgs(request.Payload, &name); err != nil {
+			return ServiceReply{}, err
+		}
+		if name.Kind != CacheObject || name.Validate() != nil {
+			return ServiceReply{}, ErrPermissions
+		}
+		for _, candidate := range s.objects {
+			if candidate.file != nil && candidate.name == name {
+				return ServiceReply{}, ErrClosed
+			}
+		}
+		return ServiceReply{}, object.directory.RemoveCache(ctx, name)
+	case SyncCacheDirectoryCommand:
+		if object.directory == nil || s.policy.ReadOnly || !object.cacheNames || request.Offset != 0 || request.ReadBytes != 0 || len(request.Payload) != 0 {
+			return ServiceReply{}, ErrPermissions
+		}
+		return ServiceReply{}, object.directory.Sync(ctx)
 	case SyncDirectoryCommand:
 		if object.directory == nil || !s.policy.StateWriter || s.policy.ReadOnly || request.Offset != 0 || request.ReadBytes != 0 || len(request.Payload) != 0 {
 			return ServiceReply{}, ErrPermissions
@@ -239,6 +276,11 @@ func (s *IOService) Execute(ctx context.Context, gate IOGate, request ServiceReq
 		return ServiceReply{}, ErrInvalid
 	}
 	switch request.Command {
+	case LockSessionCommand:
+		if !s.policy.StateWriter || object.mode == ReadOnly || object.name.Kind != ManifestObject || request.Offset != 0 || request.ReadBytes != 0 || len(request.Payload) != 0 {
+			return ServiceReply{}, ErrPermissions
+		}
+		return ServiceReply{}, object.file.LockSession(ctx)
 	case ReadAtCommand:
 		data := make([]byte, request.ReadBytes)
 		n, err := object.file.ReadAt(ctx, data, int64(request.Offset))

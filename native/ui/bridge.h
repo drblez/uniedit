@@ -12,7 +12,7 @@ extern "C" {
 
 enum {
     UE_ABI_MAJOR = 1,
-    UE_ABI_MINOR = 2,
+    UE_ABI_MINOR = 5,
     UE_MAX_PAYLOAD_BYTES = 256 * 1024,
     UE_QUEUE_CAPACITY = 4
 };
@@ -52,7 +52,24 @@ typedef enum ue_command_kind {
     UE_CMD_OPEN_DIALOG = 20,
     UE_CMD_NOTICE = 21,
     UE_CMD_OPEN_PATH_DONE = 22,
-    UE_CMD_CANCEL_OPEN = 23
+    UE_CMD_CANCEL_OPEN = 23,
+    UE_CMD_PASTE = 24,            /**< Начать native streaming clipboard proposal. */
+    UE_CMD_CLIPBOARD_BEGIN = 25,  /**< Зарезервировать полный clipboard draft после admission. */
+    UE_CMD_CLIPBOARD_CHUNK = 26,  /**< Добавить UTF-8 chunk в draft по ожидаемому offset. */
+    UE_CMD_CLIPBOARD_COMMIT = 27, /**< Опубликовать только полный и корректный draft. */
+    UE_CMD_CLIPBOARD_ABORT = 28,  /**< Освободить draft без изменения clipboard. */
+    UE_CMD_CAPTURE_VIEW = 29,     /**< Вернуть owned LE anchor/caret/viewport/xOffset. */
+    UE_CMD_SCROLL_VIEW = 30,      /**< Восстановить локальный viewport и horizontal offset. */
+    UE_CMD_EDIT_DATA_DONE = 31,   /**< Вернуть кредит последней записанной Data порции. */
+    UE_CMD_SWAP_VIEW = 32,        /**< Заменить прежний вид готовой проекцией. */
+    UE_CMD_NAVIGATE_LOCAL = 33,   /**< Выполнить навигацию и вернуть owned snapshot. */
+    UE_CMD_DIALOG = 34,           /**< Открыть неблокирующий диалог с correlation token. */
+    UE_CMD_STYLE_PALETTE = 36,    /**< Палитра общих ролей и сброс прежнего цвета. */
+    UE_CMD_STYLE_ROLES = 37,      /**< Порция семантических ролей, arg0=локальный offset. */
+    UE_CMD_STYLE_FOLDS = 38,      /**< Порция fold levels, arg0=первая локальная строка. */
+    UE_CMD_APPEND_FRAGMENTS = 39, /**< Пакет [uint32 size, fragment] в одном payload. */
+    UE_CMD_FINISH_PROJECTION_STATE = 40, /**< Атомарный Finish + LE позиции; arg0 — допуск ввода. */
+    UE_CMD_CANCEL_DIALOG = 35            /**< Закрыть диалог с результатом Cancel. */
 } ue_command_kind;
 typedef enum ue_event_kind {
     UE_EVENT_ACK = 1,
@@ -60,7 +77,8 @@ typedef enum ue_event_kind {
     UE_EVENT_EDIT_BEGIN = 3,
     UE_EVENT_EDIT_DATA = 4,
     UE_EVENT_EDIT_END = 5,
-    UE_EVENT_OPEN_PATH = 6
+    UE_EVENT_OPEN_PATH = 6,
+    UE_EVENT_DIALOG = 7 /**< Ответ на UE_CMD_DIALOG: arg0=вид, arg1=выбор. */
 } ue_event_kind;
 typedef enum ue_projection { UE_FULL = 1, UE_WINDOWED = 2 } ue_projection;
 typedef enum ue_action {
@@ -81,7 +99,11 @@ typedef enum ue_action {
     UE_ACTION_FIND = 15,
     UE_ACTION_FIND_NEXT = 16,
     UE_ACTION_REPLACE = 17,
-    UE_ACTION_CLOSE_TAB = 18
+    UE_ACTION_CLOSE_TAB = 18,
+    UE_ACTION_NAVIGATE = 19,      /**< Навигация Windowed по логическому root. */
+    UE_ACTION_OPEN_ENCODING = 21, /**< Явный выбор кодировки перед открытием. */
+    UE_ACTION_HIGHLIGHT = 22,     /**< Явный повтор/выключение подсветки после отказа. */
+    UE_ACTION_CANCEL = 20         /**< Отмена текущей операции без завершения приложения. */
 } ue_action;
 
 typedef struct ue_abi_info {

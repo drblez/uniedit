@@ -8,6 +8,7 @@ import (
 	"hash"
 	"io"
 	"math"
+	"sort"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
@@ -20,7 +21,19 @@ type RewriteResult struct {
 	Seal   ManifestSeal
 }
 
+// SessionRewriteOptions задаёт явные изменения полей при потоковом checkpoint.
+// SourcePath разрешает изменение source binding; nil сохраняет прежний путь.
+// Fields заменяет ограниченные дополнительные поля; nil значение удаляет поле.
+// Поля состояния/preferences управляются edit, не Fields.
+type SessionRewriteOptions struct {
+	// SourcePath заменяет путь и разрешает явную смену source binding, nil сохраняет его.
+	SourcePath *string
+	// Fields заменяет дополнительные tags >3; nil значение удаляет прежнее поле.
+	Fields map[uint32][]byte
+}
+
 type sessionCopy struct {
+	options    SessionRewriteOptions
 	writer     *ManifestWriter
 	spool      document.PageBackend
 	edit       SessionEdit
@@ -83,7 +96,7 @@ func (s *sessionCopy) copyDocument(ctx context.Context, state SessionDocument, p
 			return err
 		}
 	}
-	if state.Document.ID != original.Document.ID || state.Document.SourceID != original.Document.SourceID || state.Source != original.Source {
+	if state.Document.ID != original.Document.ID || s.options.SourcePath == nil && (state.Document.SourceID != original.Document.SourceID || state.Source != original.Source) {
 		return document.ErrInvalid
 	}
 	fixed, err := EncodeSessionDocument(state)
@@ -96,6 +109,41 @@ func (s *sessionCopy) copyDocument(ctx context.Context, state SessionDocument, p
 	}
 	if err = s.writer.BeginDocument(ctx, uint64(state.Document.ID)); err != nil {
 		return err
+	}
+	tags := make([]uint32, 0, len(s.options.Fields)+1)
+	for tag := range s.options.Fields {
+		tags = append(tags, tag)
+	}
+	if s.options.SourcePath != nil {
+		tags = append(tags, SessionSourcePathField)
+	}
+	sort.Slice(tags, func(i, j int) bool { return tags[i] < tags[j] })
+	replacementIndex := 0
+	// Manifest требует возрастающих tags: новые поля сливаются с исходным
+	// потоком по tag, а не дописываются после неизвестных расширений.
+	replacements := func(through uint32) error {
+		for replacementIndex < len(tags) && tags[replacementIndex] <= through {
+			tag := tags[replacementIndex]
+			replacementIndex++
+			if tag == SessionSourcePathField {
+				if state.Document.SourceID == 0 {
+					continue
+				}
+				path := *s.options.SourcePath
+				for offset := 0; offset < len(path); {
+					end := min(offset+manifestPayloadBytes, len(path))
+					if err := s.writer.WriteFieldChunk(ctx, tag, uint64(offset), []byte(path[offset:end]), end == len(path)); err != nil {
+						return err
+					}
+					offset = end
+				}
+			} else if data := s.options.Fields[tag]; data != nil {
+				if err := s.writer.WriteFieldBytes(ctx, tag, data); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	var payload [manifestPayloadBytes]byte
 	verify := sha256.New()
@@ -117,6 +165,9 @@ func (s *sessionCopy) copyDocument(ctx context.Context, state SessionDocument, p
 		}
 		_, _ = verify.Write(payload[:length])
 		offset += length
+		if err := replacements(tag); err != nil {
+			return err
+		}
 		switch tag {
 		case SessionStateField:
 			if position == 0 {
@@ -127,6 +178,9 @@ func (s *sessionCopy) copyDocument(ctx context.Context, state SessionDocument, p
 				err = s.writer.WriteFieldBytes(ctx, tag, preferences[:])
 			}
 		default:
+			if _, replace := s.options.Fields[tag]; replace || tag == SessionSourcePathField && s.options.SourcePath != nil {
+				continue
+			}
 			err = s.writer.WriteFieldChunk(ctx, tag, position, payload[:length], header[4] == 1)
 		}
 		if err != nil {
@@ -135,6 +189,9 @@ func (s *sessionCopy) copyDocument(ctx context.Context, state SessionDocument, p
 	}
 	if !equalHashBytes(verify.Sum(nil), s.digest.Sum(nil)) {
 		return ErrManifestCorrupt
+	}
+	if err := replacements(^uint32(0)); err != nil {
+		return err
 	}
 	return s.writer.CommitDocument(ctx)
 }
@@ -154,13 +211,34 @@ func (s *sessionCopy) RejectDocument(ctx context.Context, id uint64, cause error
 // destination — отдельные пустые owned files, не source и не друг друга.
 // Память O(1), диск O(input+output), один проход и один открытый spool. Неуспешный
 // исход/Rejected требует обследования; наличие Seal само по себе не публикует draft.
-func RewriteSession(ctx context.Context, source, destination, spool document.PageBackend, generation uint64, validate SessionValidator, edit SessionEdit) (result RewriteResult, failure error) {
+func RewriteSession(ctx context.Context, source, destination, spool document.PageBackend, generation uint64, validate SessionValidator, edit SessionEdit) (RewriteResult, error) {
+	return RewriteSessionWithOptions(ctx, source, destination, spool, generation, validate, edit, SessionRewriteOptions{})
+}
+
+// RewriteSessionWithOptions сохраняет совместимые неизвестные поля и header Extra.
+// ctx управляет I/O; source неизменяем, destination/spool должны быть пустыми.
+// generation=0 выбирает следующий номер header с проверкой переполнения.
+// validate проверяет исходные ссылки; edit заменяет фиксированную metadata;
+// options явно меняет путь/дополнительные поля. Возвращает seal проверенного draft
+// либо ошибку схемы, порчи, ресурса или I/O без публикации destination.
+func RewriteSessionWithOptions(ctx context.Context, source, destination, spool document.PageBackend, generation uint64, validate SessionValidator, edit SessionEdit, options SessionRewriteOptions) (result RewriteResult, failure error) {
 	if ctx == nil || source == nil || destination == nil || spool == nil {
 		return result, document.ErrInvalid
 	}
 	header, err := ReadManifestHeader(ctx, source)
 	if err != nil {
 		return result, err
+	}
+	for tag, data := range options.Fields {
+		if tag <= SessionPreferencesField || len(data) > manifestPayloadBytes {
+			return result, document.ErrInvalid
+		}
+	}
+	if generation == 0 {
+		if header.Generation == math.MaxUint64 {
+			return result, document.ErrOverflow
+		}
+		generation = header.Generation + 1
 	}
 	if generation <= header.Generation {
 		return result, document.ErrStale
@@ -179,7 +257,7 @@ func RewriteSession(ctx context.Context, source, destination, spool document.Pag
 	if err != nil {
 		return result, err
 	}
-	sink := &sessionCopy{writer: writer, spool: spool, edit: edit}
+	sink := &sessionCopy{writer: writer, spool: spool, edit: edit, options: options}
 	result.Source, err = ReadSession(ctx, source, sink, validate)
 	if sink.failure != nil {
 		return result, errors.Join(err, sink.failure)

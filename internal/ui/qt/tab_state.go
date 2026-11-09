@@ -12,19 +12,30 @@ import (
 // Неизвестные line/column показаны как ?, координаты uint64 не проходят через
 // JSON/double. Capabilities передаются отдельным request.Arg0.
 type TabState struct {
-	Title           string
-	Format          document.Format
-	Mode            document.Mode
+	// Styling остаётся видимым в статусе после других действий пользователя.
+	Styling StylingStatus
+	// Title — пользовательский заголовок UTF-8 без NUL, не rich text.
+	Title string
+	// Format — encoding/BOM и EOL только нового ввода.
+	Format document.Format
+	// Mode — показанная проекция авторитетного root.
+	Mode document.Mode
+	// Dirty/ReadOnly отражают модель, а не native undo/флаги Scintilla.
 	Dirty, ReadOnly bool
-	Line, Column    document.Count
+	// Line/Column — позиции от единицы; неизвестные имеют Known=false и Value=0.
+	Line, Column document.Count
 }
 
+// Payload кодирует s в ABI metadata v2: UTF-8 title, uint64 позиции и статус цвета.
+// Возвращает owned byte-срез либо Invalid при неверном формате, координатах,
+// строке/режиме/статусе; native payload handle этим методом не создаётся.
 func (s TabState) Payload() ([]byte, error) {
-	if s.Format.Validate() != nil || !s.Mode.Valid() || s.Line.Validate() != nil || s.Column.Validate() != nil || s.Line.Known && s.Line.Value == 0 || s.Column.Known && s.Column.Value == 0 || s.Mode == document.Browse && !s.ReadOnly || !utf8.ValidString(s.Title) || strings.ContainsRune(s.Title, 0) || len(s.Title) > MaxPayloadBytes-32 {
+	if s.Styling > StyleUnavailable || s.Format.Validate() != nil || !s.Mode.Valid() || s.Line.Validate() != nil || s.Column.Validate() != nil || s.Line.Known && s.Line.Value == 0 || s.Column.Known && s.Column.Value == 0 || s.Mode == document.Browse && !s.ReadOnly || !utf8.ValidString(s.Title) || strings.ContainsRune(s.Title, 0) || len(s.Title) > MaxPayloadBytes-32 {
 		return nil, &Error{Status: Invalid}
 	}
 	data := make([]byte, 32+len(s.Title))
-	binary.LittleEndian.PutUint16(data, 1)
+	binary.LittleEndian.PutUint16(data, 2)
+	data[6] = byte(s.Styling)
 	if s.Dirty {
 		data[2] |= 1
 	}
@@ -77,11 +88,37 @@ func (s TabState) Payload() ([]byte, error) {
 	copy(data[32:], s.Title)
 	return data, nil
 }
+
+// ActionCapability переводит поддержанное действие action в один bit uint64.
+// Возвращает маску либо Invalid для неизвестного действия/сдвига за границу.
 func ActionCapability(action uint64) (uint64, error) {
 	switch action {
-	case SelectAllAction, UndoAction, RedoAction, SaveAction, NewAction, OpenAction, SaveAsAction, CopyAction, CutAction, PasteAction, FindAction, FindNextAction, ReplaceAction, CloseTabAction:
+	case HighlightAction, SelectAllAction, UndoAction, RedoAction, SaveAction, NewAction, OpenAction, SaveAsAction, CopyAction, CutAction, PasteAction, FindAction, FindNextAction, ReplaceAction, CloseTabAction:
 		return uint64(1) << action, nil
 	default:
 		return 0, &Error{Status: Invalid}
 	}
 }
+
+// StylingStatus — сохраняемый в метаданных вкладки исход производной подсветки.
+// Он не является состоянием текста, dirty или истории.
+type StylingStatus uint8
+
+const (
+	// StyleNone — обычный текст без выбранного лексера.
+	StyleNone StylingStatus = iota
+	// StylePending — подготовка полного проверенного baseline вне GUI.
+	StylePending
+	// StyleReady — роли текущего root/window полностью применены.
+	StyleReady
+	// StyleMemory — цвет выключен из-за неподтверждённой памяти.
+	StyleMemory
+	// StyleSlow — цвет выключен после превышения срока лексера.
+	StyleSlow
+	// StyleFailure — лексер/формат cache не удалось обработать безопасно.
+	StyleFailure
+	// StyleStorage — производному кэшу не хватило места или отказал I/O.
+	StyleStorage
+	// StyleUnavailable — цвет выключен после отмены/недоступности worker.
+	StyleUnavailable
+)

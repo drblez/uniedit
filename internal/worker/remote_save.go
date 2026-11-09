@@ -10,6 +10,7 @@ import (
 
 	"git.drblez.ru/drblez/uniedit/internal/platform"
 	"git.drblez.ru/drblez/uniedit/internal/session"
+	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
 type saveStepError struct {
@@ -47,6 +48,8 @@ type RemoteSave struct {
 	options                         platform.SaveOptions
 	createAttempted, closeAttempted bool
 	closeError                      error
+	// version хранит только подтверждённую durable publication metadata.
+	version source.SourceVersion
 }
 type remoteSaveTemp struct{ owner *RemoteSave }
 
@@ -103,6 +106,9 @@ func (d *RemoteDirectory) BeginSave(ctx context.Context, destination string, nam
 func decodeSaveStep(result CallResult, handle, operation uint64) (saveStepReply, error) {
 	var reply saveStepReply
 	if result.Frame.Header.Handle != handle || decodeReply(result.Frame.Payload, &reply) != nil || reply.Publication > platform.SavePublished || reply.Written < 0 || reply.Written > MaxPayloadBytes {
+		return reply, ErrProtocol
+	}
+	if reply.Version != (source.SourceVersion{}) && (reply.Version.Validate() != nil || !reply.Version.HasFullHash) {
 		return reply, ErrProtocol
 	}
 	if reply.Code != "" {
@@ -182,8 +188,29 @@ func (s *RemoteSave) RecordStage(ctx context.Context, stage platform.SaveStage) 
 	if err != nil {
 		return err
 	}
-	_, err = s.call(ctx, SaveStageCommand, payload, 0)
+	reply, err := s.call(ctx, SaveStageCommand, payload, 0)
+	if err == nil && stage == platform.SaveDurable {
+		if reply.Version.Validate() != nil || !reply.Version.HasFullHash {
+			return ErrProtocol
+		}
+		s.version = reply.Version
+	}
 	return err
+}
+
+// PublishedVersion возвращает (version, true) после подтверждения durable stage
+// worker. При отсутствии такого ответа возвращает нулевую version и false.
+// Возврат не выполняет I/O и не заменяет сверку внешней версии перед новым Save.
+func (s *RemoteSave) PublishedVersion() (source.SourceVersion, bool) {
+	if s == nil {
+		return source.SourceVersion{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.version.Validate() != nil {
+		return source.SourceVersion{}, false
+	}
+	return s.version, true
 }
 func (s *RemoteSave) withOptions(ctx context.Context, command string, options platform.SaveOptions) (saveStepReply, error) {
 	if options != s.options {

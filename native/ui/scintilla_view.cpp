@@ -1,8 +1,10 @@
 #include "scintilla_view.h"
 #include "ScintillaEditBase.h"
+#include "actions.h"
 #include "big_file_view.h"
 #include "bridge_internal.h"
 #include "edit_events.h"
+#include "editor_styling.h"
 #include "main_window.h"
 #include <QApplication>
 #include <QClipboard>
@@ -13,6 +15,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QtEndian>
 #include <algorithm>
 #include <limits>
@@ -41,6 +44,7 @@ class Editor final : public ScintillaEditBase {
         setWindowTitle(QStringLiteral("UniEdit"));
         resize(960, 640);
         send(SCI_SETCODEPAGE, SC_CP_UTF8);
+        send(SCI_SETTABWIDTH, 4);
         send(SCI_SETUNDOCOLLECTION, false);
         send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
         lineNumberMargin(this, document->mode);
@@ -51,6 +55,15 @@ class Editor final : public ScintillaEditBase {
         edits_ = std::make_unique<EditEvents>(this, *document, std::move(channel));
     }
     void resolveProposal() { edits_->abortProduction(); }
+    /** paste заимствует clipboard QString, producer владеет ею до End/Abort. */
+    bool paste() { return edits_->proposeText(QApplication::clipboard()->text(), 3); }
+    /** dataDone возвращает кредит только подтверждённой Go порции insert store. */
+    ue_status dataDone(uint64_t seq, uint64_t offset) { return edits_->dataDone(seq, offset); }
+    /** navigateLocal вызывает только базовую навигацию, не повторяя Go action. */
+    void navigateLocal(int key, Qt::KeyboardModifiers modifiers) {
+        QKeyEvent event(QEvent::KeyPress, key, modifiers);
+        ScintillaEditBase::keyPressEvent(&event);
+    }
 
   protected:
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override {
@@ -134,6 +147,10 @@ class Editor final : public ScintillaEditBase {
             action = UE_ACTION_REDO;
         else if (event->matches(QKeySequence::Save))
             action = UE_ACTION_SAVE;
+        else if (event->matches(QKeySequence::Copy))
+            action = UE_ACTION_COPY;
+        else if (event->matches(QKeySequence::Cut))
+            action = UE_ACTION_CUT;
         else if (event->key() == Qt::Key_F2)
             action = UE_ACTION_COMMAND;
         if (action) {
@@ -141,20 +158,32 @@ class Editor final : public ScintillaEditBase {
             event->accept();
             return;
         }
+        const bool navigation = event->key() == Qt::Key_Left || event->key() == Qt::Key_Right ||
+                                event->key() == Qt::Key_Up || event->key() == Qt::Key_Down ||
+                                event->key() == Qt::Key_Home || event->key() == Qt::Key_End ||
+                                event->key() == Qt::Key_PageUp || event->key() == Qt::Key_PageDown;
+        if (navigation) {
+            if (!selectionIntent()) {
+                event->accept();
+                return;
+            }
+            if (document_->mode == UE_WINDOWED) {
+                uint64_t options = uint32_t(event->key());
+                if (event->modifiers() & Qt::ShiftModifier)
+                    options |= uint64_t(1) << 32;
+                if (event->modifiers() & Qt::ControlModifier)
+                    options |= uint64_t(1) << 33;
+                emitNavigation(options);
+                event->accept();
+                return;
+            }
+        }
         if (event->matches(QKeySequence::Paste)) {
             if (!edits_->ready()) {
                 event->accept();
                 return;
             }
             edits_->proposeText(QApplication::clipboard()->text(), 3);
-            event->accept();
-            return;
-        }
-        if (event->matches(QKeySequence::Cut)) {
-            if (edits_->ready()) {
-                send(SCI_COPY);
-                edits_->proposeText(QString(), 4);
-            }
             event->accept();
             return;
         }
@@ -188,6 +217,10 @@ class Editor final : public ScintillaEditBase {
             if (edits_->ready()) {
                 const auto caret = send(SCI_GETCURRENTPOS);
                 if (event->replacementStart() || event->replacementLength()) {
+                    if (!selectionIntent()) {
+                        event->ignore();
+                        return;
+                    }
                     const auto start = send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(caret),
                                             event->replacementStart());
                     const auto end = send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(start),
@@ -227,6 +260,10 @@ class Editor final : public ScintillaEditBase {
             event->ignore();
             return;
         }
+        if (!selectionIntent()) {
+            event->ignore();
+            return;
+        }
         send(SCI_SETEMPTYSELECTION, uptr_t(position));
         if (edits_->proposeText(event->mimeData()->text(), 3))
             event->acceptProposedAction();
@@ -242,21 +279,59 @@ class Editor final : public ScintillaEditBase {
         emitAction(UE_ACTION_CLOSE);
         event->ignore();
     }
+    /** Мышь меняет источник selection intent, даже если offsets совпали с clamp. */
+    void mousePressEvent(QMouseEvent *event) override {
+        if (!selectionIntent()) {
+            event->ignore();
+            return;
+        }
+        ScintillaEditBase::mousePressEvent(event);
+    }
+    /** Drag выделения инвалидирует прежний логический Ctrl+A только при кнопке. */
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (event->buttons() != Qt::NoButton && !selectionIntent()) {
+            event->ignore();
+            return;
+        }
+        ScintillaEditBase::mouseMoveEvent(event);
+    }
+    /** Двойной щелчок тоже является самостоятельным выбором native диапазона. */
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        if (!selectionIntent()) {
+            event->ignore();
+            return;
+        }
+        ScintillaEditBase::mouseDoubleClickEvent(event);
+    }
 
   private:
-    void emitAction(uint64_t action) noexcept {
+    /** selectionIntent не позволяет трактовать пользовательский выбор как clamp Go. */
+    bool selectionIntent() {
+        if (document_->pendingSeq || document_->loading ||
+            document_->selectionSerial == std::numeric_limits<uint64_t>::max())
+            return false;
+        ++document_->selectionSerial;
+        setProperty("uniedit-selection-serial",
+                    QVariant::fromValue<qulonglong>(document_->selectionSerial));
+        return true;
+    }
+    /** emitNavigation передаёт клавишу/Shift/Ctrl владельцу всего root. */
+    void emitNavigation(uint64_t options) noexcept {
         const auto result = guarded([&]() -> ue_status {
-            if (document_->loading || document_->failedProjection)
-                return UE_BUSY;
-            ue_event event{};
-            event.kind = UE_EVENT_ACTION;
-            event.view_handle = document_->handle;
-            event.document_id = document_->documentID;
-            event.revision = document_->projectedRevision;
-            event.window_generation = document_->windowGeneration;
-            event.arg0 = action;
-            return sink_(event);
+            return sendEditorAction(
+                *document_, this,
+                [this, options](ue_event event) {
+                    event.arg1 = options;
+                    return sink_(event);
+                },
+                UE_ACTION_NAVIGATE);
         });
+        if (result != UE_OK)
+            QApplication::beep();
+    }
+    void emitAction(uint64_t action) noexcept {
+        const auto result = guarded(
+            [&]() -> ue_status { return sendEditorAction(*document_, this, sink_, action); });
         // При исчерпании кредита действие не выполняется локально.
         if (result != UE_OK)
             QApplication::beep();
@@ -298,7 +373,17 @@ bool feedUTF8(NativeDocument &document, const QByteArray &bytes) {
 } // namespace
 
 NativeController::NativeController(NativeEventChannel channel)
-    : thread_(QThread::currentThread()), channel_(std::move(channel)) {}
+    : thread_(QThread::currentThread()), channel_(std::move(channel)),
+      clipboard_(std::make_unique<ClipboardTransfer>()) {
+    channel_.editAvailable = [this] { return !editBusy_; };
+    channel_.tryAcquireEdit = [this] {
+        if (editBusy_)
+            return false;
+        editBusy_ = true;
+        return true;
+    };
+    channel_.releaseEdit = [this] { editBusy_ = false; };
+}
 NativeController::~NativeController() {
     for (auto &entry : views_)
         delete entry.second->editor.data();
@@ -330,6 +415,8 @@ ue_status NativeController::syncShell(ue_handle handle) {
     const auto edit = views_.find(handle);
     if (edit != views_.end() && edit->second->editor) {
         const auto &doc = *edit->second;
+        if (doc.replacing)
+            return UE_OK;
         const auto status = shell_->addView(handle, doc.documentID, doc.projectedRevision,
                                             doc.windowGeneration, doc.editor);
         if (status != UE_OK)
@@ -381,7 +468,15 @@ ue_status NativeController::updateTab(const ue_request &request, const QByteArra
     }
     if (request.arg1)
         return UE_INVALID;
-    return shell_->applyState(request.view_handle, request.arg0, payload);
+    const auto status = shell_->applyState(request.view_handle, request.arg0, payload);
+    if (status == UE_OK && edit != views_.end()) {
+        // Меняется только правило нового ввода; существующие mixed EOL не трогаются.
+        const auto ending = static_cast<unsigned char>(payload[4]);
+        edit->second->editor->send(SCI_SETEOLMODE, ending == 1   ? SC_EOL_LF
+                                                   : ending == 2 ? SC_EOL_CRLF
+                                                                 : SC_EOL_CR);
+    }
+    return status;
 }
 
 ue_status NativeController::create(const ue_request &request, ue_event &reply) {
@@ -389,6 +484,22 @@ ue_status NativeController::create(const ue_request &request, ue_event &reply) {
         !request.window_generation || !request.arg0 || !modeValid(request.flags) ||
         request.payload_handle)
         return UE_INVALID;
+    if (request.arg1) {
+        const auto edit = views_.find(request.arg1);
+        const auto browse = browse_.find(request.arg1);
+        if (edit != views_.end()) {
+            const auto &old = *edit->second;
+            if (old.documentID != request.document_id || old.references != 1 || old.loading ||
+                old.pendingSeq || request.expected_revision < old.projectedRevision)
+                return UE_BUSY;
+        } else if (browse != browse_.end()) {
+            const auto &old = *browse->second;
+            if (old.documentID != request.document_id || old.references != 1 || old.loading ||
+                request.expected_revision < old.binding.revision)
+                return UE_BUSY;
+        } else
+            return UE_STALE_HANDLE;
+    }
     auto document = std::make_unique<NativeDocument>();
     document->handle = newHandle();
     if (!document->handle)
@@ -397,6 +508,7 @@ ue_status NativeController::create(const ue_request &request, ue_event &reply) {
     document->projectedRevision = request.expected_revision;
     document->windowGeneration = request.window_generation;
     document->mode = ue_projection(request.flags);
+    document->replacing = request.arg1;
     document->windowMap = {request.arg0, request.expected_revision, request.window_generation, 0};
     // Сначала резервируем registry, затем создаём widget: при bad_alloc нет
     // orphan.
@@ -416,6 +528,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
                                     ue_event &reply) {
     if (QThread::currentThread() != thread_)
         return UE_WRONG_THREAD;
+    if (request.kind == UE_CMD_CLIPBOARD_ABORT)
+        return clipboard_->execute(request, payload);
     if (request.kind == UE_CMD_SET_TAB_STATE)
         return updateTab(request, payload);
     if (request.kind == UE_CMD_CREATE_EDITOR)
@@ -431,6 +545,42 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     auto *editor = document.editor.data();
     if (request.document_id != document.documentID)
         return UE_STALE_HANDLE;
+    if (request.kind == UE_CMD_SWAP_VIEW) {
+        if (!document.replacing || request.arg0 != document.replacing || request.arg1 ||
+            request.flags || !payload.isEmpty() || document.loading || document.failedProjection ||
+            document.pendingSeq || request.expected_revision != document.projectedRevision ||
+            request.window_generation != document.windowGeneration)
+            return UE_STALE_REVISION;
+        const auto oldEdit = views_.find(document.replacing);
+        const auto oldBrowse = browse_.find(document.replacing);
+        QWidget *oldWidget = nullptr;
+        if (oldEdit != views_.end()) {
+            if (oldEdit->second->references != 1 || oldEdit->second->pendingSeq ||
+                oldEdit->second->documentID != document.documentID)
+                return UE_BUSY;
+            oldWidget = oldEdit->second->editor;
+        } else if (oldBrowse != browse_.end()) {
+            if (oldBrowse->second->references != 1 ||
+                oldBrowse->second->documentID != document.documentID)
+                return UE_BUSY;
+            oldWidget = oldBrowse->second->widget;
+        } else
+            return UE_STALE_HANDLE;
+        if (shell_) {
+            const auto status =
+                shell_->replaceView(document.replacing, document.handle, document.documentID,
+                                    document.projectedRevision, document.windowGeneration, editor);
+            if (status != UE_OK)
+                return status;
+        }
+        delete oldWidget;
+        if (oldEdit != views_.end())
+            views_.erase(oldEdit);
+        if (oldBrowse != browse_.end())
+            browse_.erase(oldBrowse);
+        document.replacing = 0;
+        return UE_OK;
+    }
     if (request.kind == UE_CMD_ACCEPT_EDIT) {
         if (!document.pendingSeq || request.arg0 != document.pendingSeq || !request.arg1 ||
             document.loading || document.failedProjection || !document.provisionalEdit)
@@ -464,15 +614,15 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
             return UE_STALE_REVISION;
         if (document.pendingSeq)
             return UE_BUSY;
-        // Новая Scintilla Document освобождает ёмкость старого gap buffer.
-        const auto native = editor->send(SCI_CREATEDOCUMENT);
-        if (!native)
-            return UE_RESOURCE;
-        editor->send(SCI_SETDOCPOINTER, 0, native);
-        editor->send(SCI_RELEASEDOCUMENT, 0, native);
-        editor->send(SCI_SETUNDOCOLLECTION, false);
-        editor->send(SCI_SETCODEPAGE, SC_CP_UTF8);
-        editor->send(SCI_SETREADONLY, true);
+        // Невидимая Scintilla держит следующую Document. Старый текст и его
+        // scroll/selection остаются нетронутыми, включая malformed/отменённый draft.
+        auto draft = std::make_unique<ScintillaEditBase>(editor);
+        draft->hide();
+        draft->send(SCI_SETUNDOCOLLECTION, false);
+        draft->send(SCI_SETCODEPAGE, SC_CP_UTF8);
+        draft->send(SCI_SETREADONLY, false);
+        delete document.draftEditor.data();
+        document.draftEditor = draft.release();
         document.loading = true;
         document.failedProjection = false;
         document.inputEnabled = false;
@@ -480,7 +630,6 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         document.staged = {request.arg0, request.expected_revision, request.window_generation,
                            request.arg1};
         document.stagedMode = ue_projection(request.flags);
-        editor->send(SCI_SETMARGINWIDTHN, 0, document.stagedMode == UE_FULL ? 72 : 0);
         document.loaded = 0;
         document.utf8Remaining = 0;
         document.utf8Low = 0x80;
@@ -491,41 +640,75 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     if (request.expected_revision != binding.revision ||
         request.window_generation != binding.generation)
         return UE_STALE_REVISION;
+    if (request.kind == UE_CMD_EDIT_DATA_DONE) {
+        if (!payload.isEmpty())
+            return UE_INVALID;
+        return static_cast<Editor *>(editor)->dataDone(request.arg0, request.arg1);
+    }
     if (request.kind == UE_CMD_APPEND_PROJECTION) {
-        if (!document.loading || document.failedProjection || request.arg0 != document.loaded ||
+        if (!document.loading || document.failedProjection || !document.draftEditor ||
+            request.arg0 != document.loaded ||
             uint64_t(payload.size()) > document.staged.length - document.loaded)
             return UE_INVALID;
         if (!feedUTF8(document, payload)) {
             document.failedProjection = true;
             return UE_INVALID;
         }
-        document.programmatic = true;
+        auto *draft = document.draftEditor.data();
         const auto result = guarded([&]() -> ue_status {
-            editor->send(SCI_SETREADONLY, false);
-            editor->sends(SCI_ADDTEXT, uptr_t(payload.size()), payload.constData());
+            draft->sends(SCI_ADDTEXT, uptr_t(payload.size()), payload.constData());
             return UE_OK;
         });
-        editor->send(SCI_SETREADONLY, true);
-        document.programmatic = false;
         if (result != UE_OK ||
-            uint64_t(editor->send(SCI_GETLENGTH)) != document.loaded + uint64_t(payload.size())) {
+            uint64_t(draft->send(SCI_GETLENGTH)) != document.loaded + uint64_t(payload.size())) {
             document.failedProjection = true;
             return result == UE_OK ? UE_RESOURCE : result;
         }
         document.loaded += uint64_t(payload.size());
         return UE_OK;
     }
-    if (request.kind == UE_CMD_FINISH_PROJECTION) {
-        if (!document.loading || document.failedProjection || document.utf8Remaining ||
-            document.loaded != document.staged.length)
+    if (request.kind == UE_CMD_FINISH_PROJECTION ||
+        request.kind == UE_CMD_FINISH_PROJECTION_STATE) {
+        if (!document.loading || document.failedProjection || !document.draftEditor ||
+            document.utf8Remaining || document.loaded != document.staged.length)
             return UE_INVALID;
+        uint64_t anchor = 0, caret = 0, viewport = 0, xOffset = 0;
+        if (request.kind == UE_CMD_FINISH_PROJECTION_STATE) {
+            if (payload.size() != 32 || request.arg0 > 1)
+                return UE_INVALID;
+            anchor = qFromLittleEndian<quint64>(payload.constData());
+            caret = qFromLittleEndian<quint64>(payload.constData() + 8);
+            viewport = qFromLittleEndian<quint64>(payload.constData() + 16);
+            xOffset = qFromLittleEndian<quint64>(payload.constData() + 24);
+            if (anchor > binding.length || caret > binding.length || viewport > binding.length ||
+                xOffset > uint64_t(std::numeric_limits<int>::max()))
+                return UE_INVALID;
+        }
+        auto *draft = document.draftEditor.data();
+        for (const auto position : {anchor, caret, viewport}) {
+            if (position < binding.length &&
+                uint64_t(draft->send(SCI_POSITIONBEFORE, position + 1)) != position)
+                return UE_INVALID;
+        }
+        // Pointer, binding и видимые координаты публикуются одним GUI callback.
+        // После этого QObject draft освобождает лишь свою reference новой Document.
+        document.programmatic = true;
+        editor->send(SCI_SETDOCPOINTER, 0, draft->send(SCI_GETDOCPOINTER));
+        editor->send(SCI_SETREADONLY, true);
         document.windowMap = document.staged;
         document.mode = document.stagedMode;
         document.projectedRevision = binding.revision;
         document.windowGeneration = binding.generation;
         document.loading = false;
+        document.inputEnabled = request.kind == UE_CMD_FINISH_PROJECTION_STATE && request.arg0 == 1;
         editor->send(SCI_EMPTYUNDOBUFFER);
         lineNumberMargin(editor, document.mode);
+        editor->send(SCI_SETSEL, anchor, caret);
+        const auto line = editor->send(SCI_LINEFROMPOSITION, viewport);
+        editor->send(SCI_SETFIRSTVISIBLELINE, editor->send(SCI_VISIBLEFROMDOCLINE, line));
+        editor->send(SCI_SETXOFFSET, xOffset);
+        document.programmatic = false;
+        delete document.draftEditor.data();
         reply.arg0 = document.lastNativeSeq;
         return UE_OK;
     }
@@ -561,6 +744,48 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     }
     if (document.loading || document.failedProjection || document.pendingSeq)
         return UE_BUSY;
+    if (request.kind == UE_CMD_STYLE_PALETTE) {
+        StylePalette palette;
+        const auto status = decodePalette(payload, palette);
+        return status == UE_OK ? applyEditorPalette(editor, palette) : status;
+    }
+    if (request.kind == UE_CMD_STYLE_ROLES)
+        return applyEditorRoles(editor, request.arg0, payload, binding.length);
+    if (request.kind == UE_CMD_STYLE_FOLDS)
+        return applyEditorFolds(editor, request.arg0, payload);
+    if (request.kind >= UE_CMD_CLIPBOARD_BEGIN && request.kind <= UE_CMD_CLIPBOARD_COMMIT)
+        return clipboard_->execute(request, payload);
+    if (request.kind == UE_CMD_CAPTURE_VIEW) {
+        reply.arg0 = document.selectionSerial;
+        return captureEditorState(editor, reply.payload_handle);
+    }
+    if (request.kind == UE_CMD_NAVIGATE_LOCAL) {
+        const auto key = int(request.arg0);
+        if (request.arg1 & ~uint64_t(3) ||
+            !(key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up ||
+              key == Qt::Key_Down || key == Qt::Key_Home || key == Qt::Key_End ||
+              key == Qt::Key_PageUp || key == Qt::Key_PageDown))
+            return UE_INVALID;
+        Qt::KeyboardModifiers modifiers;
+        if (request.arg1 & 1)
+            modifiers |= Qt::ShiftModifier;
+        if (request.arg1 & 2)
+            modifiers |= Qt::ControlModifier;
+        static_cast<Editor *>(editor)->navigateLocal(key, modifiers);
+        reply.arg0 = document.selectionSerial;
+        return captureEditorState(editor, reply.payload_handle);
+    }
+    if (request.kind == UE_CMD_SCROLL_VIEW) {
+        if (request.arg0 > binding.length || !nativeRange(request.arg0) ||
+            request.arg1 > uint64_t(std::numeric_limits<int>::max()))
+            return UE_INVALID;
+        const auto line = editor->send(SCI_LINEFROMPOSITION, request.arg0);
+        editor->send(SCI_SETFIRSTVISIBLELINE, editor->send(SCI_VISIBLEFROMDOCLINE, line));
+        editor->send(SCI_SETXOFFSET, request.arg1);
+        return UE_OK;
+    }
+    if (request.kind == UE_CMD_PASTE)
+        return static_cast<Editor *>(editor)->paste() ? UE_OK : UE_BUSY;
     if (request.kind == UE_CMD_SET_INPUT) {
         if (request.arg0 > 1)
             return UE_INVALID;
@@ -586,6 +811,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         return UE_OK;
     }
     if (request.kind == UE_CMD_SHOW_VIEW) {
+        if (document.replacing)
+            return UE_BUSY;
         editor->show();
         return UE_OK;
     }
@@ -649,6 +876,39 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
     if (binding.revision != request.expected_revision ||
         binding.generation != request.window_generation)
         return UE_STALE_REVISION;
+    if (request.kind == UE_CMD_APPEND_FRAGMENTS) {
+        if (!document.loading || payload.isEmpty())
+            return UE_INVALID;
+        // Сначала проверяем framing всего пакета. Ни при каком отказе draft
+        // не заменяет показанную страницу; Finish требует точной полной длины.
+        qsizetype at = 0;
+        while (at < payload.size()) {
+            if (payload.size() - at < 4)
+                return UE_INVALID;
+            const auto size = qFromLittleEndian<quint32>(payload.constData() + at);
+            at += 4;
+            if (size < 25 || size > 65536 + 24 || size > uint64_t(payload.size() - at))
+                return UE_INVALID;
+            at += size;
+        }
+        at = 0;
+        while (at < payload.size()) {
+            const auto size = qFromLittleEndian<quint32>(payload.constData() + at);
+            at += 4;
+            const auto *bytes = payload.constData() + at;
+            const auto line = qFromLittleEndian<quint64>(bytes),
+                       offset = qFromLittleEndian<quint64>(bytes + 8),
+                       flags = qFromLittleEndian<quint64>(bytes + 16);
+            if (offset > binding.length || uint64_t(size - 24) > binding.length - offset)
+                return UE_INVALID;
+            const auto status = widget->appendFragment(
+                line, offset, flags, QByteArray::fromRawData(bytes + 24, size - 24));
+            if (status != UE_OK)
+                return status;
+            at += size;
+        }
+        return UE_OK;
+    }
     if (request.kind == UE_CMD_APPEND_FRAGMENT) {
         if (!document.loading || payload.size() < 25 || payload.size() > 65536 + 24)
             return UE_INVALID;
@@ -664,7 +924,7 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
                                       QByteArray::fromRawData(bytes + 24, payload.size() - 24));
     }
     if (request.kind == UE_CMD_FINISH_PAGE) {
-        if (!document.loading || widget->textLength() != binding.length)
+        if (!document.loading || widget->stagedLength() != binding.length)
             return UE_INVALID;
         const auto status = widget->finishPage();
         if (status != UE_OK)
@@ -694,6 +954,13 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
     }
     if (document.loading)
         return UE_BUSY;
+    if (request.kind == UE_CMD_STYLE_PALETTE) {
+        StylePalette palette;
+        const auto status = decodePalette(payload, palette);
+        return status == UE_OK ? widget->applyPalette(palette) : status;
+    }
+    if (request.kind == UE_CMD_STYLE_ROLES)
+        return widget->applyRoles(request.arg0, payload);
     if (request.kind == UE_CMD_SHOW_VIEW) {
         widget->show();
         return UE_OK;

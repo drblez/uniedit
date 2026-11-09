@@ -64,6 +64,12 @@ def main() -> int:
                            "UNIEDIT_LIB_DIR=" + str(output / "lib"), "CONFIG+=debug", "CONFIG-=release"]
                 if args.sanitizer != "none":
                     command.append("UNIEDIT_SANITIZER=" + args.sanitizer)
+                    # Общие инструментированные bridge objects имеют одинаковые
+                    # флаги во всех suites. Повторно используем их, сохраняя отдельный
+                    # test object/binary и отчёт для каждого набора.
+                    common = output / "native-tests" / args.sanitizer / "shared-objects"
+                    common.mkdir(parents=True, exist_ok=True)
+                    command.append("OBJECTS_DIR=" + str(common))
                 subprocess.run(command, cwd=work, check=True, timeout=60)
                 subprocess.run([make, "-s", "-j2"], cwd=work, check=True, timeout=600)
                 binary = work / ("uniedit-native-test.exe" if os.name == "nt" else "uniedit-native-test")

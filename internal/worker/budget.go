@@ -81,6 +81,9 @@ type MemorySnapshot struct {
 }
 
 type BudgetConfig struct {
+	// MaxAllocationBytes ограничивает дополнительный peak одной операции; ноль
+	// использует весь безопасный доступный бюджет ОС. Это лимит RAM, не файла/root.
+	MaxAllocationBytes   uint64
 	OSReserveBytes       uint64
 	PriorityReserveBytes uint64
 	BrowseRSSBytes       uint64
@@ -149,6 +152,9 @@ func (governor *MemoryGovernor) Reserve(ctx context.Context, role Role, profile 
 	}
 	governor.mu.Lock()
 	defer governor.mu.Unlock()
+	if governor.config.MaxAllocationBytes != 0 && bytes > governor.config.MaxAllocationBytes {
+		return nil, ErrNoMemory
+	}
 	memory := governor.memory
 	if memory.ObservedAt.IsZero() || now.Before(memory.ObservedAt) || now.Sub(memory.ObservedAt) > governor.config.MaxSnapshotAge {
 		return nil, ErrStaleMemory
@@ -265,4 +271,14 @@ func (lease *MemoryLease) Release() {
 		governor.reserved -= claim.bytes
 		delete(governor.pending, lease.id)
 	}
+}
+
+// SetMaxAllocation ограничивает дополнительный peak будущих Reserve значением
+// bytes; ноль возвращает политику безопасной доступной памяти ОС. Уже выданные
+// leases сохраняют учёт до Release. Метод не выделяет память и не ограничивает
+// размер документа, поэтому изменение бюджета не уничтожает root или undo.
+func (governor *MemoryGovernor) SetMaxAllocation(bytes uint64) {
+	governor.mu.Lock()
+	defer governor.mu.Unlock()
+	governor.config.MaxAllocationBytes = bytes
 }

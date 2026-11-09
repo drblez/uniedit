@@ -1,5 +1,8 @@
 #include "main_window.h"
+#include "ScintillaEditBase.h"
+#include "actions.h"
 #include "bridge_internal.h"
+#include "dialogs.h"
 #include "file_dialog.h"
 #include <QAction>
 #include <QApplication>
@@ -10,6 +13,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMimeData>
+#include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStringDecoder>
 #include <QTabWidget>
@@ -33,6 +37,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     setWindowTitle(QStringLiteral("UniEdit"));
     setAcceptDrops(true);
     files_ = new FileDialog(this, sink_);
+    dialogs_ = new Dialogs(this, sink_);
     resize(1100, 760);
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName(QStringLiteral("document-tabs"));
@@ -49,6 +54,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     auto *file = menuBar()->addMenu(QStringLiteral("Файл"));
     action(file, UE_ACTION_NEW, QStringLiteral("Новый"), QKeySequence::New);
     action(file, UE_ACTION_OPEN, QStringLiteral("Открыть…"), QKeySequence::Open);
+    action(file, UE_ACTION_OPEN_ENCODING, QStringLiteral("Открыть с кодировкой…"), QKeySequence());
     action(file, UE_ACTION_SAVE, QStringLiteral("Сохранить"), QKeySequence::Save);
     action(file, UE_ACTION_SAVE_AS, QStringLiteral("Сохранить как…"), QKeySequence::SaveAs);
     file->addSeparator();
@@ -62,10 +68,13 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     action(edit, UE_ACTION_COPY, QStringLiteral("Копировать"), QKeySequence::Copy);
     action(edit, UE_ACTION_PASTE, QStringLiteral("Вставить"), QKeySequence::Paste);
     action(edit, UE_ACTION_SELECT_ALL, QStringLiteral("Выделить всё"), QKeySequence::SelectAll);
+    action(edit, UE_ACTION_CANCEL, QStringLiteral("Отменить операцию"),
+           QKeySequence(Qt::Key_Escape));
     auto *search = menuBar()->addMenu(QStringLiteral("Поиск"));
     action(search, UE_ACTION_FIND, QStringLiteral("Найти…"), QKeySequence::Find);
     action(search, UE_ACTION_FIND_NEXT, QStringLiteral("Найти далее"), QKeySequence::FindNext);
     action(search, UE_ACTION_REPLACE, QStringLiteral("Заменить…"), QKeySequence::Replace);
+    action(search, UE_ACTION_HIGHLIGHT, QStringLiteral("Обновить подсветку"), QKeySequence());
     auto *toolbar = addToolBar(QStringLiteral("Основные действия"));
     toolbar->setObjectName(QStringLiteral("main-toolbar"));
     for (auto id : {UE_ACTION_NEW, UE_ACTION_OPEN, UE_ACTION_SAVE, UE_ACTION_UNDO, UE_ACTION_REDO,
@@ -88,6 +97,10 @@ MainWindow::~MainWindow() {
             QObject::disconnect(entry.second.widget, nullptr, this, nullptr);
     QObject::disconnect(tabs_, nullptr, this, nullptr);
 }
+ue_status MainWindow::dialog(const ue_request &request, const QByteArray &payload) {
+    return dialogs_->open(request, payload);
+}
+void MainWindow::cancelDialog() { dialogs_->cancel(); }
 QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
                             const QKeySequence &key) {
     auto *item = menu->addAction(title);
@@ -106,7 +119,8 @@ void MainWindow::send(uint64_t id, ue_handle handle) noexcept {
         ue_event event{};
         event.kind = UE_EVENT_ACTION;
         event.arg0 = id;
-        if (id != UE_ACTION_CLOSE && id != UE_ACTION_NEW && id != UE_ACTION_OPEN) {
+        if (id != UE_ACTION_CLOSE && id != UE_ACTION_NEW && id != UE_ACTION_OPEN &&
+            id != UE_ACTION_OPEN_ENCODING && (id != UE_ACTION_CANCEL || active())) {
             if (!handle)
                 handle = active();
             const auto found = views_.find(handle);
@@ -117,8 +131,17 @@ void MainWindow::send(uint64_t id, ue_handle handle) noexcept {
             event.document_id = tab.document;
             event.revision = tab.revision;
             event.window_generation = tab.generation;
+            event.request_id = tab.widget->property("uniedit-selection-serial").toULongLong();
+            if (auto *editor = qobject_cast<ScintillaEditBase *>(tab.widget.data())) {
+                const auto status = captureEditorState(editor, event.payload_handle);
+                if (status != UE_OK)
+                    return status;
+            }
         }
-        return sink_(event);
+        const auto status = sink_(event);
+        if (status != UE_OK && event.payload_handle)
+            ue_payload_free(event.payload_handle);
+        return status;
     });
     if (status != UE_OK)
         QApplication::beep();
@@ -239,6 +262,8 @@ ue_status MainWindow::addView(ue_handle handle, uint64_t document, uint64_t revi
     views_.emplace(handle, std::move(tab));
     widget->setProperty("uniedit-view", QVariant::fromValue<qulonglong>(handle));
     widget->installEventFilter(this);
+    if (auto *editor = qobject_cast<ScintillaEditBase *>(widget))
+        connect(editor, &ScintillaEditBase::updateUi, this, [this] { refresh(); });
     for (auto *child : widget->findChildren<QWidget *>())
         child->installEventFilter(this);
     connect(widget, &QObject::destroyed, this, [this, handle] { removeView(handle); });
@@ -257,6 +282,45 @@ void MainWindow::removeView(ue_handle handle) {
         tabs_->removeTab(index);
     refresh();
 }
+ue_status MainWindow::replaceView(ue_handle oldHandle, ue_handle handle, uint64_t document,
+                                  uint64_t revision, uint64_t generation, QWidget *widget) {
+    const auto found = views_.find(oldHandle);
+    if (found == views_.end() || found->second.document != document || views_.count(handle))
+        return UE_STALE_HANDLE;
+    if (!handle || !revision || !generation || !widget)
+        return UE_INVALID;
+    // tab переносит только UI metadata; blocker скрывает промежуточные сигналы.
+    Tab tab = found->second;
+    const int index = tabs_->indexOf(tab.widget);
+    if (index < 0)
+        return UE_STALE_HANDLE;
+    auto *current = tabs_->currentWidget();
+    const bool active = current == tab.widget;
+    tab.widget = widget;
+    tab.revision = revision;
+    tab.generation = generation;
+    views_.emplace(handle, std::move(tab));
+    widget->setProperty("uniedit-view", QVariant::fromValue<qulonglong>(handle));
+    widget->installEventFilter(this);
+    if (auto *editor = qobject_cast<ScintillaEditBase *>(widget))
+        connect(editor, &ScintillaEditBase::updateUi, this, [this] { refresh(); });
+    for (auto *child : widget->findChildren<QWidget *>())
+        child->installEventFilter(this);
+    connect(widget, &QObject::destroyed, this, [this, handle] { removeView(handle); });
+    {
+        QSignalBlocker blocker(tabs_);
+        const auto title = tabs_->tabText(index);
+        tabs_->insertTab(index, widget, title);
+        tabs_->removeTab(index + 1);
+        if (active)
+            tabs_->setCurrentWidget(widget);
+        else if (current)
+            tabs_->setCurrentWidget(current);
+    }
+    views_.erase(oldHandle);
+    refresh();
+    return UE_OK;
+}
 void MainWindow::bindView(ue_handle handle, uint64_t revision, uint64_t generation) {
     const auto found = views_.find(handle);
     if (found == views_.end())
@@ -270,7 +334,8 @@ void MainWindow::activateView(ue_handle handle) {
         tabs_->setCurrentWidget(found->second.widget);
 }
 ue_status MainWindow::globalActions(uint64_t capabilities) {
-    if (capabilities & ~(bit(UE_ACTION_NEW) | bit(UE_ACTION_OPEN)))
+    if (capabilities & ~(bit(UE_ACTION_NEW) | bit(UE_ACTION_OPEN) | bit(UE_ACTION_OPEN_ENCODING) |
+                         bit(UE_ACTION_CANCEL)))
         return UE_INVALID;
     global_ = capabilities;
     refresh();
@@ -281,12 +346,14 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
     const auto found = views_.find(handle);
     if (found == views_.end())
         return UE_STALE_HANDLE;
-    if (payload.size() < 32 || qFromLittleEndian<quint16>(payload.constData()) != 1)
+    if (payload.size() < 32 || (qFromLittleEndian<quint16>(payload.constData()) != 1 &&
+                                qFromLittleEndian<quint16>(payload.constData()) != 2))
         return UE_INVALID;
     const auto *p = reinterpret_cast<const unsigned char *>(payload.constData());
     const auto flags = p[2], encoding = p[3], eol = p[4], mode = p[5];
     if ((flags & ~31) || encoding < 1 || encoding > 7 || eol < 1 || eol > 3 || mode < 1 ||
-        mode > 3 || p[6] || p[7])
+        mode > 3 || p[6] > 7 || (qFromLittleEndian<quint16>(payload.constData()) == 1 && p[6]) ||
+        p[7])
         return UE_INVALID;
     if (((flags & 16) && encoding > 3) || ((encoding == 2 || encoding == 3) && !(flags & 16)) ||
         (mode == 1 && !(flags & 2)))
@@ -311,6 +378,8 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
         return UE_INVALID;
     auto next = found->second;
     next.title = title.isEmpty() ? QStringLiteral("Без имени") : title;
+    next.styling = p[6];
+    next.nativePosition = mode == 2 && !(flags & (4 | 8));
     next.dirty = flags & 1;
     next.readOnly = flags & 2;
     next.capabilities = capabilities;
@@ -349,8 +418,25 @@ void MainWindow::refresh() {
     }
     format_->setText(tab ? tab->encoding + QStringLiteral("  ") + tab->eol : QString());
     position_->setText(tab ? tab->position : QString());
+    if (tab && tab->nativePosition) {
+        if (auto *editor = qobject_cast<ScintillaEditBase *>(tab->widget.data())) {
+            const auto caret = editor->send(SCI_GETCURRENTPOS);
+            position_->setText(QStringLiteral("Стр.: %1  Стлб.: %2")
+                                   .arg(qulonglong(editor->send(SCI_LINEFROMPOSITION, caret) + 1))
+                                   .arg(qulonglong(editor->send(SCI_GETCOLUMN, caret) + 1)));
+        }
+    }
+    const QString styles[]{QString(),
+                           QStringLiteral(" • Подсветка: подготовка"),
+                           QStringLiteral(" • Подсветка: готова"),
+                           QStringLiteral(" • Цвет выключен: память"),
+                           QStringLiteral(" • Цвет выключен: медленный лексер"),
+                           QStringLiteral(" • Цвет выключен: ошибка лексера"),
+                           QStringLiteral(" • Цвет выключен: ошибка кэша"),
+                           QStringLiteral(" • Цвет выключен: worker недоступен")};
     mode_->setText(tab ? tab->mode +
-                             (tab->readOnly ? QStringLiteral(" • Только чтение") : QString())
+                             (tab->readOnly ? QStringLiteral(" • Только чтение") : QString()) +
+                             styles[tab->styling]
                        : QString());
     setWindowTitle(tab ? tab->title + (tab->dirty ? QStringLiteral(" *") : QString()) +
                              QStringLiteral(" — UniEdit")

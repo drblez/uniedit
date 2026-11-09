@@ -20,7 +20,7 @@ func PrepareTransaction(ctx context.Context, document *Document, root *Root, spa
 		return nil, ErrInvalid
 	}
 	state := document.Snapshot()
-	if state.Mode == Browse {
+	if state.Mode == Browse || document.IsReadOnly() {
 		return nil, ErrReadOnly
 	}
 	if state.RootID != root.ID() || state.Format != root.Format() {
@@ -113,7 +113,7 @@ func publishDocumentHistory(ctx context.Context, document *Document, history *Hi
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if document.state.Mode == Browse {
+	if document.state.Mode == Browse || document.readOnly {
 		return ErrReadOnly
 	}
 	if history.state.Ref != draft.before.Ref || document.state.RootID != RootID(draft.before.Snapshot.Root.ID) || document.state.Revision != draft.before.Snapshot.Revision || document.state.HistoryID != draft.before.Snapshot.ID {
@@ -341,6 +341,11 @@ func (r *Root) splitPosition(ctx context.Context, pos DocPosition, boundary Boun
 		prefix.Length = pos.Offset
 		if prefix.Length != piece.Length {
 			prefix.UTF8Bytes = Count{}
+			// У уже проверенного UTF-8 raw length равна UTF-8 length. Сохранение
+			// точного агрегата предотвращает обход всего префикса на каждую клавишу.
+			if piece.Encoding == UTF8 && piece.UTF8Bytes.Known {
+				prefix.UTF8Bytes = Count{Known: true, Value: prefix.Length}
+			}
 			prefix.LineBreaks = Count{}
 		}
 		left, err = r.join(ctx, left, prefix, emptyLink())
@@ -354,6 +359,9 @@ func (r *Root) splitPosition(ctx context.Context, pos DocPosition, boundary Boun
 		suffix.Length -= pos.Offset
 		if suffix.Length != piece.Length {
 			suffix.UTF8Bytes = Count{}
+			if piece.Encoding == UTF8 && piece.UTF8Bytes.Known {
+				suffix.UTF8Bytes = Count{Known: true, Value: suffix.Length}
+			}
 			suffix.LineBreaks = Count{}
 		}
 		right, err = r.join(ctx, emptyLink(), suffix, right)

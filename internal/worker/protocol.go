@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	IPCMajor        = 1
-	IPCMinor        = 0
+	IPCMajor = 1
+	// IPCMinor=2 требует paired helper с PublishedVersion и capabilities
+	// RemoveCache/SyncCacheDirectory. Точное совпадение исключает старый strict codec.
+	IPCMinor        = 2
 	MaxHeaderBytes  = 64 << 10
 	wireHeaderBytes = 20
 )

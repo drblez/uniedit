@@ -134,3 +134,39 @@ func (o *OpenDocuments) Forget(id document.DocumentID) error {
 	delete(o.identities, ticket.source.Version.Identity)
 	return nil
 }
+
+// AllocateID резервирует новый ненулевой ID для буфера или привязки Save As.
+// Возвращает уникальное значение в этом индексе либо ошибку переполнения.
+func (o *OpenDocuments) AllocateID() (uint64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.next == math.MaxUint64 {
+		return 0, document.ErrOverflow
+	}
+	o.next++
+	return o.next, nil
+}
+
+// RebindSource обновляет identity после собственного Save; file — проверенная
+// версия опубликованного файла, id — существующий документ. Конфликт с другой
+// вкладкой отклоняется без удаления прежней записи. Буфер без источника допускается.
+func (o *OpenDocuments) RebindSource(id document.DocumentID, file source.FileSource) error {
+	if id == 0 || file.ID == 0 || file.Version.Validate() != nil {
+		return ErrInvalid
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if other := o.identities[file.Version.Identity]; other != nil && other.document != id {
+		return document.ErrBusy
+	}
+	ticket := o.documents[id]
+	if ticket == nil {
+		ticket = &OpenTicket{owner: o, document: id, done: true}
+		o.documents[id] = ticket
+	} else {
+		delete(o.identities, ticket.source.Version.Identity)
+	}
+	ticket.source = file
+	o.identities[file.Version.Identity] = ticket
+	return nil
+}

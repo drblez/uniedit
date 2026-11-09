@@ -31,46 +31,68 @@ const (
 	Empty         Status = C.UE_EMPTY
 )
 const (
-	MaxPayloadBytes         = C.UE_MAX_PAYLOAD_BYTES
-	QueueCapacity           = C.UE_QUEUE_CAPACITY
-	BarrierCommand          = C.UE_CMD_BARRIER
-	Acknowledged            = C.UE_EVENT_ACK
-	CreateEditorCommand     = C.UE_CMD_CREATE_EDITOR
-	BeginProjectionCommand  = C.UE_CMD_BEGIN_PROJECTION
-	AppendProjectionCommand = C.UE_CMD_APPEND_PROJECTION
-	FinishProjectionCommand = C.UE_CMD_FINISH_PROJECTION
-	SetSelectionCommand     = C.UE_CMD_SET_SELECTION
-	RetainViewCommand       = C.UE_CMD_RETAIN_VIEW
-	ReleaseViewCommand      = C.UE_CMD_RELEASE_VIEW
-	DisposeViewCommand      = C.UE_CMD_DISPOSE_VIEW
-	ShowViewCommand         = C.UE_CMD_SHOW_VIEW
-	SetInputCommand         = C.UE_CMD_SET_INPUT
-	ResolveEditCommand      = C.UE_CMD_RESOLVE_EDIT
-	EditBeginEvent          = C.UE_EVENT_EDIT_BEGIN
-	EditDataEvent           = C.UE_EVENT_EDIT_DATA
-	EditEndEvent            = C.UE_EVENT_EDIT_END
-	CreateBrowseCommand     = C.UE_CMD_CREATE_BROWSE
-	BeginPageCommand        = C.UE_CMD_BEGIN_PAGE
-	AppendFragmentCommand   = C.UE_CMD_APPEND_FRAGMENT
-	FinishPageCommand       = C.UE_CMD_FINISH_PAGE
-	AcceptEditCommand       = C.UE_CMD_ACCEPT_EDIT
-	SetTabStateCommand      = C.UE_CMD_SET_TAB_STATE
-	GlobalActionsCommand    = C.UE_CMD_GLOBAL_ACTIONS
-	OpenDialogCommand       = C.UE_CMD_OPEN_DIALOG
-	NoticeCommand           = C.UE_CMD_NOTICE
-	OpenPathDoneCommand     = C.UE_CMD_OPEN_PATH_DONE
-	CancelOpenCommand       = C.UE_CMD_CANCEL_OPEN
-	OpenPathEvent           = C.UE_EVENT_OPEN_PATH
-	NewAction               = C.UE_ACTION_NEW
-	OpenAction              = C.UE_ACTION_OPEN
-	SaveAsAction            = C.UE_ACTION_SAVE_AS
-	CopyAction              = C.UE_ACTION_COPY
-	CutAction               = C.UE_ACTION_CUT
-	PasteAction             = C.UE_ACTION_PASTE
-	FindAction              = C.UE_ACTION_FIND
-	FindNextAction          = C.UE_ACTION_FIND_NEXT
-	ReplaceAction           = C.UE_ACTION_REPLACE
-	CloseTabAction          = C.UE_ACTION_CLOSE_TAB
+	MaxPayloadBytes              = C.UE_MAX_PAYLOAD_BYTES
+	QueueCapacity                = C.UE_QUEUE_CAPACITY
+	BarrierCommand               = C.UE_CMD_BARRIER
+	Acknowledged                 = C.UE_EVENT_ACK
+	CreateEditorCommand          = C.UE_CMD_CREATE_EDITOR
+	BeginProjectionCommand       = C.UE_CMD_BEGIN_PROJECTION
+	AppendProjectionCommand      = C.UE_CMD_APPEND_PROJECTION
+	FinishProjectionCommand      = C.UE_CMD_FINISH_PROJECTION
+	SetSelectionCommand          = C.UE_CMD_SET_SELECTION
+	RetainViewCommand            = C.UE_CMD_RETAIN_VIEW
+	ReleaseViewCommand           = C.UE_CMD_RELEASE_VIEW
+	DisposeViewCommand           = C.UE_CMD_DISPOSE_VIEW
+	ShowViewCommand              = C.UE_CMD_SHOW_VIEW
+	SetInputCommand              = C.UE_CMD_SET_INPUT
+	ResolveEditCommand           = C.UE_CMD_RESOLVE_EDIT
+	EditBeginEvent               = C.UE_EVENT_EDIT_BEGIN
+	EditDataEvent                = C.UE_EVENT_EDIT_DATA
+	EditEndEvent                 = C.UE_EVENT_EDIT_END
+	CreateBrowseCommand          = C.UE_CMD_CREATE_BROWSE
+	BeginPageCommand             = C.UE_CMD_BEGIN_PAGE
+	AppendFragmentCommand        = C.UE_CMD_APPEND_FRAGMENT
+	AppendFragmentsCommand       = C.UE_CMD_APPEND_FRAGMENTS
+	FinishProjectionStateCommand = C.UE_CMD_FINISH_PROJECTION_STATE
+	FinishPageCommand            = C.UE_CMD_FINISH_PAGE
+	AcceptEditCommand            = C.UE_CMD_ACCEPT_EDIT
+	SetTabStateCommand           = C.UE_CMD_SET_TAB_STATE
+	GlobalActionsCommand         = C.UE_CMD_GLOBAL_ACTIONS
+	OpenDialogCommand            = C.UE_CMD_OPEN_DIALOG
+	NoticeCommand                = C.UE_CMD_NOTICE
+	OpenPathDoneCommand          = C.UE_CMD_OPEN_PATH_DONE
+	CancelOpenCommand            = C.UE_CMD_CANCEL_OPEN
+	PasteCommand                 = C.UE_CMD_PASTE
+	ClipboardBeginCommand        = C.UE_CMD_CLIPBOARD_BEGIN
+	ClipboardChunkCommand        = C.UE_CMD_CLIPBOARD_CHUNK
+	ClipboardCommitCommand       = C.UE_CMD_CLIPBOARD_COMMIT
+	ClipboardAbortCommand        = C.UE_CMD_CLIPBOARD_ABORT
+	CaptureViewCommand           = C.UE_CMD_CAPTURE_VIEW
+	ScrollViewCommand            = C.UE_CMD_SCROLL_VIEW
+	EditDataDoneCommand          = C.UE_CMD_EDIT_DATA_DONE
+	SwapViewCommand              = C.UE_CMD_SWAP_VIEW
+	NavigateLocalCommand         = C.UE_CMD_NAVIGATE_LOCAL
+	StylePaletteCommand          = C.UE_CMD_STYLE_PALETTE
+	StyleRolesCommand            = C.UE_CMD_STYLE_ROLES
+	StyleFoldsCommand            = C.UE_CMD_STYLE_FOLDS
+	HighlightAction              = C.UE_ACTION_HIGHLIGHT
+	DialogCommand                = C.UE_CMD_DIALOG
+	CancelDialogCommand          = C.UE_CMD_CANCEL_DIALOG
+	DialogEvent                  = C.UE_EVENT_DIALOG
+	CancelAction                 = C.UE_ACTION_CANCEL
+	OpenEncodingAction           = C.UE_ACTION_OPEN_ENCODING
+	NavigateAction               = C.UE_ACTION_NAVIGATE
+	OpenPathEvent                = C.UE_EVENT_OPEN_PATH
+	NewAction                    = C.UE_ACTION_NEW
+	OpenAction                   = C.UE_ACTION_OPEN
+	SaveAsAction                 = C.UE_ACTION_SAVE_AS
+	CopyAction                   = C.UE_ACTION_COPY
+	CutAction                    = C.UE_ACTION_CUT
+	PasteAction                  = C.UE_ACTION_PASTE
+	FindAction                   = C.UE_ACTION_FIND
+	FindNextAction               = C.UE_ACTION_FIND_NEXT
+	ReplaceAction                = C.UE_ACTION_REPLACE
+	CloseTabAction               = C.UE_ACTION_CLOSE_TAB
 
 	NextPageAction     = C.UE_ACTION_NEXT_PAGE
 	PreviousPageAction = C.UE_ACTION_PREVIOUS_PAGE
@@ -177,7 +199,7 @@ func QueryABI() (ABIInfo, error) {
 	if err := statusError(C.ue_query_abi(&info)); err != nil {
 		return ABIInfo{}, err
 	}
-	if info.major != C.UE_ABI_MAJOR || info.request_bytes != C.sizeof_ue_request || info.event_bytes != C.sizeof_ue_event || info.handle_bytes != 8 {
+	if info.major != C.UE_ABI_MAJOR || info.minor < C.UE_ABI_MINOR || info.request_bytes != C.sizeof_ue_request || info.event_bytes != C.sizeof_ue_event || info.handle_bytes != 8 {
 		return ABIInfo{}, &Error{Status: ABIMismatch}
 	}
 	return ABIInfo{Major: uint32(info.major), Minor: uint32(info.minor), RequestBytes: uint32(info.request_bytes), EventBytes: uint32(info.event_bytes), HandleBytes: uint32(info.handle_bytes), MaxPayloadBytes: uint32(info.max_payload_bytes), QueueCapacity: uint32(info.queue_capacity)}, nil
