@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - funlen
+    - nestif
+    - gocyclo
+    - gocognit
+  settings:
+    funlen:
+      lines: 100
+      statements: 60
+    nestif:
+      min-complexity: 5
+    gocyclo:
+      min-complexity: 30
+    gocognit:
+      min-complexity: 30
