@@ -165,13 +165,11 @@ Windows/macOS остаются NOT_RUN; SC-001 остаётся NOT_RUN по р�
 - Native-наборы, все 27 файлов `native/tests/*_test.cpp`, `QT_QPA_PLATFORM=offscreen`:
   200 passed, 0 failed, 1 skipped. Пропуск — `FilePanelTests::longPath`:
   в системе выключен `LongPathsEnabled`.
-- Qt-интеграция `go test -a -tags integration ./integration/qt`,
-  `QT_QPA_PLATFORM=offscreen`: 47 PASS, 23 FAIL, 8 SKIP, 437 с.
+- Native-наборы, все 27 файлов, `QT_QPA_PLATFORM=windows`: 200 passed, 0 failed,
+  1 skipped (`FilePanelTests::longPath`, та же причина). `terminal_theme` на этой
+  платформе: 4 passed; до переноса `setFont` тот же набор давал 2 failed и
+  57 виджетов со шрифтом Segoe UI.
+- Qt-интеграция `go test -a -tags integration ./integration/qt`, временные
+  каталоги на томе D:: `QT_QPA_PLATFORM=offscreen` — 70 PASS, 0 FAIL, 8 SKIP;
+  платформа windows (`UNIEDIT_QT_NATIVE=1`) — 70 PASS, 0 FAIL, 8 SKIP.
   `TestDesktop3270RussianTypeface` — PASS для EditFull, EditWindowed и Browse.
-  Те же 20 тестов завершаются с ошибкой и в сборке исходной версии без панелей
-  ISPF на этом хосте: исход сохранения не установлен, ошибка открытия файла или
-  действия, отказ допуска без измерения памяти, отсутствие событий FollowMissing
-  и ExportRecovery. `TestCommandBarUsesSharedActions`,
-  `TestCommandBarRejectedAndReadOnly` и `TestResultNavigationOpensUnopenedUTF16File`
-  при повторном запуске: PASS.
-- Native-наборы и Qt-интеграция на платформе windows: NOT_RUN.
