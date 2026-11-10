@@ -2,6 +2,7 @@
 #include "big_file_view.h"
 #include "line_command_gutter.h"
 #include "main_window.h"
+#include "scintilla_view.h"
 #include <QScrollBar>
 #include <QtEndian>
 #include <algorithm>
@@ -100,15 +101,16 @@ ue_status MainWindow::lineCommands(const ue_request &request,
         editor->property("uniedit-projection").toInt() == UE_WINDOWED) {
       editor->send(SCI_MARGINTEXTCLEARALL);
       editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_RTEXT);
+      quint64 widest = 0;
       for (const auto &row : tab.sourceRows) {
         const auto line = editor->send(SCI_LINEFROMPOSITION, row.first);
         const auto text = QByteArray::number(qulonglong(row.second));
         editor->sends(SCI_MARGINSETTEXT, line, text.constData());
         editor->send(SCI_MARGINSETSTYLE, line, STYLE_LINENUMBER);
+        widest = std::max<quint64>(widest, row.second);
       }
-      editor->send(SCI_SETMARGINWIDTHN, 0,
-                   editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER,
-                                 "99999999999999999999 "));
+      // Узкое поле по наибольшему номеру с последующим расширением, а не запас на 20 цифр.
+      sourceNumberMargin(editor, widest);
     }
   }
   return UE_OK;

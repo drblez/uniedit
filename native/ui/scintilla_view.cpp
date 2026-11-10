@@ -40,6 +40,19 @@ void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode) {
                  editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData()));
 }
 
+} // namespace
+
+void sourceNumberMargin(ScintillaEditBase *editor, quint64 widest) {
+    // Ширина берётся по наибольшему пришедшему номеру: запас на 20 цифр показывал при открытии
+    // широкое поле, которое затем сжималось. Поле только растёт, чтобы текст не сдвигался
+    // при переходе к окну с меньшими номерами.
+    const QByteArray sample(QByteArray::number(qulonglong(widest)).size() + 1, '9');
+    const auto width = editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData());
+    if (width > editor->send(SCI_GETMARGINWIDTHN, 0))
+        editor->send(SCI_SETMARGINWIDTHN, 0, width);
+}
+
+namespace {
 /** Editor перехватывает пользовательский ввод до предварительной мутации и отправляет общий edit protocol. */
 class Editor final : public ScintillaEditBase {
   public:
@@ -760,6 +773,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         }
         editor->send(SCI_MARGINTEXTCLEARALL);
         editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_RTEXT);
+        quint64 widest = 0;
         for (qsizetype at = 0; at < payload.size(); at += 16) {
             const auto offset = qFromLittleEndian<quint64>(payload.constData() + at);
             const auto number = qFromLittleEndian<quint64>(payload.constData() + at + 8);
@@ -767,8 +781,9 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
             const auto text = QByteArray::number(qulonglong(number));
             editor->sends(SCI_MARGINSETTEXT, line, text.constData());
             editor->send(SCI_MARGINSETSTYLE, line, STYLE_LINENUMBER);
+            widest = std::max(widest, number);
         }
-        editor->send(SCI_SETMARGINWIDTHN, 0, editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "99999999999999999999 "));
+        sourceNumberMargin(editor, widest);
         return UE_OK;
     }
     if (request.kind == UE_CMD_STYLE_PALETTE) {
