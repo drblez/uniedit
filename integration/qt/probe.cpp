@@ -9,7 +9,6 @@
 #include <QScrollBar>
 #include <QComboBox>
 #include <QDialog>
-#include <QInputDialog>
 #include <QInputMethodEvent>
 #include <QMetaObject>
 #include <QPointer>
@@ -268,15 +267,24 @@ extern "C" int ue_probe_set_clipboard(const char *text) {
         QCoreApplication::instance(), [owned] { QApplication::clipboard()->setText(owned); },
         Qt::QueuedConnection);
 }
-#include <QFileDialog>
-#include <QFileInfo>
-#include <QInputDialog>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPushButton>
 namespace {
 std::atomic<bool> dialogAnswered{false};
+/** Вводит значение в поле панели ISPF и нажимает Enter. QLineEdit не принимает
+ * Enter, событие доходит до панели, и она выполняет клавишу Enter, как при вводе
+ * с клавиатуры. */
+void submitField(QLineEdit *field, const QString &value) {
+    field->setText(value);
+    QTest::keyClick(field, Qt::Key_Return);
 }
+}
+/** Отвечает на панель ISPF тем же вводом, что и пользователь: файловая панель —
+ * путь в поле «Имя файла» и Enter; панель выбора — щелчок по пункту choice-N;
+ * выбор кодировки — номер в поле «Выбор ===>» и Enter; ввод значения — текст
+ * в поле input-value и Enter. Нулевой choice — клавиша F12 любой панели.
+ * Ответ засчитывается, когда панель закрылась: неверный путь или номер оставляет
+ * её открытой с сообщением в строке 2. */
 extern "C" int ue_probe_answer_dialog(uint64_t choice, const char *text) {
     const QString owned = text ? QString::fromUtf8(text) : QString();
     dialogAnswered.store(false);
@@ -284,67 +292,25 @@ extern "C" int ue_probe_answer_dialog(uint64_t choice, const char *text) {
         QCoreApplication::instance(),
         [choice, owned] {
             for (auto *widget : QApplication::topLevelWidgets()) {
-                if (!widget->isVisible())
+                auto *panel = qobject_cast<QDialog *>(widget);
+                if (!panel || !panel->isVisible())
                     continue;
-                if (auto *picker = qobject_cast<QFileDialog *>(widget)) {
-                    if (picker->objectName() != QStringLiteral("uniedit-save-dialog") &&
-                        picker->objectName() != QStringLiteral("open-local-files"))
-                        continue;
-                    if (choice) {
-                        picker->setDirectory(QFileInfo(owned).absolutePath());
-                        picker->selectFile(QFileInfo(owned).fileName());
-                        if (auto *edit =
-                                picker->findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
-                            edit->setText(QFileInfo(owned).fileName());
-                        QMetaObject::invokeMethod(picker, "accept", Qt::DirectConnection);
-                    } else
-                        picker->reject();
-                    dialogAnswered.store(!picker->isVisible());
-                    return;
-                }
-                if (auto *input = qobject_cast<QInputDialog *>(widget)) {
-                    if (input->objectName() != QStringLiteral("uniedit-input-dialog"))
-                        continue;
-                    if (choice) {
-                        if (auto *combo = input->findChild<QComboBox *>())
-                            combo->setCurrentIndex(int(choice) - 1);
-                        else input->setTextValue(owned);
-                        input->accept();
-                    } else
-                        input->reject();
-                    dialogAnswered.store(true);
-                    return;
-                }
-                if (auto *box = qobject_cast<QMessageBox *>(widget)) {
-                    if (box->objectName() != QStringLiteral("uniedit-choice-dialog"))
-                        continue;
-                    if (box->standardButtons().testFlag(QMessageBox::Save)) {
-                        auto button = choice == 1   ? QMessageBox::Save
-                                      : choice == 2 ? QMessageBox::Discard
-                                                    : QMessageBox::Cancel;
-                        if (auto *target = box->button(button))
-                            target->click();
-                    } else if (box->standardButtons().testFlag(QMessageBox::Yes)) {
-                        if (auto *target = box->button(choice ? QMessageBox::Yes : QMessageBox::Cancel)) target->click();
-                    } else if (choice == 0)
-                        box->reject();
-                    else {
-                        // Custom conflict buttons вставлены в порядке copy/reload/overwrite.
-                        bool recovery = false;
-                        for (auto *button : box->buttons()) if (button->text() == QStringLiteral("Продолжить")) recovery = true;
-                        const QString label = recovery ? (choice == 1 ? QStringLiteral("Продолжить") : QStringLiteral("Отбросить экспорт")) : choice == 1
-                                                  ? QStringLiteral("Сохранить отдельную копию")
-                                              : choice == 2 ? QStringLiteral("Перечитать файл")
-                                                            : QStringLiteral("Перезаписать");
-                        for (auto *button : box->buttons())
-                            if (button->text() == label) {
-                                button->click();
-                                break;
-                            }
-                    }
-                    dialogAnswered.store(true);
-                    return;
-                }
+                const QString name = panel->objectName();
+                if (name != QStringLiteral("uniedit-save-dialog") && name != QStringLiteral("open-local-files") &&
+                    name != QStringLiteral("uniedit-choice-dialog") && name != QStringLiteral("uniedit-input-dialog"))
+                    continue;
+                if (!choice)
+                    panel->findChild<QPushButton *>(QStringLiteral("key-f12"))->click();
+                else if (auto *file = panel->findChild<QLineEdit *>(QStringLiteral("file-name")))
+                    submitField(file, owned);
+                else if (auto *value = panel->findChild<QLineEdit *>(QStringLiteral("input-value")))
+                    submitField(value, owned);
+                else if (name == QStringLiteral("uniedit-input-dialog"))
+                    submitField(panel->findChild<QLineEdit *>(QStringLiteral("choice-field")), QString::number(choice));
+                else
+                    panel->findChild<QPushButton *>(QStringLiteral("choice-%1").arg(choice))->click();
+                dialogAnswered.store(!panel->isVisible());
+                return;
             }
         },
         Qt::QueuedConnection);
@@ -782,7 +748,8 @@ extern "C" int ue_probe_structure_done(){return structureDone.load();}
 #include <QFontMetrics>
 #include <QImage>
 namespace {
-/** themeSnapshotStatus: 0 — ожидание, 1 — glyph/геометрия/рендер подтверждены, -1 — отказ. */
+/** themeSnapshotStatus: 0 — ожидание, 1 — glyph/геометрия/рендер и шрифт 3270 всех виджетов
+ * подтверждены, -1 — отказ. */
 std::atomic<int> themeSnapshotStatus{0};
 }
 /** Сохраняет реальный кадр своего окна, не захватывая другие приложения.
@@ -804,6 +771,18 @@ extern "C" int ue_probe_theme_snapshot(const char *path) {
         const int width = metrics.horizontalAdvance(QChar('M'));
         for (const auto letter : QStringLiteral("iW09 АЯШёж"))
             valid = valid && metrics.horizontalAdvance(letter) == width;
+        // Шрифт окна не доказывает шрифт меню, статуса, подсказок, доков и таблиц: тема
+        // платформы windows задаёт им собственные шрифты через хеш шрифтов по классам.
+        // Поэтому проверяются ключи этого хеша и шрифт каждого виджета приложения.
+        for (const char *name : {"QMenu", "QMenuBar", "QMenuItem", "QMessageBox", "QLabel", "QTipLabel", "QTitleBar",
+                                 "QStatusBar", "QMdiSubWindowTitleBar", "QDockWidgetTitle", "QPushButton", "QCheckBox",
+                                 "QRadioButton", "QToolButton", "QAbstractItemView", "QListView", "QHeaderView",
+                                 "QTreeView", "QListBox", "QComboMenuItem", "QComboLineEdit"})
+            valid = valid && QApplication::font(name).family() == font.family();
+        for (auto *widget : QApplication::allWidgets()) {
+            widget->ensurePolished();
+            valid = valid && widget->font().family() == font.family();
+        }
         if (valid && !destination.isEmpty())
             valid = shell->grab().save(destination, "PNG");
         themeSnapshotStatus.store(valid ? 1 : -1);

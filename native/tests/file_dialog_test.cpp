@@ -1,11 +1,15 @@
 #include "bridge.h"
+#include "file_panel.h"
 #include "main_window.h"
 #include <QAction>
 #include <QApplication>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
+#include <QLineEdit>
 #include <QMimeData>
+#include <QPushButton>
+#include <QTreeView>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -148,17 +152,29 @@ class FileDialogTest final : public QObject {
         request.request_id = 1;
         request.kind = UE_CMD_OPEN_DIALOG;
         QCOMPARE(ue_submit(app, &request), UE_OK);
-        QFileDialog *dialog = nullptr;
+        // Открытие файла выполняет панель ISPF FilePanel в режиме Open (макет 1), а не QFileDialog.
+        uniedit::FilePanel *dialog = nullptr;
         QTRY_VERIFY(([&] {
             for (auto *widget : QApplication::topLevelWidgets())
-                if ((dialog = widget->findChild<QFileDialog *>()))
+                if ((dialog = dynamic_cast<uniedit::FilePanel *>(
+                         widget->findChild<QDialog *>(QStringLiteral("open-local-files")))))
                     return true;
             return false;
         })());
-        QCOMPARE(dialog->acceptMode(), QFileDialog::AcceptOpen);
-        QCOMPARE(dialog->fileMode(), QFileDialog::ExistingFiles);
-        QVERIFY(dialog->testOption(QFileDialog::DontResolveSymlinks));
-        QCOMPARE(dialog->supportedSchemes(), QStringList{QStringLiteral("file")});
+        QVERIFY(!dialog->findChild<QFileDialog *>());
+        QCOMPARE(dialog->windowTitle(), QStringLiteral("Открыть файл"));
+        QCOMPARE(dialog->windowModality(), Qt::WindowModal);
+        auto *names = dialog->findChild<QLineEdit *>(QStringLiteral("file-name"));
+        QVERIFY(names);
+        QCOMPARE(dialog->findChild<QTreeView *>(QStringLiteral("file-list"))->selectionMode(),
+                 QAbstractItemView::ExtendedSelection);
+        QStringList keys;
+        for (auto *button : dialog->findChildren<QPushButton *>())
+            if (button->property("ispf").toString() == QStringLiteral("key"))
+                keys << button->text();
+        QCOMPARE(keys, (QStringList{QStringLiteral("Enter=Открыть"), QStringLiteral("Backspace=Вверх"),
+                                    QStringLiteral("F7=Пред.стр."), QStringLiteral("F8=След.стр."),
+                                    QStringLiteral("F3=Выход"), QStringLiteral("F12=Отмена")}));
         dialog->reject();
     }
 };

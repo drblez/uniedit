@@ -211,10 +211,12 @@ class MainWindow final : public QMainWindow {
     ue_handle active() const;
 /** refresh обновляет status/actions/ruler активной вкладки без чтения документа. */
     void refresh();
-    /** Создаёт JSON действия меню; все операции идут в общий Go dispatcher. */
-    void jsonActions();
-    /** Создаёт XML actions, передающие только ID/binding в общий Go dispatcher. */
-    void xmlActions();
+    /** Создаёт подменю JSON и JSON Lines; все операции идут в общий Go dispatcher.
+     * @param structure Меню «Структура», которому принадлежат подменю. */
+    void jsonActions(QMenu *structure);
+    /** Создаёт подменю XML, передающее только ID/binding в общий Go dispatcher.
+     * @param structure Меню «Структура», которому принадлежит подменю. */
+    void xmlActions(QMenu *structure);
 /** send публикует numeric действие текущего binding; noexcept граница скрывает исключения. */
     ue_status send(uint64_t action, ue_handle view = 0, uint64_t argument = 0) noexcept;
 };

@@ -320,8 +320,8 @@ append-only spool и повторное чтение, O(input+output) време
 
 T054 добавляет RunDesktop: один последовательный рабочий контур для I/O и отдельный
 transport poll, bounded ACK map ≤4, native filename credit до OpenPathDone.
-QFileDialog владеет конечным выбранным QStringList (память O(числа/длины имён),
-не текста файлов); Go не дублирует весь выбор. Экран SourceRoot имеет бюджет
+ISPF-панель FilePanel владеет конечным выбранным QStringList (память
+O(числа/длины имён), не текста файлов); Go не дублирует весь выбор. Экран SourceRoot имеет бюджет
 256 КиБ, фрагмент ≤64 КиБ, чтение порциями; объём файла в RAM не материализуется.
 MemoryGovernor проверяет меньший peak инспекции до duplicate activation и отдельный
 screen peak перед созданием новой вкладки. После projection Go освобождает свою
@@ -394,8 +394,50 @@ QFontDatabase загружает только проверенный bundled TTF
 шрифтов во время запуска не нужны. Qt контролирует lifetime application font.
 Scintilla получает font, фон, caret/selection до загрузки проекции; Go Theme
 меняет только semantic foreground/начертание, LexKey/root/history не меняются.
-Browse использует тот же font/QPalette, панели и Qt dialogs наследуют тему.
-Оконные диалоги Qt, создаваемые приложением, следуют палитре; оформление
+Browse использует тот же font/QPalette, панели наследуют тему. Оформление
 системной оконной декорации определяется ОС. Проверки: русский glyph coverage,
 равная ширина Latin/Cyrillic, реальные Full/Windowed/Browse screenshots,
 существующая регрессия навигации/выделения/clipboard/Undo и новый quality gate.
+
+### Панели ISPF (уточнение 2026-11-10)
+
+applyTerminalTheme вызывает QApplication::setFont после setStyleSheet: первый
+setStyleSheet устанавливает QStyleSheetStyle и заново заполняет хеш шрифтов по
+классам из темы платформы. На Windows тема задаёт шрифты QMenu, QMenuBar,
+QMessageBox, QTipLabel, QStatusBar, QMdiSubWindowTitleBar, QDockWidgetTitle и
+QAbstractItemView, а QApplication::font(widget) берёт ближайший класс-предок,
+поэтому при прежнем порядке меню, статус, подсказки, заголовки доков, таблицы
+и деревья получают системный шрифт; смена темы ОС хеш не перестраивает. Явные
+setFont линейки, Browse и Scintilla сохраняются. С QT_QPA_PLATFORM=offscreen и
+QT_QPA_PLATFORMTHEME=generic хеш пуст, поэтому тест проверяет
+QApplication::font(className) для всех классов списка и шрифты виджетов, а дефект
+подтверждается на платформе windows.
+
+Цвета stylesheet формируются из констант `terminal::`. Роли оформления задаются
+динамическим свойством ispf: QLabel title (cyan), prompt (зелёный), text (белый),
+emphasis, error (красный), warning (жёлтый), info (синий); QLineEdit entry —
+cyan с подчёркиванием цветом Dim #4a9b58 (Border #245c32 даёт контраст 2,5:1,
+ниже 3:1); QPushButton choice и key — плоские, фокус и наведение в инверсии.
+
+Все диалоги приложения — собственные панели на каркасе IspfPanel : QDialog
+(native/ui/ispf_panel.{h,cpp}): строка 1 — заголовок (он же windowTitle) и
+счётчик, строка 2 — сообщение с ролью, тело QGridLayout с полями «Метка . . .»,
+строка функциональных клавиш. Enter выполняет действие клавиши Enter, кроме
+фокуса в QPlainTextEdit и QKeySequenceEdit; Ctrl+Enter выполняет его всегда;
+F-клавиши — QShortcut с контекстом окна панели, Esc — reject(). Ширина не менее
+80 колонок по QFontMetrics('M'), тело в QScrollArea при нехватке высоты. Панели
+открываются open()/show() с Qt::WindowModal, без exec(); контроллеры Dialogs,
+FileDialog и SearchTransfer сохраняются. QFileDialog, QMessageBox и QInputDialog
+приложение не создаёт; оконная рамка ОС не меняется.
+
+FilePanel (native/ui/file_panel.{h,cpp}, режимы Open, Save, Directory) строится
+на QFileSystemModel с setReadOnly(true), setResolveSymlinks(false) и фоновым
+QFileInfoGatherer, поэтому чтение каталога не блокирует GUI; представление
+задаёт локальная QIdentityProxyModel. Путь проверяется FileDialog::local() до
+accept(): UNC, URI и `\\?\` отклоняются сообщением в строке 2, QFileSystemModel
+не получает корень на UNC, событие OpenPath не создаётся. Последний каталог
+сеанса хранится в статической переменной file_panel.cpp и используется только
+в GUI-потоке. ABI, Go и internal/ui/qt не меняются. SearchDialog наследует
+IspfPanel и выбирает каталог через FilePanel Directory. Меню «Структура»
+объединяет JSON, JSON Lines и XML подменю по форматам; идентификаторы действий,
+доступность и сочетания сохраняются.

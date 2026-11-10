@@ -78,3 +78,9 @@ SOURCES += $$PWD/structure_model.cpp
 HEADERS += $$PWD/terminal_theme.h
 SOURCES += $$PWD/terminal_theme.cpp
 RESOURCES += $$PWD/terminal_resources.qrc
+
+HEADERS += $$PWD/ispf_panel.h
+SOURCES += $$PWD/ispf_panel.cpp
+
+HEADERS += $$PWD/file_panel.h
+SOURCES += $$PWD/file_panel.cpp

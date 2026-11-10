@@ -141,3 +141,37 @@ Windows/macOS остаются NOT_RUN; SC-001 остаётся NOT_RUN по р�
 
 Старые отчёты до изменения оформления сохранены отдельно в
 `build/history/pre-3270/reports`; их числа не выдаются за новые измерения.
+
+## Панели ISPF и шрифт всех элементов — 2026-11-10
+
+Фаза 16, T159–T165. `applyTerminalTheme` вызывает `QApplication::setFont` после
+`setStyleSheet`: первая установка stylesheet создаёт QStyleSheetStyle и заново
+заполняет хеш шрифтов по классам из темы платформы, а `setFont` без имени класса
+этот хеш очищает. Шрифт IBM 3270 получают меню и подменю, строка состояния,
+подсказки, заголовки доков, таблицы, деревья и раскрывающиеся списки. Диалоги
+заменены панелями ISPF по [макетам](../../specs/001-uniedit-editor/contracts/ispf-panels.md);
+приложение не создаёт QFileDialog, QMessageBox и QInputDialog.
+
+Проба `ue_probe_theme_snapshot` проверяет `QApplication::font(className)` для
+21 ключа хеша шрифтов и шрифт каждого виджета приложения;
+`ue_probe_answer_dialog` отвечает панелям вводом пути в поле «Имя файла»,
+щелчком по пункту выбора, номером в поле «Выбор ===>», значением в поле ввода
+и клавишей F12.
+
+Хост: Windows 11 Pro 10.0.22631, Qt 6.12.0, MinGW-w64 13.1, Go 1.27.3.
+
+- Сборка `python scripts/build.py --output build --mode release --jobs 4
+  --emit-env powershell`: PASS, оба приложения собраны.
+- Native-наборы, все 27 файлов `native/tests/*_test.cpp`, `QT_QPA_PLATFORM=offscreen`:
+  200 passed, 0 failed, 1 skipped. Пропуск — `FilePanelTests::longPath`:
+  в системе выключен `LongPathsEnabled`.
+- Qt-интеграция `go test -a -tags integration ./integration/qt`,
+  `QT_QPA_PLATFORM=offscreen`: 47 PASS, 23 FAIL, 8 SKIP, 437 с.
+  `TestDesktop3270RussianTypeface` — PASS для EditFull, EditWindowed и Browse.
+  Те же 20 тестов завершаются с ошибкой и в сборке исходной версии без панелей
+  ISPF на этом хосте: исход сохранения не установлен, ошибка открытия файла или
+  действия, отказ допуска без измерения памяти, отсутствие событий FollowMissing
+  и ExportRecovery. `TestCommandBarUsesSharedActions`,
+  `TestCommandBarRejectedAndReadOnly` и `TestResultNavigationOpensUnopenedUTF16File`
+  при повторном запуске: PASS.
+- Native-наборы и Qt-интеграция на платформе windows: NOT_RUN.

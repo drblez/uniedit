@@ -72,6 +72,31 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QSplitter::handle { background: #245c32; }
 QToolTip { color: #b4ffb4; background: #06150a; border: 1px solid #4a9b58; padding: 4px; }
 )QSS";
+/** ispfStyle задаёт роли оформления панелей ISPF по динамическому свойству
+ * ispf: подписи, текст панели только для чтения (без рамки, как подпись), поля
+ * ввода, пункты выбора и функциональные клавиши. Поле
+ * подчёркнуто цветом Dim: Border даёт контраст ниже 3:1. Фокус и наведение
+ * кнопок показываются инверсией. */
+QString ispfStyle() {
+    const auto color = [](QRgb rgb) { return QColor(rgb).name(); };
+    return QStringLiteral(R"QSS(
+QLabel[ispf="title"] { color: %1; }
+QLabel[ispf="prompt"] { color: %2; }
+QLabel[ispf="text"] { color: %3; }
+QLabel[ispf="emphasis"] { color: %4; }
+QLabel[ispf="error"] { color: %5; }
+QLabel[ispf="warning"] { color: %6; }
+QLabel[ispf="info"] { color: %7; }
+QPlainTextEdit[ispf="text"] { color: %3; background: transparent; border: 0; padding: 0; }
+QLineEdit[ispf="entry"] { color: %1; border: 0; border-bottom: 1px solid %8; padding: 0 1px; }
+QPushButton[ispf="choice"], QPushButton[ispf="key"] { background: transparent; border: 0; padding: 0 1px; }
+QPushButton[ispf="choice"] { text-align: left; }
+QPushButton[ispf="choice"]:focus, QPushButton[ispf="choice"]:hover, QPushButton[ispf="key"]:focus, QPushButton[ispf="key"]:hover { background: %2; color: %9; }
+)QSS")
+        .arg(color(terminal::Cyan), color(terminal::Foreground), color(terminal::White), color(terminal::Bright),
+             color(terminal::Red), color(terminal::Yellow), color(terminal::Blue), color(terminal::Dim),
+             color(terminal::Background));
+}
 }
 QFont terminalFont() {
     auto *application = qobject_cast<QApplication *>(QCoreApplication::instance());
@@ -130,9 +155,14 @@ void applyTerminalTheme(QApplication &application) {
         palette.setColor(group, QPalette::Dark, QColor(terminal::Background));
         palette.setColor(group, QPalette::Shadow, QColor(terminal::Background));
     }
-    application.setFont(font);
     application.setPalette(palette);
-    application.setStyleSheet(QString::fromLatin1(terminalStyle));
+    application.setStyleSheet(QString::fromLatin1(terminalStyle) + ispfStyle());
+    // Шрифт ставится после stylesheet: первая установка stylesheet создаёт
+    // QStyleSheetStyle и заново заполняет хеш шрифтов по классам из темы
+    // платформы (на Windows — меню, статус, подсказки, заголовки доков,
+    // списки и таблицы). QApplication::setFont без имени класса этот хеш
+    // очищает, и все классы получают шрифт 3270.
+    application.setFont(font);
     application.setProperty("uniedit-terminal-theme", true);
 }
 void applyTerminalEditorStyle(ScintillaEditBase *editor) {

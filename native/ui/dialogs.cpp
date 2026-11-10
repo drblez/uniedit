@@ -1,22 +1,157 @@
 #include "dialogs.h"
 #include "profile_settings.h"
 #include "bridge_internal.h"
-#include "file_dialog.h"
-#include <QAbstractButton>
+#include "file_panel.h"
+#include "ispf_panel.h"
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
-#include <QFileDialog>
 #include <QFormLayout>
-#include <QInputDialog>
+#include <QGridLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStringDecoder>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextLayout>
+#include <QtMath>
 
 namespace uniedit {
+namespace {
+/** Ширина одной колонки экрана 3270 в пикселях шрифта виджета. */
+int column(const QWidget *widget) { return QFontMetrics(widget->font()).horizontalAdvance(QLatin1Char('M')); }
+
+/** Текст Go в панели: только для чтения, без разметки, с переносом по словам, а слово
+ * длиннее строки переносится в любом месте. Высота равна числу строк после переноса:
+ * QPlainTextEdit сам её не подбирает, и вопрос скрывался бы прокруткой. */
+class PromptText final : public QPlainTextEdit {
+  public:
+    PromptText(const QString &text, QWidget *parent) : QPlainTextEdit(parent) {
+        setObjectName(QStringLiteral("ispf-text"));
+        setProperty("ispf", QStringLiteral("text"));
+        setReadOnly(true);
+        setPlainText(text);
+        setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        setFrameShape(QFrame::NoFrame);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        // Текст не принимает фокус: Tab переходит между полем «Выбор ===>» и пунктами.
+        setFocusPolicy(Qt::NoFocus);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    }
+    bool hasHeightForWidth() const override { return true; }
+    /** Повторяет раскладку QPlainTextDocumentLayout::layoutBlock для ширины @p width. */
+    int heightForWidth(int width) const override {
+        const QMargins frame = contentsMargins();
+        const qreal margin = document()->documentMargin();
+        const qreal lineWidth = width - frame.left() - frame.right() - 2 * margin;
+        qreal height = 2 * margin;
+        for (auto block = document()->begin(); block.isValid(); block = block.next()) {
+            QTextLayout layout(block.text(), document()->defaultFont());
+            layout.setTextOption(document()->defaultTextOption());
+            layout.beginLayout();
+            for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+                line.setLeadingIncluded(true);
+                line.setLineWidth(lineWidth);
+                height += line.height();
+                if (line.leading() < 0)
+                    height += qCeil(line.leading());
+            }
+            layout.endLayout();
+        }
+        // QPlainTextEditPrivate::adjustScrollbars считает видимой высоту окна без поля документа
+        // и одного пикселя; без этого пикселя первая строка уходит за прокрутку.
+        return qCeil(height) + 1 + frame.top() + frame.bottom();
+    }
+    /** Ширина тела панели — 80 колонок; QScrollArea запоминает первую подсказку размера. */
+    QSize sizeHint() const override { return {80 * column(this), heightForWidth(80 * column(this))}; }
+    QSize minimumSizeHint() const override { return {column(this), heightForWidth(80 * column(this))}; }
+};
+
+/** Пустая строка экрана между частями тела панели. */
+void blank(IspfPanel *panel, int row) { panel->body()->setRowMinimumHeight(row, panel->fontMetrics().height()); }
+
+/** Допустимые номера для сообщения об ошибке: «1», «1 или 2», «1, 2 или 3», «число от 1 до 8». */
+QString range(int count) {
+    if (count > 3)
+        return QStringLiteral("число от 1 до %1").arg(count);
+    QStringList numbers;
+    for (int number = 1; number < count; ++number)
+        numbers << QString::number(number);
+    return count == 1 ? QStringLiteral("1") : numbers.join(QStringLiteral(", ")) + QStringLiteral(" или ") + QString::number(count);
+}
+
+/** Панель выбора по макетам 9–14: «Выбор ===>», текст Go, пронумерованные пункты choice-N.
+ * Пункт выбирается щелчком или номером в поле; Enter без номера, F3, F12 и Esc — отмена.
+ * Выбор закрывает панель через done(номер), отмена — reject(), то есть с кодом 0.
+ * Неверный номер показывается красным в строке 2, панель остаётся открытой.
+ * @param hint Строка под пунктами; пустая — строки нет (макет 14).
+ * @param enter Название клавиши Enter; @param cancel Название клавиши F12.
+ * Больше четырёх пунктов выводятся в две колонки (макет 14). */
+IspfPanel *choicePanel(QWidget *parent, const QString &title, const QString &text, const QStringList &items,
+                       const QString &hint, const QString &enter, const QString &cancel) {
+    auto *panel = new IspfPanel(parent, title);
+    auto *field = panel->field(QStringLiteral("Выбор ===>"), "choice-field");
+    auto *body = panel->body();
+    body->setColumnStretch(1, 1);
+    blank(panel, 1);
+    body->addWidget(new PromptText(text, panel), 2, 0, 1, 2);
+    blank(panel, 3);
+    auto *list = new QGridLayout;
+    // Пункты начинаются в 5-й колонке экрана, на 3 колонки правее текста.
+    list->setContentsMargins(3 * column(panel), 0, 0, 0);
+    list->setSpacing(0);
+    const int rows = items.size() > 4 ? int(items.size() + 1) / 2 : int(items.size());
+    if (rows < items.size())
+        list->setColumnMinimumWidth(0, 28 * column(panel));
+    for (int index = 0; index < items.size(); ++index) {
+        auto *item = new QPushButton(QStringLiteral("%1. %2").arg(index + 1).arg(items[index]), panel);
+        item->setObjectName(QStringLiteral("choice-%1").arg(index + 1));
+        item->setProperty("ispf", QStringLiteral("choice"));
+        QObject::connect(item, &QPushButton::clicked, panel, [panel, index] { panel->done(index + 1); });
+        list->addWidget(item, index % rows, index / rows, Qt::AlignLeft);
+    }
+    list->setColumnStretch(list->columnCount(), 1);
+    body->addLayout(list, 4, 0, 1, 2);
+    int row = 5;
+    if (!hint.isEmpty()) {
+        blank(panel, row);
+        auto *note = new QLabel(hint, panel);
+        note->setProperty("ispf", QStringLiteral("text"));
+        note->setTextFormat(Qt::PlainText);
+        note->setWordWrap(true);
+        body->addWidget(note, row + 1, 0, 1, 2);
+        row += 2;
+    }
+    // Пустая строка перед строкой клавиш; лишняя высота окна уходит в неё, а не между пунктами.
+    blank(panel, row);
+    body->setRowStretch(row, 1);
+    const int count = int(items.size());
+    panel->key(Qt::Key_Return, enter, "key-enter", [panel, field, count] {
+        const QString typed = field->text().trimmed();
+        if (typed.isEmpty()) {
+            panel->reject();
+            return;
+        }
+        bool number = false;
+        const int choice = typed.toInt(&number);
+        if (!number || choice < 1 || choice > count) {
+            panel->message(QStringLiteral("Недопустимый выбор: введите %1.").arg(range(count)), "error");
+            return;
+        }
+        panel->done(choice);
+    });
+    panel->key(Qt::Key_F3, QStringLiteral("Выход"), "key-f3", [panel] { panel->reject(); });
+    panel->key(Qt::Key_F12, cancel, "key-f12", [panel] { panel->reject(); });
+    field->setFocus();
+    return panel;
+}
+} // namespace
+
 Dialogs::Dialogs(QWidget *parent, NativeEventSink sink)
     : QObject(parent), sink_(std::move(sink)), parent_(parent) {
     timer_.setInterval(8);
@@ -39,72 +174,46 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
         if(!input.isObject()) return UE_INVALID;
         dialog_=profileDialog(parent_,input.object(),[this](QByteArray value){complete(value.isEmpty()?0:1,QString::fromUtf8(value));});
     } else if (request.arg0 == 1) {
-        auto *picker = new QFileDialog(parent_, QStringLiteral("Сохранить как"));
+        // Панель ISPF (макет 2) вместо QFileDialog, который не воспроизводит оформление 3270.
+        // В режиме Save панель принимает ровно один локальный путь, проверенный FileDialog::local.
+        auto *picker = new FilePanel(parent_, FilePanel::Mode::Save, QStringLiteral("Сохранить как"), text);
         picker->setObjectName(QStringLiteral("uniedit-save-dialog"));
-        picker->setAcceptMode(QFileDialog::AcceptSave);
-        picker->setFileMode(QFileDialog::AnyFile);
-        picker->setSupportedSchemes({QStringLiteral("file")});
-        picker->setOptions(QFileDialog::DontUseNativeDialog | QFileDialog::DontResolveSymlinks | QFileDialog::DontConfirmOverwrite |
-                           QFileDialog::DontUseCustomDirectoryIcons);
-        if (!text.isEmpty())
-            picker->selectFile(text);
         dialog_ = picker;
         connect(picker, &QDialog::finished, this, [this, picker](int result) {
-            const auto urls = picker->selectedUrls();
-            if (result == QDialog::Accepted && urls.size() == 1 && FileDialog::local(urls.front()))
-                complete(1, urls.front().toLocalFile());
+            if (result == QDialog::Accepted)
+                complete(1, picker->selected().front());
             else
                 complete(0);
         });
     } else if (request.arg0 == 2 || request.arg0 == 3 || request.arg0 == 4 || request.arg0 == 9 || request.arg0 == 10) {
-        auto *box = new QMessageBox(parent_);
-        box->setObjectName(QStringLiteral("uniedit-choice-dialog"));
-        box->setWindowTitle(QStringLiteral("UniEdit"));
-        box->setTextFormat(Qt::PlainText);
-        box->setText(text);
-        box->setIcon(QMessageBox::Warning);
-        dialog_ = box;
-        if (request.arg0 == 10) {
-            auto *resume = box->addButton(QStringLiteral("Продолжить"), QMessageBox::AcceptRole);
-            auto *discard = box->addButton(QStringLiteral("Отбросить экспорт"), QMessageBox::DestructiveRole);
-            auto *later = box->addButton(QStringLiteral("Позже"), QMessageBox::RejectRole);
-            box->setDefaultButton(later);
-            connect(box, &QDialog::finished, this, [this, box, resume, discard](int) {
-                complete(box->clickedButton() == resume ? 1 : box->clickedButton() == discard ? 2 : 0);
-            });
-        } else if (request.arg0 == 9) {
-            box->setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
-            box->setDefaultButton(QMessageBox::Cancel);
-            connect(box, &QDialog::finished, this,
-                    [this](int result) { complete(result == QMessageBox::Yes ? 1 : 0); });
-        } else if (request.arg0 == 2) {
-            box->setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
-            box->setDefaultButton(QMessageBox::Cancel);
-            connect(box, &QDialog::finished, this, [this](int result) {
-                complete(result == QMessageBox::Save ? 1 : result == QMessageBox::Discard ? 2 : 0);
-            });
-        } else {
-            // copy/overwrite pointers живут как дети box до finished; ни текст
-            // документа, ни путь автоматически не интерпретируются как rich text.
-            auto *copy = box->addButton(QStringLiteral("Сохранить отдельную копию"),
-                                        QMessageBox::AcceptRole);
-            QAbstractButton *reload = nullptr, *overwrite = nullptr;
-            if (request.arg0 == 3) {
-                reload =
-                    box->addButton(QStringLiteral("Перечитать файл"), QMessageBox::DestructiveRole);
-                overwrite =
-                    box->addButton(QStringLiteral("Перезаписать"), QMessageBox::DestructiveRole);
-            }
-            auto *cancel = box->addButton(QMessageBox::Cancel);
-            box->setDefaultButton(cancel);
-            connect(box, &QDialog::finished, this, [this, box, copy, reload, overwrite](int) {
-                auto *clicked = box->clickedButton();
-                complete(clicked == copy                     ? 1
-                         : reload && clicked == reload       ? 2
-                         : overwrite && clicked == overwrite ? 3
-                                                             : 0);
-            });
-        }
+        // Панель выбора ISPF (макеты 9–13) вместо QMessageBox: номер пункта равен коду ответа Go,
+        // отмена (для вида 10 — «Позже») даёт 0, как прежняя кнопка по умолчанию.
+        const QString cancelHint = QStringLiteral("Enter без номера, F3, F12 или Esc - отмена.");
+        IspfPanel *panel = nullptr;
+        if (request.arg0 == 2)
+            panel = choicePanel(parent_, QStringLiteral("Несохранённые изменения"), text,
+                                {QStringLiteral("Сохранить"), QStringLiteral("Не сохранять")},
+                                QStringLiteral("Enter без номера, F3, F12 или Esc - отмена: документ остаётся открытым."),
+                                QStringLiteral("Выполнить"), QStringLiteral("Отмена"));
+        else if (request.arg0 == 3)
+            panel = choicePanel(parent_, QStringLiteral("Файл назначения изменён"), text,
+                                {QStringLiteral("Сохранить отдельную копию"), QStringLiteral("Перечитать файл"),
+                                 QStringLiteral("Перезаписать")},
+                                cancelHint, QStringLiteral("Выполнить"), QStringLiteral("Отмена"));
+        else if (request.arg0 == 4)
+            panel = choicePanel(parent_, QStringLiteral("Экспорт в файл"), text, {QStringLiteral("Сохранить отдельную копию")},
+                                cancelHint, QStringLiteral("Выполнить"), QStringLiteral("Отмена"));
+        else if (request.arg0 == 9)
+            panel = choicePanel(parent_, QStringLiteral("Подтверждение"), text, {QStringLiteral("Да")}, cancelHint,
+                                QStringLiteral("Выполнить"), QStringLiteral("Отмена"));
+        else
+            panel = choicePanel(parent_, QStringLiteral("Незавершённый экспорт"), text,
+                                {QStringLiteral("Продолжить"), QStringLiteral("Отбросить экспорт")},
+                                QStringLiteral("Enter без номера, F3, F12 или Esc - позже: решение откладывается."),
+                                QStringLiteral("Выполнить"), QStringLiteral("Позже"));
+        panel->setObjectName(QStringLiteral("uniedit-choice-dialog"));
+        dialog_ = panel;
+        connect(panel, &QDialog::finished, this, [this](int result) { complete(uint64_t(result)); });
     } else if (request.arg0 == 7 || request.arg0 == 8) {
         auto *box = new QDialog(parent_);
         box->setObjectName(QStringLiteral("uniedit-find-dialog"));
@@ -143,33 +252,38 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
                     complete(1,
                              QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact)));
                 });
+    } else if (request.arg0 == 5) {
+        // Выбор кодировки (макет 14) вместо списка QInputDialog: результат — номер кодировки.
+        auto *panel = choicePanel(parent_, QStringLiteral("Выбор кодировки"), text,
+                                  {QStringLiteral("UTF-8"), QStringLiteral("UTF-8 с BOM"), QStringLiteral("UTF-16 LE с BOM"),
+                                   QStringLiteral("UTF-16 BE с BOM"), QStringLiteral("Windows-1251"),
+                                   QStringLiteral("Windows-1252"), QStringLiteral("KOI8-R"), QStringLiteral("CP866")},
+                                  QString(), QStringLiteral("Выбрать"), QStringLiteral("Отмена"));
+        panel->setObjectName(QStringLiteral("uniedit-input-dialog"));
+        panel->findChild<QLineEdit *>(QStringLiteral("choice-field"))->setText(QStringLiteral("1"));
+        dialog_ = panel;
+        connect(panel, &QDialog::finished, this, [this](int result) { complete(uint64_t(result)); });
     } else {
-        auto *input = new QInputDialog(parent_);
-        input->setObjectName(QStringLiteral("uniedit-input-dialog"));
-        input->setWindowTitle(QStringLiteral("UniEdit"));
-        input->setLabelText(text);
-        input->setInputMode(QInputDialog::TextInput);
-        dialog_ = input;
-        if (request.arg0 == 5) {
-            const QStringList encodings{
-                QStringLiteral("UTF-8"),           QStringLiteral("UTF-8 с BOM"),
-                QStringLiteral("UTF-16 LE с BOM"), QStringLiteral("UTF-16 BE с BOM"),
-                QStringLiteral("Windows-1251"),    QStringLiteral("Windows-1252"),
-                QStringLiteral("KOI8-R"),          QStringLiteral("CP866")};
-            input->setComboBoxItems(encodings);
-            input->setComboBoxEditable(false);
-            connect(input, &QDialog::finished, this, [this, input, encodings](int result) {
-                complete(result == QDialog::Accepted
-                             ? uint64_t(encodings.indexOf(input->textValue()) + 1)
-                             : 0);
-            });
-        } else {
-            input->setTextValue(QStringLiteral("1"));
-            connect(input, &QDialog::finished, this, [this, input](int result) {
-                complete(result == QDialog::Accepted ? 1 : 0,
-                         result == QDialog::Accepted ? input->textValue() : QString());
-            });
-        }
+        // Ввод значения (макет 15) вместо QInputDialog; значение проверяет Go.
+        auto *panel = new IspfPanel(parent_, QStringLiteral("Ввод значения"));
+        panel->setObjectName(QStringLiteral("uniedit-input-dialog"));
+        panel->body()->setColumnStretch(1, 1);
+        panel->body()->addWidget(new PromptText(text, panel), 0, 0, 1, 2);
+        blank(panel, 1);
+        auto *value = panel->field(QStringLiteral("Значение . . ."), "input-value");
+        value->setText(QStringLiteral("1"));
+        value->setMaximumWidth(34 * column(panel));
+        panel->body()->setAlignment(value, Qt::AlignLeft);
+        blank(panel, 3);
+        panel->body()->setRowStretch(3, 1);
+        panel->key(Qt::Key_Return, QStringLiteral("Выполнить"), "key-enter", [panel] { panel->accept(); });
+        panel->key(Qt::Key_F3, QStringLiteral("Выход"), "key-f3", [panel] { panel->reject(); });
+        panel->key(Qt::Key_F12, QStringLiteral("Отмена"), "key-f12", [panel] { panel->reject(); });
+        value->setFocus();
+        dialog_ = panel;
+        connect(panel, &QDialog::finished, this, [this, value](int result) {
+            complete(result == QDialog::Accepted ? 1 : 0, result == QDialog::Accepted ? value->text() : QString());
+        });
     }
     dialog_->setAttribute(Qt::WA_DeleteOnClose);
     dialog_->setWindowModality(Qt::WindowModal);

@@ -5,6 +5,9 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTabWidget>
 #include <QtEndian>
@@ -220,6 +223,62 @@ class MainWindowTest final : public QObject {
         QVERIFY(h.poll(event));
         QCOMPARE(event.arg0, uint64_t(UE_ACTION_OPEN));
         QCOMPARE(event.view_handle, uint64_t(0));
+    }
+    /** JSON, JSON Lines и XML — подменю «Структура»; каждое действие в меню один раз. */
+    void structureMenuGroupsFormatsAndListsEachActionOnce() {
+        Harness h;
+        QCOMPARE(ue_app_create(1, &h.app), UE_OK);
+        QCOMPARE(ue_app_show(h.app), UE_OK);
+        auto *window = shell();
+        QVERIFY(window);
+        // Пункт меню: objectName действия, «-» для разделителя, «Заголовок>» для подменю.
+        const auto items = [](const QList<QAction *> &actions) {
+            QStringList result;
+            for (const auto *item : actions)
+                result << (item->isSeparator() ? QStringLiteral("-")
+                           : item->menu()      ? item->text() + QStringLiteral(">")
+                                               : item->objectName());
+            return result;
+        };
+        const auto id = [](uint64_t action) { return QStringLiteral("action-%1").arg(action); };
+        const auto *bar = window->menuBar();
+        QCOMPARE(items(bar->actions()), (QStringList{QStringLiteral("Файл>"), QStringLiteral("Правка>"),
+                                                     QStringLiteral("Поиск>"), QStringLiteral("Фильтр>"),
+                                                     QStringLiteral("Вид>"), QStringLiteral("Структура>"),
+                                                     QStringLiteral("Просмотр>")}));
+        const auto *structure = bar->actions().at(5)->menu();
+        QCOMPARE(items(structure->actions()),
+                 (QStringList{QStringLiteral("JSON>"), QStringLiteral("JSON Lines>"), QStringLiteral("XML>"),
+                              QStringLiteral("-"), id(UE_ACTION_STRUCTURE_CURSOR), id(UE_ACTION_UNFOLD_ALL)}));
+        QCOMPARE(items(structure->actions().at(0)->menu()->actions()),
+                 (QStringList{id(UE_ACTION_JSON_VALIDATE), id(UE_ACTION_JSON_FORMAT), QStringLiteral("-"),
+                              id(UE_ACTION_JSON_KEYS), id(UE_ACTION_JSON_VALUES), QStringLiteral("-"),
+                              id(UE_ACTION_FOLD_BLOCK), id(UE_ACTION_JSON_TREE)}));
+        QCOMPARE(items(structure->actions().at(1)->menu()->actions()),
+                 (QStringList{id(UE_ACTION_JSONL_VALIDATE), id(UE_ACTION_JSONL_FORMAT)}));
+        QCOMPARE(items(structure->actions().at(2)->menu()->actions()),
+                 (QStringList{id(UE_ACTION_XML_VALIDATE), id(UE_ACTION_XML_FORMAT), QStringLiteral("-"),
+                              id(UE_ACTION_XML_TEXT), id(UE_ACTION_XML_ATTRIBUTES), id(UE_ACTION_XPATH),
+                              QStringLiteral("-"), id(UE_ACTION_XML_FOLD), id(UE_ACTION_XML_TREE)}));
+        // Обход всего дерева меню: каждое действие окна встречается ровно один раз.
+        QHash<QString, int> seen;
+        std::vector<const QMenu *> pending;
+        for (const auto *item : bar->actions())
+            pending.push_back(item->menu());
+        while (!pending.empty()) {
+            const auto *menu = pending.back();
+            pending.pop_back();
+            for (const auto *item : menu->actions())
+                if (item->menu())
+                    pending.push_back(item->menu());
+                else if (!item->isSeparator())
+                    ++seen[item->objectName()];
+        }
+        const auto all = window->findChildren<QAction *>(QRegularExpression(QStringLiteral("^action-\\d+$")));
+        QVERIFY(!all.isEmpty());
+        for (const auto *item : all)
+            QVERIFY2(seen.value(item->objectName()) == 1, qUtf8Printable(item->objectName()));
+        QCOMPARE(seen.size(), all.size());
     }
 };
 QTEST_MAIN(MainWindowTest)

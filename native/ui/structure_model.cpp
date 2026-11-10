@@ -3,7 +3,6 @@
 #include "search_dialog.h"
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -245,19 +244,19 @@ void StructureDock::clear() {
 }
 void SearchDialog::xpathMode() {
   filterMode(false);
-  setWindowTitle(QStringLiteral("XPath 1.0"));
-  all_->setText(QStringLiteral("Выполнить XPath"));
-  if (auto *form = findChild<QFormLayout *>()) {
-    if (auto *label = qobject_cast<QLabel *>(form->labelForField(pattern_)))
+  setTitle(QStringLiteral("XPath 1.0"));
+  all_->setText(QStringLiteral("Enter=Выполнить XPath"));
+  // Надписи полей находятся по buddy; поле замены в режиме XPath (вид замены,
+  // search_transfer.cpp) несёт префиксы пространств имён (макет 8).
+  for (auto *label : findChildren<QLabel *>()) {
+    if (label->buddy() == pattern_)
       label->setText(QStringLiteral("Выражение XPath:"));
-    if (replacement_)
-      if (auto *label =
-              qobject_cast<QLabel *>(form->labelForField(replacement_)))
-        label->setText(
-            QStringLiteral("Префиксы (JSON, например {\"p\":\"urn:x\"}):"));
+    else if (label->buddy() == replacement_)
+      label->setText(
+          QStringLiteral("Префиксы (JSON, например {\"p\":\"urn:x\"}):"));
   }
-  message_->setText(
-      QStringLiteral("XPath 1.0: пути, predicates и стандартные функции. "
-                     "Внешние и пользовательские функции недоступны."));
+  message(QStringLiteral("XPath 1.0: пути, predicates и стандартные функции. "
+                         "Внешние и пользовательские функции недоступны."),
+          "info");
 }
 } // namespace uniedit

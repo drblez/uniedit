@@ -377,9 +377,12 @@ Full→Windowed→Full без потери истории, kill во время 
 Структуры C ABI и прежние номера команд не меняются. Добавлены глобальные команды
 20 OpenDialog, 21 Notice (owned UTF-8 payload), 22 OpenPathDone (arg0=token),
 23 CancelOpen. Все прочие поля глобальной команды нулевые; только Notice принимает
-payload. OpenDialog создаёт локальный QFileDialog ExistingFiles/AcceptOpen,
-file scheme, без автоматического разрешения symlinks и custom directory icons.
-Диалог non-blocking; его закрытие без выбора не создаёт документ.
+payload. OpenDialog создаёт собственную ISPF-панель «Открыть файл» (FilePanel,
+режим Open): только существующие локальные файлы, без автоматического разрешения
+symlinks и значков каталогов. Панель non-blocking; её закрытие без выбора не создаёт
+документ. Выбранный путь проверяется в панели до подтверждения выбора: недопустимый
+путь (UNC, URI, `\\?\`) отклоняется сообщением в строке 2 панели, событие OpenPath
+со status=UE_INVALID не создаётся.
 
 Event 6 OpenPath содержит owned UTF-8 путь, arg0=Open, arg1=уникальный ненулевой
 token; view/document/revision/generation/requestID нулевые. Go освобождает payload

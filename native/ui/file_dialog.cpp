@@ -1,8 +1,8 @@
 #include "file_dialog.h"
 #include "bridge_internal.h"
 #include <QApplication>
+#include "file_panel.h"
 #include <QDir>
-#include <QFileDialog>
 #include <QStringEncoder>
 #include <QWidget>
 namespace uniedit {
@@ -31,20 +31,14 @@ bool FileDialog::local(const QUrl &url) {
 ue_status FileDialog::open() {
     if (!ready())
         return UE_BUSY;
-    auto *dialog = new QFileDialog(window_, QStringLiteral("Открыть файл"));
+    // Панель ISPF (макет 1) вместо QFileDialog, который не воспроизводит оформление 3270.
+    // Недопустимый путь панель отклоняет в строке 2 до accept, событие OpenPath не создаётся.
+    auto *dialog = new FilePanel(window_, FilePanel::Mode::Open, QStringLiteral("Открыть файл"), QString());
     dialog_ = dialog;
     dialog->setObjectName(QStringLiteral("open-local-files"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    // Qt picker наследует встроенный шрифт/палитру на всех ОС.
-    dialog->setOption(QFileDialog::DontUseNativeDialog);
-    dialog->setOption(QFileDialog::DontResolveSymlinks);
-    dialog->setOption(QFileDialog::ReadOnly);
-    dialog->setOption(QFileDialog::DontUseCustomDirectoryIcons);
-    dialog->setAcceptMode(QFileDialog::AcceptOpen);
-    dialog->setFileMode(QFileDialog::ExistingFiles);
-    dialog->setSupportedSchemes({QStringLiteral("file")});
-    connect(dialog, &QFileDialog::filesSelected, this, [this](const QStringList &paths) {
-        const auto status = guarded([&] { return enqueue(paths); });
+    connect(dialog, &QDialog::accepted, this, [this, dialog] {
+        const auto status = guarded([&] { return enqueue(dialog->selected()); });
         if (status != UE_OK) {
             failure_ = status;
             timer_.start();

@@ -7,9 +7,9 @@
 #include <QStringList>
 #include <QTimer>
 #include <QUrl>
-class QFileDialog;
 class QWidget;
 namespace uniedit {
+class FilePanel;
 // Qt владеет списком выбранных имён. Отправка по одному пути с backpressure;
 // source I/O/проверку версии выполняет Go worker, не GUI.
 class FileDialog final : public QObject {
@@ -18,7 +18,7 @@ class FileDialog final : public QObject {
  * @param parent QObject/оконный владелец.
  * @param sink Очередь owned UTF-8 путей с backpressure. */
     FileDialog(QWidget *parent, NativeEventSink sink);
-/** Показывает локальный readonly QFileDialog без блокировки actor/WAL.
+/** Показывает файловую панель ISPF в режиме Open без блокировки actor/WAL.
  * @return UE_OK либо UE_BUSY при незавершённой прежней передаче. */
     ue_status open();
 /** Принимает список путей для последовательной отправки.
@@ -44,7 +44,7 @@ class FileDialog final : public QObject {
  * и awaiting_ удерживают единственный исход и token до ACK. */
     QWidget *window_;
     NativeEventSink sink_;
-    QPointer<QFileDialog> dialog_;
+    QPointer<FilePanel> dialog_;
     QStringList pending_;
     qsizetype next_ = 0;
     QTimer timer_;

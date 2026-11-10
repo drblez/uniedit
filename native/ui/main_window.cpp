@@ -124,14 +124,16 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     auto *viewMenu=menuBar()->addMenu(QStringLiteral("Вид"));
     action(viewMenu,UE_ACTION_COMMAND,QStringLiteral("Command ===>"),QKeySequence(Qt::Key_F2));
     action(viewMenu,UE_ACTION_PROFILE,QStringLiteral("Профиль и клавиши…"),{});
-    jsonActions();
-    xmlActions();
     action(viewMenu,UE_ACTION_LINE_COMMANDS,QStringLiteral("Строковые команды"),{});
+    // JSON, JSON Lines и XML — подменю одного меню «Структура»; действия,
+    // общие для форматов, стоят в нём самом, поэтому каждое действие
+    // встречается в меню один раз.
     auto *structureMenu=menuBar()->addMenu(QStringLiteral("Структура"));
-    action(structureMenu,UE_ACTION_JSON_TREE,QStringLiteral("Обновить дерево JSON"),{});
-    action(structureMenu,UE_ACTION_XML_TREE,QStringLiteral("Обновить дерево XML"),{});
+    jsonActions(structureMenu);
+    xmlActions(structureMenu);
+    structureMenu->addSeparator();
     action(structureMenu,UE_ACTION_STRUCTURE_CURSOR,QStringLiteral("Узел в позиции курсора"),{});
-    action(structureMenu,UE_ACTION_XPATH,QStringLiteral("XPath…"),{});
+    action(structureMenu,UE_ACTION_UNFOLD_ALL,QStringLiteral("Раскрыть всё и сбросить фильтры"),{});
     auto *browseMenu = menuBar()->addMenu(QStringLiteral("Просмотр"));
     action(browseMenu, UE_ACTION_FOLLOW, QStringLiteral("Наблюдать файл"), QKeySequence());
     action(browseMenu, UE_ACTION_AUTOSCROLL, QStringLiteral("Прокручивать к концу"), QKeySequence());
@@ -194,8 +196,6 @@ ue_status MainWindow::dialog(const ue_request &request, const QByteArray &payloa
 void MainWindow::cancelDialog() { dialogs_->cancel(); }
 QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
                             const QKeySequence &key) {
-    const auto existing=actions_.find(id);
-    if (existing!=actions_.end()) {menu->addAction(existing->second);return existing->second;}
     auto *item = menu->addAction(title);
     item->setObjectName(QStringLiteral("action-%1").arg(id));
     item->setShortcut(key);
