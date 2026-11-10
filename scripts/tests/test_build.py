@@ -17,7 +17,7 @@ module_spec.loader.exec_module(build)
 class KitTests(unittest.TestCase):
     def test_msvc_qt_cannot_be_mixed_with_mingw(self):
         with self.assertRaises(ValueError):
-            build.validate_kit("win32-msvc", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "15.1.0", "Windows")
+            build.validate_kit("win32-msvc", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "13.1.0", "Windows")
 
     def test_wrong_mingw_version_and_targets_are_rejected(self):
         with self.assertRaises(ValueError):
@@ -26,7 +26,7 @@ class KitTests(unittest.TestCase):
             build.validate_kit("linux-g++", "aarch64-linux-gnu", "x86_64-linux-gnu", "13.3.0", "Linux")
 
     def test_supported_kit_is_accepted(self):
-        build.validate_kit("win32-g++", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "15.1.0", "Windows")
+        build.validate_kit("win32-g++", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "13.1.0", "Windows")
         build.validate_kit("linux-g++", "x86_64-linux-gnu", "x86_64-linux-gnu", "13.3.0", "Linux")
         build.validate_kit("macx-clang", "arm64-apple-darwin24", "arm64-apple-darwin24", "16.0.0", "Darwin")
 

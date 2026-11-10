@@ -9,7 +9,7 @@
 
 `python3 -m unittest discover -s scripts/tests -v`: 28 PASS
 (`build/reports/quality-python.log`). Проверяются единый Qt/CGO MinGW-w64
-15.1 kit, отклонение MSVC/другой версии/несовпадающих C/C++ targets,
+13.1 kit, отклонение MSVC/другой версии/несовпадающих C/C++ targets,
 полнота официального Core5Compat patch, hashes SDK, отсутствие shell expansion
 в окружении, состав package-manifest и отказ при коллизии runtime-файлов.
 

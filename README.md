@@ -31,7 +31,7 @@ build/bin/uniedit --read-only -- файл.txt
 build/bin/uniedit --browse -- журнал.log
 ```
 
-На Windows используется один MinGW-w64 15.1/Qt/CGO kit, `--emit-env powershell`
+На Windows используется один MinGW-w64 13.1/Qt/CGO kit, `--emit-env powershell`
 и `. .\build\env.ps1`; на macOS — Qt/Clang. Глобальные настройки Go не меняются.
 `--index` явно запрашивает необязательный индекс; обычное открытие его не требует.
 

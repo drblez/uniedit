@@ -111,8 +111,11 @@ def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, syste
     if cc_target != cxx_target:
         raise ValueError("C и C++ компиляторы принадлежат разным kit")
     if system == "Windows":
-        if spec != "win32-g++" or "mingw" not in cxx_target or version != "15.1.0":
-            raise ValueError("Windows требует согласованный MinGW-w64 15.1, не MSVC")
+        # Официальные сборки Qt 6.12.0 для MinGW собраны MinGW-w64 13.1 (posix, seh, msvcrt).
+        # Компилятор с другим CRT несовместим с ними в одном процессе: libstdc++-6.dll
+        # сборки с UCRT не загружается в Qt-программы (0xC0000139).
+        if spec != "win32-g++" or "mingw" not in cxx_target or version != "13.1.0":
+            raise ValueError("Windows требует согласованный MinGW-w64 13.1, не MSVC")
     elif system == "Darwin":
         if spec != "macx-clang" or "darwin" not in cxx_target:
             raise ValueError("macOS требует согласованный Qt/Clang kit")
@@ -209,7 +212,9 @@ def build_cpp_archive(sources: list[Path], includes: list[Path], target: Path, c
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         built = list(pool.map(compile_one, enumerate(sources)))
     response = objects / "archive.rsp"
-    response.write_text("\n".join(shlex.quote(str(p)) for p in built) + "\n", encoding="utf-8")
+    # ar разбирает @-файл по правилам libiberty: обратная косая черта экранирует
+    # следующий символ, поэтому пути Windows записываются с прямыми косыми.
+    response.write_text("\n".join(shlex.quote(p.as_posix()) for p in built) + "\n", encoding="utf-8")
     temporary = target.with_suffix(".a.new")
     temporary.unlink(missing_ok=True)
     run([ar, "rcs", str(temporary), "@" + str(response)])
@@ -323,6 +328,16 @@ def main() -> int:
                     # собственного ELF сохраняет bundled C++ runtime без передачи env/секретов.
                     link_flags = ["-ldflags", "-extldflags=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../qt/lib"]
                 run([go, "build", "-a", "-trimpath", *link_flags, "-o", str(output / "bin" / (binary + suffix)), "./cmd/" + binary], cwd=ROOT, env=environment)
+            if os.name == "nt":
+                # Без DLL Qt, плагинов и runtime MinGW рядом exe не запускается вне env.ps1
+                # (0xC0000135). Раскладка повторяет поставку scripts/package.py.
+                # windeployqt отклоняет uniedit-worker.exe как программу без Qt; нужный ему
+                # runtime MinGW кладётся в тот же каталог при раскладке uniedit.exe.
+                deploy = sdk_path(ROOT, sdk["qmake"]["path"]).parent / "windeployqt.exe"
+                run([str(deploy), "--release", "--compiler-runtime", "--no-translations", "--dir", str(output / "bin"),
+                     str(output / "bin/uniedit.exe")], env=environment)
+                compat = next(lib for lib in sdk["libraries"] if lib["module"] == "Core5Compat")
+                shutil.copy2(sdk_path(ROOT, compat["path"]), output / "bin/Qt6Core5Compat.dll")
         report = {"schema": 1, "status": "PASS", "scope": "native-components" if args.native_only else "application-build",
                   "go": go_version, "qt": version, "compiler": run([cxx, "--version"], capture=True).splitlines()[0],
                   "target": cxx_target, "manifest_sha256": digest(ROOT / "third_party/manifest.json"),
