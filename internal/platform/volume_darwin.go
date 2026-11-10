@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// sourceVolume подтверждает локальный APFS через fstatfs, отдельно отвергая виртуальные и сетевые тома.
 func sourceVolume(ctx context.Context, gate IOGate, file *nativeFile, _ string, _ uint64) (source.VolumeType, error) {
 	var stat unix.Statfs_t
 	if err := gate.Do(ctx, IOCall{Kind: StatCall, Handle: file.token}, func() error { return unix.Fstatfs(file.fd, &stat) }); err != nil {

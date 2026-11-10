@@ -8,7 +8,10 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/view"
 )
 
+// SessionStateField — tag фиксированного 512-байтового состояния документа.
 const SessionStateField = 1
+
+// SessionSourcePathField — tag потокового UTF-8 пути источника без NUL.
 const SessionSourcePathField = 2
 
 // Source paths/opaque extensions хранятся отдельно потоковыми fields manifest.
@@ -24,6 +27,9 @@ type SessionDocument struct {
 	SourceRoot                                 bool
 }
 
+// Validate проверяет согласованность s: версии, формат, режим/проекцию,
+// source binding, позиции и dirty/savepoint. Возвращает ErrInvalid либо
+// ошибку версии источника; существование/hash физических файлов не проверяет.
 func (s SessionDocument) Validate() error {
 	d := s.Document
 	if d.ID == 0 || d.RootID == 0 || d.Revision == 0 || d.SaveRevision == 0 || d.SaveRevision > d.Revision || !d.Mode.Valid() || !d.Recovery.Valid() || d.Format.Validate() != nil || s.SavedFormat.Validate() != nil || s.View.Validate() != nil || s.View.DocumentID != d.ID || s.View.RootID != d.RootID || s.View.Revision != d.Revision {
@@ -70,6 +76,7 @@ func (s SessionDocument) Validate() error {
 	return nil
 }
 
+// sessionEncodingCode переводит поддержанную кодировку в стабильный schema-1 код, неизвестную — в ноль.
 func sessionEncodingCode(e document.Encoding) byte {
 	switch e {
 	case document.UTF8:
@@ -89,6 +96,8 @@ func sessionEncodingCode(e document.Encoding) byte {
 	}
 	return 0
 }
+
+// sessionEncoding восстанавливает кодировку по schema-1 коду, неизвестный код — в пустое имя.
 func sessionEncoding(code byte) document.Encoding {
 	switch code {
 	case 1:
@@ -108,6 +117,8 @@ func sessionEncoding(code byte) document.Encoding {
 	}
 	return ""
 }
+
+// sessionEOLCode переводит LF/CRLF/CR в стабильный schema-1 код.
 func sessionEOLCode(e document.EOL) byte {
 	switch e {
 	case document.LF:
@@ -119,6 +130,8 @@ func sessionEOLCode(e document.EOL) byte {
 	}
 	return 0
 }
+
+// sessionEOL восстанавливает окончание строки, неизвестный код — в пустое значение.
 func sessionEOL(code byte) document.EOL {
 	switch code {
 	case 1:
@@ -130,11 +143,15 @@ func sessionEOL(code byte) document.EOL {
 	}
 	return ""
 }
+
+// putPosition кодирует root, ordinal piece и raw offset без сужения uint64.
 func putPosition(data []byte, p document.DocPosition) {
 	binary.LittleEndian.PutUint64(data[:8], uint64(p.RootID))
 	binary.LittleEndian.PutUint64(data[8:16], uint64(p.PieceID))
 	binary.LittleEndian.PutUint64(data[16:24], p.Offset)
 }
+
+// getPosition декодирует фиксированную координату; семантику проверяет владелец root.
 func getPosition(data []byte) document.DocPosition {
 	return document.DocPosition{RootID: document.RootID(binary.LittleEndian.Uint64(data[:8])), PieceID: document.PieceID(binary.LittleEndian.Uint64(data[8:16])), Offset: binary.LittleEndian.Uint64(data[16:24])}
 }
@@ -235,6 +252,10 @@ func EncodeSessionDocument(s SessionDocument) (out [512]byte, failure error) {
 	}
 	return out, nil
 }
+
+// DecodeSessionDocument разбирает ровно 512 байтов data schema 1.
+// Возвращает SessionDocument либо ошибку схемы/резерва/согласованности;
+// неизвестные поля не переосмысляются, physical refs проверяются отдельно.
 func DecodeSessionDocument(data []byte) (s SessionDocument, failure error) {
 	if len(data) != 512 || binary.LittleEndian.Uint16(data[:2]) != 1 || !allZero(data[2:4]) || !allZero(data[301:304]) || !allZero(data[480:]) {
 		return s, ErrManifestCorrupt

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Приёмка фазы 3: реальные Qt/controller/workers, форматы и полный root больше ОЗУ."""
 
+import sys
+# CLI не добавляет каталог сценариев перед stdlib: json.py — соседний executable.
+if __name__ == "__main__" and not __package__:
+    sys.path.pop(0)
+
 import argparse
 import hashlib
 import importlib.util
@@ -9,7 +14,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -71,6 +75,8 @@ def run(binary: Path, pattern: str, env: dict, reports: Path, name: str, timeout
             if child.poll() is None:
                 terminate(child)
             rss = sampler.stop()
+    # RSS нужен и для FAIL: итоговый код теста не должен уничтожать измерение.
+    (reports / (name + "-rss.json")).write_text(json.dumps(rss, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if code != 0:
         raise ValueError("Сценарий " + name + " завершился ошибкой; см. " + str(output_path))
     print("PASS: " + name + " (" + str(round(time.monotonic()-started, 2)) + " с)", flush=True)

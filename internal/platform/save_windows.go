@@ -39,6 +39,8 @@ type WindowsSaveBackend struct {
 	// verifiedVersion — наблюдаемая версия опубликованного handle после Verify.
 	verifiedVersion source.SourceVersion
 }
+
+// windowsSaveTemp владеет последовательным draft: data, текущие digest/bytes, identity и флаги Sync/Close/отказа.
 type windowsSaveTemp struct {
 	mu                     sync.Mutex
 	data                   *StateFile
@@ -48,19 +50,32 @@ type windowsSaveTemp struct {
 	closed, synced, failed bool
 }
 
+// windowsSavedAttributes перечисляет сохраняемые hidden/system/not-indexed атрибуты.
 const windowsSavedAttributes = windows.FILE_ATTRIBUTE_HIDDEN | windows.FILE_ATTRIBUTE_SYSTEM | windows.FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+
+// windowsKnownSaveAttributes допускает только известные переносимые атрибуты обычного файла.
 const windowsKnownSaveAttributes = windowsSavedAttributes | windows.FILE_ATTRIBUTE_ARCHIVE | windows.FILE_ATTRIBUTE_NORMAL
 
+// windowsSaveIdentity связывает volume serial и file index без сужения 64-bit идентичности.
 func windowsSaveIdentity(info windows.ByHandleFileInformation) source.FileIdentity {
 	return source.FileIdentity{System: "Windows", VolumeID: uint64(info.VolumeSerialNumber), FileLow: uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow)}
 }
+
+// windowsSaveSize объединяет high/low DWORD размера файла.
 func windowsSaveSize(info windows.ByHandleFileInformation) uint64 {
 	return uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow)
 }
+
+// windowsSaveVersion переводит FILETIME в Unix seconds/nanos для той же identity/generation без полного hash.
 func windowsSaveVersion(info windows.ByHandleFileInformation, generation uint64) source.SourceVersion {
 	ticks := uint64(info.LastWriteTime.HighDateTime)<<32 | uint64(info.LastWriteTime.LowDateTime)
 	return source.SourceVersion{Generation: generation, Identity: windowsSaveIdentity(info), Size: windowsSaveSize(info), Modified: source.Timestamp{Seconds: int64(ticks/10000000) - 11644473600, Nanoseconds: uint32(ticks%10000000) * 100}}
 }
+
+// OpenWindowsSave открывает назначение absolute под ctx через gate для
+// operationID и recorder. Требует локальный NTFS с persistent ACL, удерживает
+// предков и private transaction directory. Возвращает backend либо ошибку
+// пути/профиля/прав/I/O; ненулевой partial owner требует Close/Wait.
 func OpenWindowsSave(ctx context.Context, gate IOGate, absolute string, operationID uint64, recorder SaveRecorder) (*WindowsSaveBackend, error) {
 	if ctx == nil || gate == nil || recorder == nil || operationID == 0 {
 		return nil, ErrInvalid
@@ -143,6 +158,8 @@ func OpenWindowsSave(ctx context.Context, gate IOGate, absolute string, operatio
 	b.ready = true
 	return b, nil
 }
+
+// call проводит один syscall через gate, сохраняя безопасную ошибку и владение handle.
 func (b *WindowsSaveBackend) call(ctx context.Context, kind CallKind, file *nativeFile, action func() error) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -152,6 +169,8 @@ func (b *WindowsSaveBackend) call(ctx context.Context, kind CallKind, file *nati
 	}
 	return safeError(b.gate.Do(ctx, IOCall{Kind: kind, Handle: file.token}, action))
 }
+
+// open резервирует/открывает дочерний файл и сохраняет каждый ненулевой owner даже при ошибке.
 func (b *WindowsSaveBackend) open(ctx context.Context, name string, mode OpenMode, private bool) (*nativeFile, error) {
 	var sd *windows.SECURITY_DESCRIPTOR
 	var err error
@@ -167,6 +186,8 @@ func (b *WindowsSaveBackend) open(ctx context.Context, name string, mode OpenMod
 	}
 	return file, safeError(err)
 }
+
+// info проверяет обычный disk handle, исключая reparse/device/directory.
 func (b *WindowsSaveBackend) info(ctx context.Context, file *nativeFile) (windows.ByHandleFileInformation, error) {
 	var info windows.ByHandleFileInformation
 	err := b.call(ctx, StatCall, file, func() error { return windows.GetFileInformationByHandle(file.handle, &info) })
@@ -178,9 +199,13 @@ func (b *WindowsSaveBackend) info(ctx context.Context, file *nativeFile) (window
 	}
 	return info, nil
 }
+
+// abs строит wide GUID-путь имени относительно удержанного физического тома.
 func (b *WindowsSaveBackend) abs(name string) (*uint16, error) {
 	return windows.UTF16PtrFromString(b.physical + `\` + name)
 }
+
+// absent доказывает отсутствие имени, не принимая AccessDenied за NotFound.
 func (b *WindowsSaveBackend) absent(ctx context.Context, name string) error {
 	file, err := b.open(ctx, name, ReadOnly, false)
 	if file != nil {
@@ -194,6 +219,8 @@ func (b *WindowsSaveBackend) absent(ctx context.Context, name string) error {
 	}
 	return ErrInvalid
 }
+
+// metadata проверяет поддержанные атрибуты/потоки/security и считает hash сохраняемых metadata.
 func (b *WindowsSaveBackend) metadata(ctx context.Context, file *nativeFile, info windows.ByHandleFileInformation) ([32]byte, error) {
 	var sd *windows.SECURITY_DESCRIPTOR
 	err := b.call(ctx, PermissionsCall, file, func() error {
@@ -231,6 +258,8 @@ func (b *WindowsSaveBackend) metadata(ctx context.Context, file *nativeFile, inf
 	copy(result[:], digest.Sum(nil))
 	return result, nil
 }
+
+// hash читает полный файл ограниченными порциями и повторно сверяет наблюдаемую версию handle.
 func (b *WindowsSaveBackend) hash(ctx context.Context, file *nativeFile, expected windows.ByHandleFileInformation) ([32]byte, error) {
 	digest := sha256.New()
 	data := &StateFile{gate: b.gate, file: file, ready: true}
@@ -262,6 +291,10 @@ func (b *WindowsSaveBackend) hash(ctx context.Context, file *nativeFile, expecte
 	copy(result[:], digest.Sum(nil))
 	return result, nil
 }
+
+// CreateTemp создаёт исключительным образом private draft b под ctx.
+// Возвращает SaveTemp для последовательной записи либо ошибку состояния/
+// прав/I/O; внутренние partial handles остаются у b до Close/Wait.
 func (b *WindowsSaveBackend) CreateTemp(ctx context.Context) (SaveTemp, error) {
 	if ctx == nil || !b.ready || b.closed || b.temp != nil {
 		return nil, ErrInvalid
@@ -285,6 +318,10 @@ func (b *WindowsSaveBackend) CreateTemp(ctx context.Context) (SaveTemp, error) {
 	b.temp = &windowsSaveTemp{data: &StateFile{gate: b.gate, file: file, ready: true, writable: true}, digest: sha256.New(), identity: windowsSaveIdentity(info)}
 	return b.temp, nil
 }
+
+// WriteAt добавляет data к f под ctx только по offset текущей длины.
+// Возвращает число байтов и ошибку; короткая запись отравляет draft,
+// после Sync/Close запись запрещена, hash обновляется только при полном успехе.
 func (f *windowsSaveTemp) WriteAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrInvalid
@@ -306,6 +343,9 @@ func (f *windowsSaveTemp) WriteAt(ctx context.Context, data []byte, offset int64
 	f.bytes += uint64(n)
 	return n, nil
 }
+
+// Sync подтверждает данные f под ctx и запрещает последующую запись.
+// Возвращает ошибку аргументов/состояния/I/O; отказ отравляет draft.
 func (f *windowsSaveTemp) Sync(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -322,6 +362,10 @@ func (f *windowsSaveTemp) Sync(ctx context.Context) error {
 	f.synced = true
 	return nil
 }
+
+// Close выполняет однократное закрытие f под ctx, возвращая ошибку
+// аргументов/состояния/ОС. Неуспешный исход сохраняет физическое владение
+// до Wait; не означает готовность draft к публикации.
 func (f *windowsSaveTemp) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -338,6 +382,8 @@ func (f *windowsSaveTemp) Close(ctx context.Context) error {
 	}
 	return err
 }
+
+// updateTemp переносит identity/длину/hash draft только после успешных Sync и Close.
 func (b *WindowsSaveBackend) updateTemp() error {
 	if b.temp == nil {
 		return ErrInvalid
@@ -352,6 +398,10 @@ func (b *WindowsSaveBackend) updateTemp() error {
 	copy(b.evidence.TempSHA256[:], b.temp.digest.Sum(nil))
 	return nil
 }
+
+// RecordStage проверяет фактический stage b и записывает evidence под
+// ctx через recorder. Возвращает ошибку состояния/журнала; успех меняет
+// локальный этап, но ранние стадии не подтверждают завершённый Save.
 func (b *WindowsSaveBackend) RecordStage(ctx context.Context, stage SaveStage) error {
 	if ctx == nil || b.closed {
 		return ErrInvalid
@@ -387,6 +437,10 @@ func (b *WindowsSaveBackend) RecordStage(ctx context.Context, stage SaveStage) e
 	b.evidence = next
 	return nil
 }
+
+// CheckDestination сверяет назначение b с options под ctx, включая
+// identity, metadata и полный hash существующего файла либо отсутствие
+// нового. Возвращает ошибку конфликта/профиля/прав/I/O, не публикуя temp.
 func (b *WindowsSaveBackend) CheckDestination(ctx context.Context, options SaveOptions) error {
 	if ctx == nil || b.closed || !b.ready || b.checkAttempted || b.evidence.Stage != SavePrepared {
 		return ErrInvalid
@@ -448,6 +502,8 @@ func (b *WindowsSaveBackend) CheckDestination(ctx context.Context, options SaveO
 	b.checked = true
 	return nil
 }
+
+// checkOriginal повторно доказывает identity, metadata, обычный поток и полный hash удержанного назначения.
 func (b *WindowsSaveBackend) checkOriginal(ctx context.Context) error {
 	info, err := b.info(ctx, b.original)
 	if err != nil {
@@ -474,6 +530,8 @@ func (b *WindowsSaveBackend) checkOriginal(ctx context.Context) error {
 	// Ancestors и открытый original без SHARE_DELETE не допускают подмену имени.
 	return nil
 }
+
+// backup создаёт автономную private копию прежнего содержимого и подтверждает её hash/Flush.
 func (b *WindowsSaveBackend) backup(ctx context.Context) error {
 	backup, err := b.open(ctx, b.evidence.Backup, CreateNew, true)
 	if err != nil {
@@ -530,6 +588,10 @@ func (b *WindowsSaveBackend) backup(ctx context.Context) error {
 	}
 	return target.Close(ctx)
 }
+
+// ArmPublication готовит сохранение b с options под ctx: проверяет
+// кандидат/назначение, backup и metadata, подтверждает barrier и записывает
+// armed evidence. Возвращает ошибку до публикации; повтор попытки запрещён.
 func (b *WindowsSaveBackend) ArmPublication(ctx context.Context, options SaveOptions) error {
 	if ctx == nil || b.closed || !b.checked || b.armAttempted || b.evidence.Stage != SaveVersionChecked || options != b.evidence.Options {
 		return ErrInvalid
@@ -623,6 +685,11 @@ func (b *WindowsSaveBackend) verifyTempAtPublication(ctx context.Context) error 
 	}
 	return safeError(file.close(ctx, b.gate))
 }
+
+// Publish выполняет единственную попытку изменения имён b по options
+// под ctx. Возвращает SavePublication и ошибку отдельно: Unknown требует
+// обследования, Published с ошибкой всё равно означает изменение имён.
+// Устойчивость и точный hash подтверждаются последующими методами.
 func (b *WindowsSaveBackend) Publish(ctx context.Context, options SaveOptions) (SavePublication, error) {
 	if ctx == nil || b.closed || !b.armed || b.attempted || options != b.evidence.Options {
 		return SaveNotPublished, ErrInvalid
@@ -707,6 +774,10 @@ func (b *WindowsSaveBackend) Publish(ctx context.Context, options SaveOptions) (
 	b.published = publication == SavePublished
 	return publication, safeError(err)
 }
+
+// VerifyPublished перечитывает опубликованный файл b под ctx и сверяет
+// identity/размер/metadata/полный hash с temp. Возвращает ошибку состояния,
+// конфликта/профиля/I/O; до успеха PublishedVersion не подтверждена.
 func (b *WindowsSaveBackend) VerifyPublished(ctx context.Context) error {
 	if ctx == nil || b.closed || !b.published {
 		return ErrInvalid
@@ -757,6 +828,10 @@ func (b *WindowsSaveBackend) PublishedVersion() (source.SourceVersion, bool) {
 	}
 	return b.verifiedVersion, true
 }
+
+// SyncPublication подтверждает barrier опубликованных имён b под ctx.
+// Возвращает ошибку состояния/I/O; только успех разрешает этап SaveDurable,
+// сам durable journal этап записывается отдельно через RecordStage.
 func (b *WindowsSaveBackend) SyncPublication(ctx context.Context) error {
 	if ctx == nil || b.closed || !b.published || b.publishedFile == nil || b.durable || b.verifiedVersion.Validate() != nil {
 		return ErrInvalid
@@ -770,6 +845,10 @@ func (b *WindowsSaveBackend) SyncPublication(ctx context.Context) error {
 	b.durable = true
 	return nil
 }
+
+// Close закрывает все принадлежащие b handles под ctx и возвращает
+// объединённые ошибки. Temp/backup/журнал не удаляются; ошибка не заменяет
+// физический Wait и не разрешает повторить неоднозначную публикацию.
 func (b *WindowsSaveBackend) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid

@@ -23,11 +23,23 @@ LOCK = ROOT / "build/deps/source-lock.json"
 
 
 def sha256(path: Path) -> str:
+    """Считает SHA-256 файла.
+
+    Args:
+        path: Проверяемый archive/patch.
+    Returns:
+        Hex digest; ошибки I/O не скрываются."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def tree_hash(path: Path) -> str:
+    """Считает стабильный hash дерева исходников.
+
+    Args:
+        path: Распакованный компонент.
+    Returns:
+        SHA-256 упорядоченных относительных имён/содержимого."""
     digest = hashlib.sha256()
     for entry in sorted(path.rglob("*")):
         if entry.is_symlink():
@@ -41,6 +53,13 @@ def tree_hash(path: Path) -> str:
 
 
 def archive(component: dict, download: bool) -> Path:
+    """Находит и проверяет locked archive.
+
+    Args:
+        component: Запись third_party manifest.
+        download: Разрешение получить отсутствующий archive.
+    Returns:
+        Path локального проверенного archive; hash mismatch останавливает подготовку."""
     info = component["archive"]
     name = info["filename"]
     if Path(name).name != name or not re.fullmatch(r"[0-9a-f]{64}", info["sha256"]):
@@ -79,6 +98,16 @@ def archive(component: dict, download: bool) -> Path:
 
 
 def prepare(component: dict, source: Path, destination: Path, records: dict, patch: dict | None) -> dict:
+    """Распаковывает компонент и применяет зафиксированные patches.
+
+    Args:
+        component: Locked описание зависимости.
+        source: Проверенный archive.
+        destination: Отдельный каталог исходников.
+        records: Обновляемый provenance отчёт.
+        patch: Необязательное описание исправлений/адаптации контекста.
+    Returns:
+        None; несоответствие состава/hash/patch вызывает исключение."""
     key = component["name"]
     previous = records.get(key)
     expected = {"archive_sha256": component["archive"]["sha256"]}
@@ -141,6 +170,10 @@ def prepare(component: dict, source: Path, destination: Path, records: dict, pat
 
 
 def main() -> int:
+    """Читает argv и подготавливает locked зависимости.
+
+    Returns:
+        Код 0 при успехе либо 1 при отказе с явной причиной."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", action="store_true", help="Разрешить сетевую загрузку недостающих архивов")
     args = parser.parse_args()

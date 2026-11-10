@@ -10,16 +10,20 @@
 
 namespace uniedit::lex {
 namespace {
+/** Property хранит пару неизменяемых строк имени/значения свойства lexer. */
 struct Property {
     const char *name, *value;
 };
+/** jsonProperties включает fold и строгий JSON без comments, с escape styling. */
 constexpr Property jsonProperties[] = {{"fold", "1"},
                                        {"fold.compact", "0"},
                                        {"lexer.json.allow.comments", "0"},
                                        {"lexer.json.escape.sequence", "1"}};
+/** jsonWords задаёт фиксированные JSON/JSON-LD списки ключевых слов. */
 constexpr const char *jsonWords[] = {
     "false null true", "@base @context @container @graph @id @index @language @list @nest @none @prefix "
                        "@propagate @protected @reverse @set @type @value @version @vocab"};
+/** xmlProperties включает XML fold и запрещает ASP/PHP/scripts/template расширения. */
 constexpr Property xmlProperties[] = {{"fold", "1"},
                                       {"fold.compact", "1"},
                                       {"fold.html", "1"},
@@ -33,7 +37,9 @@ constexpr Property xmlProperties[] = {{"fold", "1"},
                                       {"lexer.xml.allow.asp", "0"},
                                       {"lexer.xml.allow.php", "0"},
                                       {"lexer.xml.allow.scripts", "0"}};
+/** xmlWords оставляет внешние keyword списки пустыми для XML. */
 constexpr const char *xmlWords[] = {"", "", "", "", "", ""};
+/** Configuration связывает имя статически доступного lexer и фиксированные свойства/списки с точными counts. */
 struct Configuration {
     const char *name;
     const Property *properties;
@@ -41,6 +47,7 @@ struct Configuration {
     const char *const *words;
     uint32_t wordCount;
 };
+/** config выбирает только встроенный JSON/XML; неизвестный language даёт Failure. */
 Configuration config(uint32_t language) {
     switch (language) {
     case UE_LEX_JSON:
@@ -51,14 +58,19 @@ Configuration config(uint32_t language) {
         throw Failure(UE_LEX_INVALID);
     }
 }
+/** Release вызывает ILexer5::Release вместо delete при любом исходе pass. */
 struct Release {
+/** operator() освобождает ненулевой lexer по его ABI, не бросая исключений. */
     void operator()(Scintilla::ILexer5 *lexer) const noexcept {
         if (lexer)
             lexer->Release();
     }
 };
+/** CallbackIO заимствует проверенные C callbacks ровно на время синхронного worker pass. */
 class CallbackIO final : public PagedIO {
+/** callbacks_ живут дольше адаптера; require переводит закрытый status в Failure. */
     const ue_lex_callbacks &callbacks_;
+/** require отвергает неизвестный код и не подменяет ошибку успешным результатом. */
     static void require(uint32_t status) {
         if (status > UE_LEX_UNSUPPORTED)
             throw Failure(UE_LEX_INVALID);
@@ -67,10 +79,13 @@ class CallbackIO final : public PagedIO {
     }
 
   public:
+/** Конструктор private адаптера заимствует проверенную callback таблицу без копии Go pointers. */
     explicit CallbackIO(const ue_lex_callbacks &callbacks) : callbacks_(callbacks) {}
+/** check вызывает отмену/compute budget callback текущего pass. */
     void check() override {
         require(callbacks_.check(callbacks_.context));
     }
+/** read ограничивает фактическую длину callback запрошенными bytes, сохраняя Failure. */
     uint64_t read(uint32_t stream, uint64_t offset, uint8_t *out, uint32_t bytes) override {
         uint64_t actual = 0;
         require(callbacks_.read(callbacks_.context, stream, offset, out, bytes, &actual));
@@ -78,10 +93,12 @@ class CallbackIO final : public PagedIO {
             throw Failure(UE_LEX_IO);
         return actual;
     }
+/** write передаёт ограниченную borrowed portion в выходной stream и требует полного успеха. */
     void write(uint32_t stream, uint64_t offset, const uint8_t *bytes, uint32_t length) override {
         require(callbacks_.write(callbacks_.context, stream, offset, bytes, length));
     }
 };
+/** guarded ловит Failure/bad_alloc/прочие исключения, возвращая только безопасный C status. */
 template <class Action> ue_lex_status guarded(Action &&action) noexcept {
     try {
         return action();

@@ -11,6 +11,12 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
+// SaveOpenCommand создаёт scoped State capability, SaveCreateCommand temp;
+// SaveWriteCommand дописывает порцию, SaveTempSyncCommand/SaveTempCloseCommand
+// подтверждают её I/O; SaveStageCommand журналирует фазу. SaveCheckCommand
+// проверяет назначение, SaveArmCommand готовит backup, SavePublishCommand
+// меняет имя, SaveVerifyCommand проверяет результат, SaveSyncCommand закрепляет
+// публикацию, SaveCloseCommand закрывает owner без удаления участников.
 const (
 	SaveOpenCommand      = "SaveOpen"
 	SaveCreateCommand    = "SaveCreate"
@@ -26,6 +32,8 @@ const (
 	SaveCloseCommand     = "SaveClose"
 )
 
+// IsSaveCommand принимает command и сообщает, входит ли он в закрытые Save RPC.
+// Не разбирает payload и не разрешает права State: их проверяет Handle.
 func IsSaveCommand(command string) bool {
 	switch command {
 	case SaveOpenCommand, SaveCreateCommand, SaveWriteCommand, SaveTempSyncCommand, SaveTempCloseCommand, SaveStageCommand, SaveCheckCommand, SaveArmCommand, SavePublishCommand, SaveVerifyCommand, SaveSyncCommand, SaveCloseCommand:
@@ -34,13 +42,20 @@ func IsSaveCommand(command string) bool {
 	return false
 }
 
+// saveOpenArgs связывает Directory capability и Destination с private Manifest
+// и immutable Binding документа/истории одной save операции.
 type saveOpenArgs struct {
 	Directory   uint64
 	Destination string
 	Manifest    platform.ObjectName
 	Binding     session.SaveBinding
 }
+
+// saveStepArgs передаёт одну проверяемую Stage durable save journal.
 type saveStepArgs struct{ Stage platform.SaveStage }
+
+// saveStepReply разделяет безопасный Code, фактическую Publication, Written
+// число bytes и Version лишь подтверждённого durable результата.
 type saveStepReply struct {
 	Code        string
 	Publication platform.SavePublication
@@ -48,6 +63,9 @@ type saveStepReply struct {
 	// Version передаётся только после durable stage, без пользовательского пути.
 	Version source.SourceVersion
 }
+
+// saveCapability удерживает id/operation, backend, manifest/temp и options
+// одного State owner; closeAttempted запрещает повтор неизвестного Close.
 type saveCapability struct {
 	id, operation  uint64
 	backend        platform.NativeSave
@@ -67,6 +85,7 @@ type SaveService struct {
 	active *saveCapability
 }
 
+// saveReply кодирует безопасный исход/публикацию/bytes без наблюдаемой durable версии.
 func saveReply(capability uint64, publication platform.SavePublication, n int, err error) (Frame, error) {
 	return saveReplyVersion(capability, publication, n, err, source.SourceVersion{})
 }
@@ -89,6 +108,11 @@ func saveReplyVersion(capability uint64, publication platform.SavePublication, n
 	return Frame{Header: Header{Handle: capability}, Payload: data}, err
 }
 
+// Handle принимает ctx одного State запроса, request с checked operation/
+// capability/binding и gate разрешений syscall. Возвращает Frame с отдельными
+// Code/Publication/Written/Version либо ошибку протокола/доступа/сериализации.
+// Частично открытая capability сохраняется active для Close/Wait даже при
+// ошибке; исходная причина не передаётся как текст. Не создаёт фоновых owners.
 func (s *SaveService) Handle(ctx context.Context, request Frame, gate platform.IOGate) (Frame, error) {
 	if s == nil || s.Role != StateRole || s.IO == nil {
 		return Frame{}, platform.ErrPermissions

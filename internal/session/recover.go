@@ -7,13 +7,22 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
 
+// RecoveryWaiter подтверждает Wait(ctx) физическое завершение прежнего
+// владельца файлов; ошибка запрещает recovery/удаление, отмена не равна выходу.
 type RecoveryWaiter interface{ Wait(context.Context) error }
+
+// RecoveryProgress сообщает Phase, при необходимости StoreID/Generation
+// и Done/Total в единицах фазы (байты или WAL sequence); TotalKnown
+// отличает точный итог от неизвестного.
 type RecoveryProgress struct {
 	Phase                            string
 	StoreID, Generation, Done, Total uint64
 	TotalKnown                       bool
 }
 
+// RecoveryInput связывает DocumentID/Generation с readonly checkpoint
+// и отдельными draft файлами. Open открывает sealed stores, Owner подтверждает
+// Wait прежнего writer, Progress может прервать восстановление ошибкой.
 type RecoveryInput struct {
 	DocumentID document.DocumentID
 	Generation uint64
@@ -26,6 +35,10 @@ type RecoveryInput struct {
 	Owner     RecoveryWaiter
 	Progress  func(RecoveryProgress) error
 }
+
+// RecoveryResult содержит проверенные Pages/Root/History/Catalogue,
+// исход Replay, статистику Copy и число VerifiedPages. Ненулевой результат
+// с ошибкой — только проверенный префикс для обследования, не Ready.
 type RecoveryResult struct {
 	Pages         *document.PageStore
 	Root          *document.Root
@@ -36,6 +49,7 @@ type RecoveryResult struct {
 	VerifiedPages uint64
 }
 
+// recoverySink проверяет draft catalogue и граф каждой WAL-транзакции до смены восстановленных голов.
 type recoverySink struct {
 	current  *RecoveryResult
 	graph    *document.GraphVerifier
@@ -47,6 +61,8 @@ type recoverySink struct {
 	progress func(RecoveryProgress) error
 }
 
+// BeginBase сверяет base с ожидаемым checkpoint s под ctx. Возвращает
+// ошибку отмены либо ErrWALCorrupt; состояние документа не публикует.
 func (s *recoverySink) BeginBase(ctx context.Context, base WALBase) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -56,6 +72,9 @@ func (s *recoverySink) BeginBase(ctx context.Context, base WALBase) error {
 	}
 	return nil
 }
+
+// Begin проверяет record.BeforeRoot под ctx и начинает один draft catalogue.
+// Возвращает ошибку отмены/порядка WAL, не меняя подтверждённые головы.
 func (s *recoverySink) Begin(ctx context.Context, record WALRecord) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -68,6 +87,9 @@ func (s *recoverySink) Begin(ctx context.Context, record WALRecord) error {
 	s.pending = true
 	return nil
 }
+
+// Store проверяет frame, полный hash raw store и добавляет seal в draft
+// под ctx. Возвращает ошибку схемы/версии/графа/I/O/прогресса без публикации.
 func (s *recoverySink) Store(ctx context.Context, frame WALStore) error {
 	if !s.pending {
 		return ErrWALCorrupt
@@ -104,6 +126,8 @@ func (s *recoverySink) Store(ctx context.Context, frame WALStore) error {
 	s.draft = next
 	return nil
 }
+
+// recoverySeeds выдаёт сильные root/history/catalogue ссылки для дискового GraphVerifier.
 func recoverySeeds(root *document.Root, history *document.History, catalogue *document.StoreCatalogue) func(context.Context, func(document.RetainedPage) error) error {
 	return func(ctx context.Context, visit func(document.RetainedPage) error) error {
 		if err := ctx.Err(); err != nil {
@@ -117,6 +141,9 @@ func recoverySeeds(root *document.Root, history *document.History, catalogue *do
 		return nil
 	}
 }
+
+// Commit проверяет record, общую историю и достижимый граф под ctx.
+// Возвращает ошибку WAL/I/O/прогресса; только успех меняет головы recovery s.
 func (s *recoverySink) Commit(ctx context.Context, record WALRecord) error {
 	if !s.pending || record != s.record {
 		return ErrWALCorrupt
@@ -153,6 +180,9 @@ func (s *recoverySink) Commit(ctx context.Context, record WALRecord) error {
 	s.draft = nil
 	return nil
 }
+
+// Abort забывает pending draft s без изменения подтверждённых голов.
+// Контекст не нужен: операция не выполняет I/O и всегда возвращает nil.
 func (s *recoverySink) Abort(context.Context) error { s.pending = false; s.draft = nil; return nil }
 
 // RecoverRootHistory создаёт отдельный disk draft после подтверждённого Wait.

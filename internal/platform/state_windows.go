@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// nativeFile хранит OS handle, permit token и единственный исход попытки Close, не допускающий опасного повтора.
 type nativeFile struct {
 	handle         windows.Handle
 	token          uint64
@@ -24,6 +25,7 @@ type nativeFile struct {
 	closeError     error
 }
 
+// close закрывает handle не более одного раза; token освобождается лишь после подтверждённого успешного Close.
 func (file *nativeFile) close(ctx context.Context, gate IOGate) error {
 	if file.closeAttempted {
 		return file.closeError
@@ -38,6 +40,7 @@ func (file *nativeFile) close(ctx context.Context, gate IOGate) error {
 	return err
 }
 
+// openNative резервирует файловый permit и открывает дочерний объект без следования ссылкам; partial owner сохраняется.
 func openNative(ctx context.Context, gate IOGate, parent windows.Handle, path string, directory bool, mode OpenMode, sd *windows.SECURITY_DESCRIPTOR) (*nativeFile, error) {
 	name, err := windows.NewNTUnicodeString(path)
 	if err != nil {
@@ -80,11 +83,13 @@ func openNative(ctx context.Context, gate IOGate, parent windows.Handle, path st
 	return file, err
 }
 
+// ntNotFound распознаёт NT исход отсутствия файла/пути, не смешивая его с AccessDenied.
 func ntNotFound(err error) bool {
 	var status windows.NTStatus
 	return errors.As(err, &status) && (status.Errno() == windows.ERROR_FILE_NOT_FOUND || status.Errno() == windows.ERROR_PATH_NOT_FOUND)
 }
 
+// privateSD строит protected DACL только для указанного SID, с наследованием для private каталога.
 func privateSD(sid *windows.SID, directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
 	flags := ""
 	if directory {
@@ -93,6 +98,7 @@ func privateSD(sid *windows.SID, directory bool) (*windows.SECURITY_DESCRIPTOR, 
 	return windows.SecurityDescriptorFromString("O:" + sid.String() + "D:P(A;" + flags + ";FA;;;" + sid.String() + ")")
 }
 
+// verifyPrivate проверяет владельца, protected DACL и единственную полно-доступную ACE того же SID.
 func verifyPrivate(ctx context.Context, gate IOGate, file *nativeFile, sid *windows.SID) error {
 	var sd *windows.SECURITY_DESCRIPTOR
 	err := gate.Do(ctx, IOCall{Kind: PermissionsCall, Handle: file.token}, func() error {
@@ -140,14 +146,21 @@ type StateDir struct {
 	ready   bool
 }
 
+// OpenStateRoot открывает либо создаёт private каталог absolute под ctx
+// через gate, проверяя владельца/права. Возвращает StateDir либо ошибку;
+// ненулевой каталог при ошибке всё равно требует Close/Wait, ссылки запрещены.
 func OpenStateRoot(ctx context.Context, gate IOGate, absolute string) (*StateDir, error) {
 	return openStateRoot(ctx, gate, absolute, true, true)
 }
 
+// OpenExistingStateRoot открывает существующий private каталог absolute
+// под ctx через gate с проверкой прав и без следования ссылкам. Возвращает
+// StateDir либо ошибку; ненулевой partial owner требует Close/Wait.
 func OpenExistingStateRoot(ctx context.Context, gate IOGate, absolute string) (*StateDir, error) {
 	return openStateRoot(ctx, gate, absolute, false, true)
 }
 
+// openStateRoot обходит путь по открытым directory handles; create/protected управляют созданием и private проверкой.
 func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, protected bool) (*StateDir, error) {
 	return openStateRootParents(ctx, gate, absolute, create, protected, false)
 }
@@ -234,6 +247,12 @@ func openStateRootParents(ctx context.Context, gate IOGate, absolute string, cre
 // Flush требует GENERIC_WRITE. Отдельный directory handle проверяется по
 // identity; ошибка ОС не превращается в подтверждение durable имени.
 func (dir *StateDir) Sync(ctx context.Context) (failure error) {
+	return dir.syncDirectory(ctx, false)
+}
+
+// syncDirectory закрепляет каталог через writable verified handle; publication
+// добавляет durable evidence одной scoped публикации без вложенного gate.
+func (dir *StateDir) syncDirectory(ctx context.Context, publication bool) (failure error) {
 	if ctx == nil {
 		return ErrInvalid
 	}
@@ -291,10 +310,13 @@ func (dir *StateDir) Sync(ctx context.Context) (failure error) {
 	if actual.VolumeSerialNumber != current.VolumeSerialNumber || actual.FileIndexHigh != current.FileIndexHigh || actual.FileIndexLow != current.FileIndexLow || actual.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || actual.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
 		return ErrPermissions
 	}
-	err = dir.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: token}, func() error { return windows.FlushFileBuffers(file.handle) })
+	err = dir.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: token, ConfirmsDurability: publication}, func() error { return windows.FlushFileBuffers(file.handle) })
 	return safeError(err)
 }
 
+// Close запрещает обращения к dir и закрывает все принадлежащие handles
+// под ctx. Возвращает объединённые ошибки; неподтверждённый Close сохраняет
+// permit до физического Wait worker, слепой повтор системного Close запрещён.
 func (dir *StateDir) Close(ctx context.Context) error {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
@@ -308,13 +330,18 @@ func (dir *StateDir) Close(ctx context.Context) error {
 	return safeError(errors.Join(failures...))
 }
 
+// queryVolume вызывает фиксированный системный NtQueryVolumeInformationFile для открытого тома.
 var queryVolume = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtQueryVolumeInformationFile")
 
+// fullVolumeSize повторяет FILE_FS_FULL_SIZE_INFORMATION: units и размеры секторов переводятся с проверкой переполнения.
 type fullVolumeSize struct {
 	Total, CallerAvailable, ActualAvailable int64
 	SectorsPerUnit, BytesPerSector          uint32
 }
 
+// Space измеряет доступные пользователю и полные байты тома dir под ctx.
+// Возвращает DiskSpace с временем наблюдения либо ошибку I/O/счётчиков/
+// ErrClosed; оценка не гарантирует последующую запись.
 func (dir *StateDir) Space(ctx context.Context) (DiskSpace, error) {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
@@ -340,6 +367,8 @@ func (dir *StateDir) Space(ctx context.Context) (DiskSpace, error) {
 	return DiskSpace{AvailableBytes: uint64(size.CallerAvailable) * unit, CapacityBytes: uint64(size.Total) * unit, ObservedAt: time.Now()}, nil
 }
 
+// StateFile владеет native file/gate. Mutex сериализует I/O; ready
+// запрещает обращения после закрытия, writable задаёт права capability.
 type StateFile struct {
 	mu              sync.Mutex
 	gate            IOGate
@@ -347,6 +376,10 @@ type StateFile struct {
 	ready, writable bool
 }
 
+// OpenObject открывает private name относительно dir в mode под ctx,
+// проверяя обычный файл, единственную ссылку и private права. Возвращает
+// StateFile либо ошибку; ненулевой partial owner требует Close/Wait.
+// CreateNew исключает перезапись существующего имени.
 func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenMode) (*StateFile, error) {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
@@ -383,6 +416,9 @@ func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenM
 	return result, nil
 }
 
+// ReadAt читает под ctx в data по byte offset файла, до 256 КиБ.
+// Возвращает число байтов и ошибку I/O/EOF либо ErrInvalid/ErrClosed;
+// не сужает координату и не удерживает data после возврата.
 func (file *StateFile) ReadAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -404,6 +440,9 @@ func (file *StateFile) ReadAt(ctx context.Context, data []byte, offset int64) (i
 	return int(n), safeError(err)
 }
 
+// WriteAt пишет data под ctx по byte offset writable файла, до 256 КиБ.
+// Возвращает число байтов и ошибку, включая short write; readonly/неверный
+// диапазон отклоняется. Успех записи ещё не подтверждает Sync.
 func (file *StateFile) WriteAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -425,6 +464,8 @@ func (file *StateFile) WriteAt(ctx context.Context, data []byte, offset int64) (
 	return int(n), safeError(err)
 }
 
+// Sync подтверждает содержимое file под ctx через gate и возвращает
+// ошибку ОС/ErrClosed. Устойчивость имени требует отдельного directory barrier.
 func (file *StateFile) Sync(ctx context.Context) error {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -434,6 +475,8 @@ func (file *StateFile) Sync(ctx context.Context) error {
 	return safeError(file.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: file.file.token}, func() error { return windows.FlushFileBuffers(file.file.handle) }))
 }
 
+// Size возвращает текущую длину file в байтах под ctx либо ошибку I/O/
+// ErrClosed/ErrInvalid для недопустимого размера; текст не читается.
 func (file *StateFile) Size(ctx context.Context) (uint64, error) {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -447,6 +490,10 @@ func (file *StateFile) Size(ctx context.Context) (uint64, error) {
 	}
 	return uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow), nil
 }
+
+// Close запрещает новые обращения к file и подтверждает однократный Close
+// под ctx. Возвращает безопасную ошибку; при неопределённом исходе permit
+// сохраняется до Wait физического worker, а не освобождается по Cancel.
 func (file *StateFile) Close(ctx context.Context) error {
 	file.mu.Lock()
 	defer file.mu.Unlock()

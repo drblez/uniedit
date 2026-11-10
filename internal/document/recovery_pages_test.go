@@ -58,3 +58,32 @@ func TestRecoveryPageStoreReadsConfirmedRootsWithoutRewritingPartialTail(t *test
 		t.Fatal("хвост автоматически усечён/перезаписан", err)
 	}
 }
+
+// TestPinnedPagesIgnoreConcurrentAppend читает закреплённый root независимо от
+// новых полных страниц и оборванного append, запрещая доступ к более позднему root.
+func TestPinnedPagesIgnoreConcurrentAppend(t *testing.T) {
+	pages, backend := testPageStore(t)
+	first := rootFor(t, pages, piece(1, 12))
+	count := pages.Stats().Pages
+	second, err := doc.CreateRoot(t.Context(), pages, 2, first.Format(), stream(piece(2, 30)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := backend.file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = backend.file.WriteAt([]byte("draft"), info.Size()); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := doc.OpenPinnedPageStore(t.Context(), backend, 16<<10, count)
+	if err != nil || pinned.Stats().Pages != count || !pinned.Stats().ReadOnly || pinned.Stats().TailBytes != 0 {
+		t.Fatal(pinned, err)
+	}
+	if loaded, err := doc.LoadRoot(t.Context(), pinned, first.Reference()); err != nil || loaded.ID() != first.ID() {
+		t.Fatal(loaded, err)
+	}
+	if _, err := doc.LoadRoot(t.Context(), pinned, second.Reference()); err == nil {
+		t.Fatal("новый root вышел за snapshot prefix")
+	}
+}

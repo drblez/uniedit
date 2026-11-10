@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// nativeFile хранит OS handle, permit token и единственный исход попытки Close, не допускающий опасного повтора.
 type nativeFile struct {
 	fd             int
 	token          uint64
@@ -22,6 +23,7 @@ type nativeFile struct {
 	closeError     error
 }
 
+// close закрывает handle не более одного раза; token освобождается лишь после подтверждённого успешного Close.
 func (file *nativeFile) close(ctx context.Context, gate IOGate) error {
 	if file.closeAttempted {
 		return file.closeError
@@ -39,6 +41,7 @@ func (file *nativeFile) close(ctx context.Context, gate IOGate) error {
 	return err
 }
 
+// openNative резервирует файловый permit и открывает дочерний объект без следования ссылкам; partial owner сохраняется.
 func openNative(ctx context.Context, gate IOGate, parent int, path string, flags int, mode uint32) (*nativeFile, error) {
 	token, err := gate.AcquireFile(ctx)
 	if err != nil {
@@ -68,14 +71,21 @@ type StateDir struct {
 	ready   bool
 }
 
+// OpenStateRoot открывает либо создаёт private каталог absolute под ctx
+// через gate, проверяя владельца/права. Возвращает StateDir либо ошибку;
+// ненулевой каталог при ошибке всё равно требует Close/Wait, ссылки запрещены.
 func OpenStateRoot(ctx context.Context, gate IOGate, absolute string) (*StateDir, error) {
 	return openStateRoot(ctx, gate, absolute, true, true)
 }
 
+// OpenExistingStateRoot открывает существующий private каталог absolute
+// под ctx через gate с проверкой прав и без следования ссылкам. Возвращает
+// StateDir либо ошибку; ненулевой partial owner требует Close/Wait.
 func OpenExistingStateRoot(ctx context.Context, gate IOGate, absolute string) (*StateDir, error) {
 	return openStateRoot(ctx, gate, absolute, false, true)
 }
 
+// openStateRoot обходит путь по открытым directory handles; create/protected управляют созданием и private проверкой.
 func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, protected bool) (*StateDir, error) {
 	if ctx == nil || gate == nil {
 		return nil, ErrInvalid
@@ -135,7 +145,15 @@ func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, pr
 	return dir, nil
 }
 
+// Sync подтверждает имена dir под ctx через SyncBarrier(false).
+// Возвращает ошибку I/O/ErrClosed; публикационная barrier задаётся отдельно.
 func (dir *StateDir) Sync(ctx context.Context) error {
+	return dir.syncDirectory(ctx, false)
+}
+
+// syncDirectory подтверждает имена; publication помечает durable барьер только
+// для ранее проверенной scoped публикации Save/Export, без вложенного gate.
+func (dir *StateDir) syncDirectory(ctx context.Context, publication bool) error {
 	if ctx == nil {
 		return ErrInvalid
 	}
@@ -144,9 +162,12 @@ func (dir *StateDir) Sync(ctx context.Context) error {
 	if !dir.ready || dir.current == nil {
 		return ErrClosed
 	}
-	return safeError(dir.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: dir.current.token}, func() error { return unix.Fsync(dir.current.fd) }))
+	return safeError(dir.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: dir.current.token, ConfirmsDurability: publication}, func() error { return unix.Fsync(dir.current.fd) }))
 }
 
+// Close запрещает обращения к dir и закрывает все принадлежащие handles
+// под ctx. Возвращает объединённые ошибки; неподтверждённый Close сохраняет
+// permit до физического Wait worker, слепой повтор системного Close запрещён.
 func (dir *StateDir) Close(ctx context.Context) error {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
@@ -160,6 +181,9 @@ func (dir *StateDir) Close(ctx context.Context) error {
 	return safeError(errors.Join(failures...))
 }
 
+// Space измеряет доступные пользователю и полные байты тома dir под ctx.
+// Возвращает DiskSpace с временем наблюдения либо ошибку I/O/счётчиков/
+// ErrClosed; оценка не гарантирует последующую запись.
 func (dir *StateDir) Space(ctx context.Context) (DiskSpace, error) {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
@@ -177,6 +201,8 @@ func (dir *StateDir) Space(ctx context.Context) (DiskSpace, error) {
 	return DiskSpace{AvailableBytes: uint64(stat.Bavail) * uint64(stat.Bsize), CapacityBytes: uint64(stat.Blocks) * uint64(stat.Bsize), ObservedAt: time.Now()}, nil
 }
 
+// StateFile владеет native file/gate. Mutex сериализует I/O; ready
+// запрещает обращения после закрытия, writable задаёт права capability.
 type StateFile struct {
 	mu              sync.Mutex
 	gate            IOGate
@@ -184,6 +210,10 @@ type StateFile struct {
 	ready, writable bool
 }
 
+// OpenObject открывает private name относительно dir в mode под ctx,
+// проверяя обычный файл, единственную ссылку и private права. Возвращает
+// StateFile либо ошибку; ненулевой partial owner требует Close/Wait.
+// CreateNew исключает перезапись существующего имени.
 func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenMode) (*StateFile, error) {
 	dir.mu.Lock()
 	defer dir.mu.Unlock()
@@ -224,6 +254,9 @@ func (dir *StateDir) OpenObject(ctx context.Context, name ObjectName, mode OpenM
 	return result, nil
 }
 
+// ReadAt читает под ctx в data по byte offset файла, до 256 КиБ.
+// Возвращает число байтов и ошибку I/O/EOF либо ErrInvalid/ErrClosed;
+// не сужает координату и не удерживает data после возврата.
 func (file *StateFile) ReadAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -244,6 +277,9 @@ func (file *StateFile) ReadAt(ctx context.Context, data []byte, offset int64) (i
 	return n, safeError(err)
 }
 
+// WriteAt пишет data под ctx по byte offset writable файла, до 256 КиБ.
+// Возвращает число байтов и ошибку, включая short write; readonly/неверный
+// диапазон отклоняется. Успех записи ещё не подтверждает Sync.
 func (file *StateFile) WriteAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -264,6 +300,8 @@ func (file *StateFile) WriteAt(ctx context.Context, data []byte, offset int64) (
 	return n, safeError(err)
 }
 
+// Sync подтверждает содержимое file под ctx через gate и возвращает
+// ошибку ОС/ErrClosed. Устойчивость имени требует отдельного directory barrier.
 func (file *StateFile) Sync(ctx context.Context) error {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -273,6 +311,8 @@ func (file *StateFile) Sync(ctx context.Context) error {
 	return safeError(file.gate.Do(ctx, IOCall{Kind: SyncCall, Handle: file.file.token}, func() error { return unix.Fsync(file.file.fd) }))
 }
 
+// Size возвращает текущую длину file в байтах под ctx либо ошибку I/O/
+// ErrClosed/ErrInvalid для недопустимого размера; текст не читается.
 func (file *StateFile) Size(ctx context.Context) (uint64, error) {
 	file.mu.Lock()
 	defer file.mu.Unlock()
@@ -290,6 +330,9 @@ func (file *StateFile) Size(ctx context.Context) (uint64, error) {
 	return uint64(stat.Size), nil
 }
 
+// Close запрещает новые обращения к file и подтверждает однократный Close
+// под ctx. Возвращает безопасную ошибку; при неопределённом исходе permit
+// сохраняется до Wait физического worker, а не освобождается по Cancel.
 func (file *StateFile) Close(ctx context.Context) error {
 	file.mu.Lock()
 	defer file.mu.Unlock()

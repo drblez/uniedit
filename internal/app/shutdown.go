@@ -50,6 +50,9 @@ func (o *desktopOwner) initializeSession(ctx context.Context) (DesktopEvent, err
 		}
 		restored++
 	}
+	if err = o.initializeExports(ctx); err != nil {
+		return DesktopEvent{}, err
+	}
 	if restored == 0 {
 		return DesktopEvent{Kind: "Initialized"}, nil
 	}

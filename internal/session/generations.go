@@ -10,25 +10,40 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
 
+// generationError сохраняет обезличенный стек panic при неизвестной активации поколения.
 type generationError struct{ trace diagnostics.Trace }
 
-func (e generationError) Error() string                      { return ErrGenerationUncertain.Error() }
-func (e generationError) Is(target error) bool               { return target == ErrGenerationUncertain }
-func (e generationError) DiagnosticCode() string             { return "PanicFailure" }
+// Error возвращает безопасный текст неопределённой публикации без путей и содержимого.
+func (e generationError) Error() string { return ErrGenerationUncertain.Error() }
+
+// Is сравнивает target с ErrGenerationUncertain и возвращает результат для errors.Is.
+func (e generationError) Is(target error) bool { return target == ErrGenerationUncertain }
+
+// DiagnosticCode возвращает фиксированную безопасную категорию PanicFailure.
+func (e generationError) DiagnosticCode() string { return "PanicFailure" }
+
+// DiagnosticTrace возвращает сохранённый обезличенный стек panic, без текста документа.
 func (e generationError) DiagnosticTrace() diagnostics.Trace { return e.trace }
 
+// ErrGenerationUncertain — публикация поколения требует обследования.
 var ErrGenerationUncertain = errors.New("публикация поколения требует обследования")
 
+// GenerationHeads связывает Root/History/Catalogue/SavedRoot одного
+// поколения с логической Revision и подтверждённой WAL Sequence.
 type GenerationHeads struct {
 	Root, History, Catalogue, SavedRoot document.PageRef
 	Revision                            document.Revision
 	Sequence                            uint64
 }
 
+// valid проверяет ненулевые защищённые refs и монотонные счётчики головы.
 func (h GenerationHeads) valid() bool {
 	return validRef(h.Root) && validRef(h.History) && validRef(h.Catalogue) && validRef(h.SavedRoot) && h.Revision != 0 && h.Sequence != 0
 }
 
+// GenerationSnapshot — копия heads и внутренних storage/generation/stamp
+// для проверки конкурирующих изменений. retained содержит только головы живых
+// pins; Capture не заменяет отдельное физическое удержание файлов.
 type GenerationSnapshot struct {
 	storage           *document.PageStore
 	documentID        document.DocumentID
@@ -37,10 +52,16 @@ type GenerationSnapshot struct {
 	retained          []GenerationHeads
 }
 
+// DocumentID возвращает идентичность документа снимка s.
 func (s GenerationSnapshot) DocumentID() document.DocumentID { return s.documentID }
-func (s GenerationSnapshot) Generation() uint64              { return s.generation }
-func (s GenerationSnapshot) Heads() GenerationHeads          { return s.heads }
 
+// Generation возвращает номер физического поколения снимка s.
+func (s GenerationSnapshot) Generation() uint64 { return s.generation }
+
+// Heads возвращает копию защищённых голов снимка s; pin не продлевается.
+func (s GenerationSnapshot) Heads() GenerationHeads { return s.heads }
+
+// generationEpoch хранит физический store, owner, головы живых pins и запреты GC/публикации.
 type generationEpoch struct {
 	storage                          *document.PageStore
 	id                               uint64
@@ -61,17 +82,26 @@ type Generations struct {
 	mutation                              *GenerationMutation
 	publishing                            bool
 }
+
+// GenerationMutation резервирует generation/stamp владельца от BeginMutation
+// до Complete/Abort; finished запрещает повторное завершение токена.
 type GenerationMutation struct {
 	owner             *Generations
 	generation, stamp uint64
 	finished          bool
 }
+
+// generationLease удерживает конкретный pin поколения до однократного Release.
 type generationLease struct {
 	owner           *Generations
 	generation, pin uint64
 	released        bool
 }
 
+// NewGenerations создаёт управление поколениями documentID, начиная с
+// generation и heads в storage. owner обязан подтверждать физический Wait.
+// Возвращает Generations либо ErrInvalid для нулевых/неполных аргументов;
+// само наличие refs не заменяет проверку дисковых страниц.
 func NewGenerations(documentID document.DocumentID, generation uint64, heads GenerationHeads, storage *document.PageStore, owner RecoveryWaiter) (*Generations, error) {
 	if documentID == 0 || generation == 0 || !heads.valid() || storage == nil || owner == nil {
 		return nil, document.ErrInvalid
@@ -79,6 +109,10 @@ func NewGenerations(documentID document.DocumentID, generation uint64, heads Gen
 	epoch := &generationEpoch{storage: storage, id: generation, heads: heads, owner: owner, pins: map[uint64]GenerationHeads{}}
 	return &Generations{documentID: documentID, active: generation, maxGeneration: generation, stamp: 1, epochs: map[uint64]*generationEpoch{generation: epoch}}, nil
 }
+
+// Capture возвращает копию текущих голов g для последующей сверки.
+// Возвращает ErrInvalid для nil или ErrGenerationUncertain при quarantine;
+// физический pin этим методом не захватывается.
 func (g *Generations) Capture() (GenerationSnapshot, error) {
 	if g == nil {
 		return GenerationSnapshot{}, document.ErrInvalid
@@ -95,9 +129,15 @@ func (g *Generations) Capture() (GenerationSnapshot, error) {
 	}
 	return snapshot, nil
 }
+
+// matches сравнивает storage, идентичность, поколение, stamp и все головы под mutex владельца.
 func (g *Generations) matches(s GenerationSnapshot) bool {
 	return s.storage == g.epochs[g.active].storage && s.documentID == g.documentID && s.generation == g.active && s.stamp == g.stamp && s.heads == g.epochs[g.active].heads
 }
+
+// BeginMutation резервирует g для изменения от expected. Возвращает
+// одноразовый токен либо ErrInvalid/ErrGenerationUncertain/ErrBusy/ErrStale.
+// Токен нужно Complete после публикации либо Abort до подтверждённого Commit.
 func (g *Generations) BeginMutation(expected GenerationSnapshot) (*GenerationMutation, error) {
 	if g == nil {
 		return nil, document.ErrInvalid
@@ -117,6 +157,10 @@ func (g *Generations) BeginMutation(expected GenerationSnapshot) (*GenerationMut
 	g.mutation = token
 	return token, nil
 }
+
+// Complete завершает m новыми heads без регресса revision/sequence.
+// Возвращает ошибку аргументов, устаревшего токена или переполнения stamp;
+// после успеха освобождает резервацию и увеличивает stamp владельца.
 func (m *GenerationMutation) Complete(heads GenerationHeads) error {
 	if m == nil || m.owner == nil || !heads.valid() {
 		return document.ErrInvalid
@@ -160,6 +204,10 @@ func (m *GenerationMutation) Abort(uncertain bool) error {
 	m.finished = true
 	return nil
 }
+
+// PinSnapshot удерживает refs активного g под ctx. Возвращает lease
+// с обязанностью Release либо ошибку отмены/аргументов, Busy, Stale, quarantine
+// или переполнения pin ID; refs должны точно соответствовать текущим головам.
 func (g *Generations) PinSnapshot(ctx context.Context, refs document.SnapshotReferences) (document.SnapshotLease, error) {
 	if g == nil || ctx == nil {
 		return nil, document.ErrInvalid
@@ -186,6 +234,9 @@ func (g *Generations) PinSnapshot(ctx context.Context, refs document.SnapshotRef
 	epoch.pins[g.nextPin] = epoch.heads
 	return &generationLease{owner: g, generation: g.active, pin: g.nextPin}, nil
 }
+
+// Release снимает pin l под mutex owner; повторный вызов даёт nil.
+// Возвращает ErrInvalid/ErrStale для неверного lease, файлы не удаляет.
 func (l *generationLease) Release() error {
 	if l == nil || l.owner == nil {
 		return document.ErrInvalid
@@ -205,14 +256,22 @@ func (l *generationLease) Release() error {
 	return nil
 }
 
+// GenerationActivation выражает физически подтверждённый исход публикации
+// нового поколения; отсутствие подтверждения не считается отказом до публикации.
 type GenerationActivation uint8
 
+// Исходы активации: GenerationActivationUnknown — требуется обследование,
+// GenerationNotActivated — точно не выбран, GenerationActivatedDurably —
+// новый session manifest устойчиво подтверждён.
 const (
 	GenerationActivationUnknown GenerationActivation = iota
 	GenerationNotActivated
 	GenerationActivatedDurably
 )
 
+// GenerationActivator публикует подготовленное поколение под ctx.
+// Возвращает физический исход и ошибку; только ActivatedDurably разрешает
+// переключение и последующий GC, Unknown удерживает оба поколения.
 type GenerationActivator func(context.Context, *PreparedGeneration) (GenerationActivation, error)
 
 // Activate вызывает publisher durable session manifest вне mutex. Только явный

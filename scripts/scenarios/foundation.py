@@ -1,22 +1,35 @@
 #!/usr/bin/env python3
 """Воспроизводимая E0-проверка компонентов; SC-002–SC-005 end-to-end не заявляются."""
 
+import sys
+# CLI не добавляет каталог сценариев перед stdlib: json.py — соседний executable.
+if __name__ == "__main__" and not __package__:
+    sys.path.pop(0)
+
 import argparse
 import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from fixture_data import verify
 from metrics import environment
-from native_apply import extract
+from scenarios.native_apply import extract
 
 
 def go_checks(command: list[str], env: dict, log: Path, required: set[str]) -> list[dict]:
+    """Проверяет Go-профиль и наличие всех обязательных имён тестов.
+
+    Args:
+        command: Список аргументов go test -json.
+        env: Окружение выбранного toolchain.
+        log: Путь фактического stdout/stderr.
+        required: Обязательные pass события тестов.
+    Returns:
+        Результат проверки; отсутствие теста/FAIL/skip не превращается в PASS."""
     with log.open("w", encoding="utf-8") as output:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=output, stderr=output, timeout=180)
     passed, skipped = set(), set()
@@ -35,6 +48,10 @@ def go_checks(command: list[str], env: dict, log: Path, required: set[str]) -> l
 
 
 def main() -> int:
+    """Выполняет указанный в argv профиль и сохраняет фактический отчёт.
+
+    Returns:
+        Код 0 только при успехе; ошибки/недоступные предпосылки не выдаются за PASS."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--fixtures", type=Path, required=True)

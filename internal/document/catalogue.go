@@ -6,13 +6,17 @@ import (
 	"errors"
 )
 
+// ErrStoreNotFound — immutable store отсутствует в каталоге.
 var ErrStoreNotFound = errors.New("immutable store отсутствует в каталоге")
 
+// catalogueLink хранит ссылку, число записей и высоту immutable AVL-поддерева.
 type catalogueLink struct {
 	Ref    PageRef
 	Count  uint64
 	Height uint16
 }
+
+// catalogueNode связывает ключ store ID/generation с seal и двумя дочерними поддеревьями.
 type catalogueNode struct {
 	Left, Right    catalogueLink
 	ID, Generation uint64
@@ -29,9 +33,17 @@ type StoreCatalogue struct {
 	tree     catalogueLink
 }
 
-func (c *StoreCatalogue) Reference() PageRef     { return c.ref }
+// Reference возвращает защищённую страницу головы каталога c.
+// Для её чтения требуется то же физическое поколение PageStore.
+func (c *StoreCatalogue) Reference() PageRef { return c.ref }
+
+// DocumentID возвращает идентичность буфера, которому принадлежит каталог c.
 func (c *StoreCatalogue) DocumentID() DocumentID { return c.document }
-func (c *StoreCatalogue) Count() uint64          { return c.tree.Count }
+
+// Count возвращает точное число пар store ID/generation в каталоге c.
+func (c *StoreCatalogue) Count() uint64 { return c.tree.Count }
+
+// catalogueZero проверяет, что зарезервированные байты страницы нулевые.
 func catalogueZero(data []byte) bool {
 	for _, value := range data {
 		if value != 0 {
@@ -40,20 +52,28 @@ func catalogueZero(data []byte) bool {
 	}
 	return true
 }
+
+// validCatalogueLink проверяет канонический ноль либо ненулевую ссылку, счётчик и ограниченную высоту.
 func validCatalogueLink(link catalogueLink) bool {
 	if link.Ref.ID == 0 {
 		return link == (catalogueLink{})
 	}
 	return link.Ref.Checksum != ([32]byte{}) && link.Count != 0 && link.Height != 0 && link.Height <= 93
 }
+
+// putCatalogueLink кодирует ссылку и агрегаты в фиксированное little-endian поле страницы.
 func putCatalogueLink(data []byte, link catalogueLink) {
 	putRef(data[:40], link.Ref)
 	binary.LittleEndian.PutUint64(data[40:48], link.Count)
 	binary.LittleEndian.PutUint16(data[48:50], link.Height)
 }
+
+// getCatalogueLink читает ссылку и агрегаты; семантику проверяет validCatalogueLink.
 func getCatalogueLink(data []byte) catalogueLink {
 	return catalogueLink{Ref: getRef(data[:40]), Count: binary.LittleEndian.Uint64(data[40:48]), Height: binary.LittleEndian.Uint16(data[48:50])}
 }
+
+// catalogueSummary проверяет узел и вычисляет число записей/высоту без публикации страницы.
 func catalogueSummary(node catalogueNode) (catalogueLink, error) {
 	if !validCatalogueLink(node.Left) || !validCatalogueLink(node.Right) || node.ID == 0 || node.Generation == 0 || node.Seal.ID == 0 || node.Seal.Checksum == ([32]byte{}) {
 		return catalogueLink{}, ErrCorruptPage
@@ -68,6 +88,8 @@ func catalogueSummary(node catalogueNode) (catalogueLink, error) {
 	}
 	return catalogueLink{Count: count, Height: max(node.Left.Height, node.Right.Height) + 1}, nil
 }
+
+// catalogueCompare лексикографически сравнивает пары ID/generation и возвращает -1, 0 или 1.
 func catalogueCompare(id, generation, otherID, otherGeneration uint64) int {
 	if id < otherID || id == otherID && generation < otherGeneration {
 		return -1
@@ -77,6 +99,8 @@ func catalogueCompare(id, generation, otherID, otherGeneration uint64) int {
 	}
 	return 1
 }
+
+// node читает страницу, проверяет резерв, агрегаты, порядок ссылок и AVL-баланс.
 func (c *StoreCatalogue) node(ctx context.Context, link catalogueLink) (catalogueNode, error) {
 	if !validCatalogueLink(link) || link.Ref.ID == 0 {
 		return catalogueNode{}, ErrCorruptPage
@@ -102,6 +126,8 @@ func (c *StoreCatalogue) node(ctx context.Context, link catalogueLink) (catalogu
 	}
 	return node, nil
 }
+
+// makeNode добавляет новую immutable страницу узла с проверенными агрегатами и балансом.
 func (c *StoreCatalogue) makeNode(ctx context.Context, node catalogueNode) (catalogueLink, error) {
 	summary, err := catalogueSummary(node)
 	if err != nil {
@@ -119,6 +145,8 @@ func (c *StoreCatalogue) makeNode(ctx context.Context, node catalogueNode) (cata
 	summary.Ref, err = c.store.appendPage(ctx, byte(CatalogueNodePage), payload[:])
 	return summary, err
 }
+
+// balance копирует изменённый путь AVL и выполняет одинарные/двойные повороты без изменения старых страниц.
 func (c *StoreCatalogue) balance(ctx context.Context, node catalogueNode) (catalogueLink, error) {
 	if int(node.Left.Height) > int(node.Right.Height)+1 {
 		left, err := c.node(ctx, node.Left)
@@ -182,6 +210,10 @@ func (c *StoreCatalogue) balance(ctx context.Context, node catalogueNode) (catal
 	}
 	return c.makeNode(ctx, node)
 }
+
+// CreateStoreCatalogue создаёт пустой каталог для ненулевого documentID
+// в pages, соблюдая отмену ctx. Возвращает каталог после Sync либо ошибку
+// аргументов/I/O; публикацию его ссылки в WAL выполняет вызывающий.
 func CreateStoreCatalogue(ctx context.Context, pages *PageStore, documentID DocumentID) (*StoreCatalogue, error) {
 	if ctx == nil || pages == nil || documentID == 0 {
 		return nil, ErrInvalid
@@ -189,6 +221,8 @@ func CreateStoreCatalogue(ctx context.Context, pages *PageStore, documentID Docu
 	c := &StoreCatalogue{store: pages, document: documentID}
 	return c.seal(ctx)
 }
+
+// seal добавляет голову каталога и подтверждает Sync; не публикует ссылку в журнале.
 func (c *StoreCatalogue) seal(ctx context.Context) (*StoreCatalogue, error) {
 	var payload [64]byte
 	binary.LittleEndian.PutUint64(payload[:8], uint64(c.document))
@@ -203,6 +237,10 @@ func (c *StoreCatalogue) seal(ctx context.Context) (*StoreCatalogue, error) {
 	c.ref = ref
 	return c, nil
 }
+
+// LoadStoreCatalogue читает ref из pages под ctx и проверяет голову
+// и верхний узел. Возвращает каталог либо ошибку аргументов, I/O или
+// ErrCorruptPage; полная проверка всех узлов выполняется Walk.
 func LoadStoreCatalogue(ctx context.Context, pages *PageStore, ref PageRef) (*StoreCatalogue, error) {
 	if ctx == nil || pages == nil {
 		return nil, ErrInvalid
@@ -225,6 +263,10 @@ func LoadStoreCatalogue(ctx context.Context, pages *PageStore, ref PageRef) (*St
 	}
 	return c, nil
 }
+
+// Put добавляет проверенный seal из того же PageStore под ctx. Возвращает
+// новый синхронизированный каталог; повтор той же пары и seal возвращает c.
+// Другая seal для занятой пары даёт ErrStale, ошибки I/O не меняют c.
 func (c *StoreCatalogue) Put(ctx context.Context, seal PageRef) (*StoreCatalogue, error) {
 	if c == nil || c.store == nil || c.document == 0 || ctx == nil {
 		return nil, ErrInvalid
@@ -278,6 +320,10 @@ func (c *StoreCatalogue) Put(ctx context.Context, seal PageRef) (*StoreCatalogue
 	}
 	return (&StoreCatalogue{store: c.store, document: c.document, tree: tree}).seal(ctx)
 }
+
+// Lookup ищет пару id/generation в c под ctx за O(log S). Возвращает
+// проверенный StoreDescriptor либо ErrStoreNotFound, ошибку аргументов,
+// I/O или повреждения; полный hash raw файла здесь не читается.
 func (c *StoreCatalogue) Lookup(ctx context.Context, id, generation uint64) (StoreDescriptor, error) {
 	if c == nil || c.store == nil || c.document == 0 || ctx == nil || id == 0 || generation == 0 {
 		return StoreDescriptor{}, ErrInvalid
@@ -309,6 +355,10 @@ func (c *StoreCatalogue) Lookup(ctx context.Context, id, generation uint64) (Sto
 	}
 	return StoreDescriptor{}, ErrStoreNotFound
 }
+
+// ResolvePiece находит store для piece под ctx и сверяет длину, кодировку
+// и вид. Возвращает descriptor либо ErrInvalid/ErrStale/ErrStoreNotFound
+// или ошибку чтения; ownership raw файла остаётся у вызывающего.
 func (c *StoreCatalogue) ResolvePiece(ctx context.Context, piece Piece) (StoreDescriptor, error) {
 	if piece.validate() != nil {
 		return StoreDescriptor{}, ErrInvalid

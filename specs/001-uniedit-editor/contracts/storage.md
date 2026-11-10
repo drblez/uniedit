@@ -1,5 +1,41 @@
 # Контракт файлов, сеанса и восстановления, схема 1
 
+## Дополнение: область поиска и каталог результатов
+
+Ledger использует два URS1 файла того же setID/generation/querySHA с kind 4
+(data) и 5 (source index). Data — bounded [uint32 JSON length, uint32 CRC32C, JSON]
+frames: либо SourceRecord (ID, target version/path, strict Format), либо SkippedFile.
+Source index — записи 32 bytes: uint64 sourceID/dataOffset/frameLength, 4 reserved
+zeros, CRC32C первых 28 bytes. IDs монотонны с 1, lookup O(1); пути всех файлов
+не хранятся массивом в RAM. Data Sync предшествует index Write/Sync.
+
+USJ1 хранит один file checkpoint в двух слотах по 128 КиБ: magic, uint64 sequence,
+uint32 USC1 body length, body и SHA-256 header+body. USR1 использует тот же размер
+слотов/record envelope для SearchRunState: identity, ResultStore Boundary, Ledger
+Boundary, ordinal источника, file checkpoint и DirectoryCursor. FileSkipped
+отмечает явно пропущенный текущий кандидат без повтора на resume. Completed
+записывается только после EOF всей области и Close последнего input.
+Каждый body ≤64 КиБ; незавершённый новый слот не заменяет прежний. Неизвестная
+schema запрещает запись. Pattern/text в bounded manifest не включаются.
+
+USC1 RootPosition отличает mixed-encoding immutable root от обычного файла.
+Для root ConfirmedRaw — offset логической конкатенации raw pieces без BOM;
+Piece decoder InputOffset — реальный offset внутри base/add store и может
+отличаться. RootID/revision/точная позиция и SHA raw префикса проверяются на restart.
+
+USQ1 — дисковая BFS FIFO каталогов: header 64 bytes с query identity/CRC32C,
+далее [uint32 path length, uint32 CRC32C, UTF-8 absolute path]. DirectoryCursor
+сохраняет текущий каталог, число обработанных имён/типов, их prefix SHA-256 и
+queue head/tail после Sync. На restart этот prefix проверяется без повторных
+callbacks; изменённый prefix даёт StaleArea, не новый поиск с начала.
+
+Resume ResultStore/Ledger допускает усечение собственного unconfirmed хвоста
+только после проверки полного подтверждённого metadata/index префикса, Wait
+прежних owners и pins. Сначала укорачивается/sync index, затем metadata/payload.
+DiscardDraft — отдельная операция healthy живого writer после определённого
+отказа decode/read: отбрасывает только ещё не опубликованный собственный payload,
+проверяя прежние размеры и отсутствие active ranges; failed writer требует Resume.
+
 ## Классы файлов и права
 
 | Класс | Содержание | Допустимое удаление |
@@ -115,14 +151,96 @@ Replay проверяет schema/base hash/seq/CRC и применяет тол�
 Bitmap visibility и styles относятся к исходной версии, не к видимым номерам.
 Стилевое поколение публикуется по правилам [highlighting.md](highlighting.md).
 
+### Файлы ResultStore, схема 1
+
+Metadata, payload и index имеют 64-байтовый заголовок `URS1`, schema 1,
+kind, SHA-256 запроса, ID набора, поколение и CRC32C. Другой набор/поколение
+не принимается как продолжение. Metadata — записи ResultRow с uint32 LE
+length/CRC32C; одна порция ≤256 строк и ≤256 КиБ. Новая запись `URB1`
+содержит 216 bytes numeric core и ещё 88 bytes при SourceVersion; layout:
+magic/flags/system/reserved (8), SourceID/SourceLine (16), DocumentID/root/revision
+(24), две DocPosition (48), PayloadRef (48), RangesRef (72).
+SourceVersion: generation/volume/high/low/size/signed seconds (48), nanoseconds
+и reserved (8), full SHA (32); system 1/2/3 = Linux/Windows/Darwin.
+Флаги source/full hash занимают биты 0/1, остальные/reserved должны быть нулём.
+Прежние строгие JSON записи schema 1 читаются; неизвестные записи отклоняются.
+Диапазоны
+одной строки относятся к одной revision/root; номера и смещения — uint64.
+
+Payload immutable: кадры до 64 КиБ с uint32 LE length/CRC32C. PayloadRef
+содержит физический offset первого кадра, логическую длину и SHA-256.
+Полные кадры имеют постоянный размер, что позволяет читать дальний фрагмент
+длинной строки без прохода от её начала. Бинарный MatchRange занимает 104 байта:
+revision, две DocPosition, пять счётчиков raw/UTF-8/rune, отдельные Known-флаги.
+RangesRef дополнительно закрепляет число диапазонов, revision и root ID.
+
+Индекс — последовательность 96-байтовых `URC1`: offset/length metadata,
+исходный ordinal пакета/число строк, число совпадений до/в пакете,
+конец payload, SHA-256 metadata, CRC32C. StageBatch может заранее записать
+непубликуемый metadata draft; Commit записи группы удерживаются в ≤256 КиБ RAM.
+Порядок закрепления: сброс буфера payload → Sync payload → Sync всех записанных
+metadata → Write/Sync index группы. До этих барьеров ни одна draft запись
+не продвигает Boundary. CommitBatch сразу закрепляет одну порцию; поиск
+группирует порции до полной строки после 8 МиБ/1 с работы или заполнения
+буфера Commit записей. Отмена проверяется независимо на каждой рабочей порции.
+Живой Boundary продвигается только после всех барьеров. Ошибка запрещает
+новые записи до обследования, прежний префикс читается. Recovery открывает
+read-only полный префикс; последний оборванный Commit отражается Tail,
+не подтверждает полноту поиска и автоматически не удаляется.
+
+Кэш framed metadata ограничен 8 МиБ, включая постоянный запас на map capacity.
+Рабочие буферы записи payload (256 КиБ), staged Commit записей (256 КиБ),
+кадра (64 КиБ), последних записанного/проверенного коротких payload (по 64 КиБ)
+и одной страницы
+учитываются отдельно при допуске операции. Количество пакетов не становится
+RAM массивом; страница находится бинарным поиском фиксированных index записей.
+
+### Контрольная точка поиска USC1
+
+Кадр `USC1` хранит schema 1, hash запроса/формата, root/source version,
+подтверждённый raw префикс/SHA-256, store generation/offset/число строк,
+состояния decoder/line counter. Незавершённые UTF-8/UTF-16 символы и CR,
+неизвестная схема и граница посреди строки отвергаются. Hash запроса
+не включает ID повторного запуска или бюджет вызова regexp: бюджет разрешено повысить.
+После настоящего restart проверяется весь префикс O(processed bytes) с прогрессом
+и отменой; возвращаемое SHA-256 состояние продолжается с подтверждённой границы.
+Обычные живые порции эту проверку не выполняют.
+
 ## Возобновляемый экспорт результатов
+
+Private ExportObject{1,1} содержит UER1 registry: header 64 bytes, по два 128-byte
+UEP1 CRC32C/sequence слота на export ID≥2. Оборванный последний ID не используется
+снова; lookup повреждённого удержания запрещает GC. RAM не содержит полного registry.
+Для ID поколения 1/2/3 адресуют immutable UEXP plan, UES1 selection и UEJ1 journal.
+UEXP и вложенный UEX1 ограничены 256 КиБ metadata с SHA-256; порции I/O ≤64 КиБ.
+UEJ1 использует два слота по 512 КиБ: torn новая запись сохраняет прежнюю полную.
+UES1 хранит header 128 bytes и по 16 bytes на row ID: uint64 ID, привязанный к
+ordinal/namespace CRC32C и reserved; полный SHA/порядок проверяются при Open,
+далее один ordinal читается напрямую. Полный/выбранный набор не материализуется в RAM.
+
+Новый формат file-text-v1 закрепляет SourceLedger boundary и выводит JSON-строку
+immutable имени источника, двоеточие, исходный номер с 1, TAB, весь UTF-8 текст, LF.
+Старый text-v1 сохраняет численный sourceID. Payload и имена берутся из сохранённого
+набора, а не из изменённого/удалённого source. Неполнота даёт единственный заголовок
+«# Неполный набор результатов». Длинное имя/строка передаются порциями; offset
+checkpoint различает часть заголовка/имени/номера/текста/окончания.
+
+Private output directory 0700 и temp 0600 закреплены отдельными filesystem
+identities. Публикация — no-clobber hardlink на поддержанном локальном томе,
+проверка полного SHA и Sync файла/каталога; существующий путь не перезаписывается.
+Вторая hardlink допустима только при обследовании публикации. Cleanup удаляет
+только проверенных участников, без recursive delete, и сохраняет destination.
+При сбое подготовки до проверяемой CP продолжение запрещено; явный отказ после
+получения exclusive registry lock может снять pin, сохранив непроверяемые участники
+для обследования. Неизвестные metadata не перезаписываются ради такого отказа.
 
 ExportCheckpoint схемы 1 содержит exportID, ResultSet ID/storeGeneration,
 подтверждённую длину и состояние полноты набора, закреплённый выбор строк
 (весь набор либо дисковые диапазоны выбранных ID), порядок и формат вывода,
 параметры кодирования, назначение/идентичность каталога, temp identity,
 confirmedOutputBytes, SHA-256 подтверждённого префикса, позицию следующей строки
-и байта payload, состояние кодировщика и стадию Prepared/Publishing/Published.
+и байта payload, состояние кодировщика и стадию Prepared/Publishing/Published
+либо Discarding/Discarded для устойчивого явного отказа.
 Длинная строка экспортируется порциями; контрольная точка может находиться
 внутри строки на границе полного символа. Сохранённая позиция также различает
 заголовок/пометку неполноты и текст, чтобы не повторять их после сбоя.
@@ -144,6 +262,9 @@ confirmedOutputBytes, SHA-256 подтверждённого префикса, �
 3. При Cancel/сбое сохранить checkpoint и temp для продолжения; файл назначения
    не публиковать. По явному «отбросить экспорт» удалить только проверенные свои
    данные и освободить удерживаемые ссылки, после завершения их владельцев I/O.
+   До cleanup синхронизировать Discarding, после cleanup — Discarded, затем снять
+   удержание. Повтор Discarding обследует собственные остатки, включая отсутствие
+   уже удалённых участников; он никогда не возобновляет вывод и не удаляет destination.
 4. При настоящем возобновлении проверить schema/параметры/поколение и удерживаемые
    страницы, принадлежность temp/каталога и отсутствие ссылок; проверить длину
    и SHA-256 подтверждённого префикса потоково с прогрессом/отменой. Это O(B)
@@ -198,3 +319,26 @@ undo/redo переключает корни с новой revision. Нет по�
 и отдельной истории Scintilla. Размер add store/истории не ограничен константой;
 реальная нехватка диска объясняется до публикации, подтверждённое сохраняется.
 Проверяются source/root version и CRC страниц; неизвестные агрегаты не считаются нулём.
+
+
+## Карта видимости UVS1 (schema 1)
+
+Пара отдельных derived файлов data/directory закрепляется FilterID, Generation,
+RootID и Revision. Заголовки по 128 bytes, CRC32C, закрытая schema, reserved bytes
+нулевые. Поля total/visible/pages и обе полные границы uint64 совпадают в паре.
+Unknown count draft отличается от подтверждённого total=0; Ready marker directory
+пишется после Sync data/entries и Sync подтверждённого data header.
+
+Страница — до 65536 исходных строк. Directory entries по 64 bytes адресуются
+непосредственно page ordinal, без RAM массива: generation/firstSourceLine/count,
+All/None/Bitmap, visibleCount/prefixVisibleCount, bitmap offset/length/CRC32C и
+CRC32C самой записи. All/None не расходуют bitmap bytes; Bitmap содержит
+ceil(count/8), максимум 8192 bytes, LSB первым, padding нулевой. Rank inclusive
+возвращает число visible ≤source line, Select использует ordinal с 1 и возвращает
+исходный uint64 номер, а не экранный индекс. Binary search не требует полного
+загруженного directory. LRU ≤8 МиБ; публичные страницы — owned bounded копии.
+
+Источник/документ не изменяются при Write/Sync derived файлов. Ошибка закрывает
+writer; неполный draft не применяется. Caller публикует новую видимость только
+после полного EOF той же версии, Commit и подтверждённого завершения владельца.
+Неизвестная схема, неверные CRC/identity/boundaries или trailing bytes отвергаются.

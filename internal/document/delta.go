@@ -7,10 +7,14 @@ import (
 	"sync"
 )
 
+// ErrSequence — требуется сверка последовательности native ввода.
 var ErrSequence = errors.New("требуется сверка последовательности native ввода")
 
+// EditOrigin определяет источник native ввода для единого маршрута root/history.
 type EditOrigin uint32
 
+// Источники правки: KeyboardEdit — клавиатура, IMEEdit — завершённая композиция,
+// PasteEdit — вставка, DeleteEdit — удаление. Ноль недопустим.
 const (
 	KeyboardEdit EditOrigin = iota + 1
 	IMEEdit
@@ -18,7 +22,12 @@ const (
 	DeleteEdit
 )
 
+// LocalRange — полуоткрытые Start/End в UTF-8 байтах текущей native проекции.
 type LocalRange struct{ Start, End uint64 }
+
+// EditProposal связывает последовательность Seq, ExpectedRevision и
+// WindowGeneration с LocalRange, общей undo GroupID и источником Origin.
+// Сам текст передаётся отдельно через sealed store.
 type EditProposal struct {
 	Seq              uint64
 	ExpectedRevision Revision
@@ -27,6 +36,9 @@ type EditProposal struct {
 	GroupID          uint64
 	Origin           EditOrigin
 }
+
+// EditDelta дополняет проверенное EditProposal идентичностью DocumentID,
+// переведённым DocRange и ссылкой PayloadRef подготовленной вставки.
 type EditDelta struct {
 	EditProposal
 	DocumentID DocumentID
@@ -42,6 +54,8 @@ type RangeMapper interface {
 	Range(uint64, uint64, Revision, uint64) (DocRange, error)
 }
 
+// DeltaController сериализует один ожидающий native delta и блокирует
+// дальнейший ввод до сверки после ошибки; mu защищает seq/generation и флаги.
 type DeltaController struct {
 	mu                  sync.Mutex
 	documentID          DocumentID
@@ -50,6 +64,8 @@ type DeltaController struct {
 	blocked, committing bool
 }
 
+// NewDeltaController создаёт контроллер последовательности для ненулевого id.
+// Возвращает новый объект либо ErrInvalid; исходная ожидаемая seq равна 1.
 func NewDeltaController(id DocumentID) (*DeltaController, error) {
 	if id == 0 {
 		return nil, ErrInvalid
@@ -57,6 +73,10 @@ func NewDeltaController(id DocumentID) (*DeltaController, error) {
 	return &DeltaController{documentID: id}, nil
 }
 
+// Begin сверяет proposal со state и переводит LocalRange через mapper.
+// Возвращает единственный ожидающий EditDelta либо ошибку версии, права,
+// последовательности или карты. После полученной Seq повтор не считается
+// новой правкой; при ошибке перевода требуется Reconcile с новым поколением.
 func (c *DeltaController) Begin(state DocumentSnapshot, mapper RangeMapper, proposal EditProposal) (EditDelta, error) {
 	if mapper == nil || state.ID != c.documentID || proposal.Seq == 0 || proposal.GroupID == 0 ||
 		proposal.LocalRange.Start > proposal.LocalRange.End || proposal.Origin < KeyboardEdit || proposal.Origin > DeleteEdit {
@@ -113,6 +133,9 @@ func (c *DeltaController) Reconcile(generation, lastNativeSeq uint64) error {
 	return nil
 }
 
+// Reject отклоняет точный ожидающий delta и блокирует c до Reconcile.
+// Возвращает ErrStale, если delta уже не ожидается либо Commit выполняется;
+// текст и история документа этим методом не изменяются.
 func (c *DeltaController) Reject(delta EditDelta) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -129,12 +152,20 @@ func (c *DeltaController) Reject(delta EditDelta) error {
 func (c *DeltaController) Commit(ctx context.Context, delta EditDelta, document *Document, root *Root, history *History, insert *ImmutableStore, boundary BoundaryCheck) (*Root, error) {
 	return c.commit(ctx, delta, document, root, history, insert, boundary, nil)
 }
+
+// CommitWithJournal применяет ожидающий delta к document/root/history
+// под ctx. insert — необязательный sealed AddPiece в кодировке документа;
+// boundary проверяет границы символов. Обязательный journal подтверждает
+// общую undo-группу до публикации. Возвращает новый root либо ошибку проверки,
+// I/O/отмены/ErrCommitUncertain; после исхода требуется Reconcile проекции.
 func (c *DeltaController) CommitWithJournal(ctx context.Context, delta EditDelta, document *Document, root *Root, history *History, insert *ImmutableStore, boundary BoundaryCheck, journal CommitJournal) (*Root, error) {
 	if journal == nil {
 		return nil, ErrInvalid
 	}
 	return c.commit(ctx, delta, document, root, history, insert, boundary, journal)
 }
+
+// commit готовит insert/splice и общую транзакцию, выполняя I/O вне mutex контроллера.
 func (c *DeltaController) commit(ctx context.Context, delta EditDelta, document *Document, root *Root, history *History, insert *ImmutableStore, boundary BoundaryCheck, journal CommitJournal) (*Root, error) {
 	if ctx == nil || document == nil || root == nil || history == nil {
 		return nil, ErrInvalid

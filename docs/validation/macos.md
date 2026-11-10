@@ -1,17 +1,52 @@
 # macOS: контракты и границы подтверждения
 
-Платформа продукта — macOS без обязательной версии ОС или матрицы архитектур.
-По конституции 3.0.0 от 2026-11-08 обязательные проверки выполняются на текущем
-Linux-хосте. Отдельный macOS-стенд/CI не требуется; отсутствие нативного запуска
-не блокирует P1. T144 остаётся открытой до проверки контрактов и полного отчёта.
+Конституция 3.1.0; macOS без обязательной версии ОС и матрицы архитектур.
+Проверки выполняются на текущем Linux-хосте. Нативные AppKit/Qt, .app launch,
+APFS, системные меню/IME/clipboard: **NOT_RUN**. Отдельный хост не требуется.
 
-Локальный Linux-прогон не подтверждает main-thread/AppKit поведение, .app bundle,
-framework deployment, APFS Sync/permissions и системные меню/диалоги/IME.
-Нативный запуск macOS: NOT_RUN; ни одна архитектура не объявляется проверенной.
-Этот информационный статус не требует получения другого хоста.
+## Общие контракты
 
-В T144 на текущем хосте требуется проверить доступные контракты и упаковку:
-main thread, bundle/Qt frameworks, Sync/no-clobber, права/Unicode-пути,
-modal WAL, меню/клавиши и offline поведение. В отчёте должны быть команды,
-результаты и границы проверки APFS, системных API, GUI и IME. Возможный будущий
-нативный запуск фиксируется отдельно с фактическими версиями ОС/SDK/Qt/Go.
+28 Python contract tests прошли (`quality-python.log`): SDK/patch hashes,
+согласованный macx-clang kit, несовпадающие targets, безопасное окружение,
+оба бинаря/runtime/лицензии в manifest и отказ при коллизии файлов.
+
+`cmd/uniedit/main.go` вызывает runtime.LockOSThread первой операцией main;
+жизнь QApplication остаётся на этом потоке. `native/ui/bridge.cpp` проверяет
+QThread и на Darwin pthread_main_np. Контракт ABI WrongThread проверяется
+native-наборами текущего хоста. Это не доказательство поведения AppKit на macOS.
+
+Save/WAL/export модели проверяют сохранность подтверждённых данных при ошибках
+Write/Sync/Close, конфликте и неизвестном исходе. Unix capability/no-follow,
+приватные права, Unicode пути и no-clobber фактически проверяются на Btrfs.
+`resilience.json` явно отделяет APFS contract-only от actual Btrfs.
+APFS durability/metadata и системные права этими тестами не подтверждены.
+
+Проба CGO=0 cross-compile (`macos-cross.log`) выявила несовпадение uint16/uint32
+у stat.Mode; исправление приводит mode к общему uint32 перед сравнением прав.
+Darwin CollectMemory использует Mach/libproc/sysctl и требует CGO/native SDK.
+Поэтому CGO=0 сборка всей platform не объявляется PASS. Отдельный
+`GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o build/cross/macos/source.test ./internal/source`
+успешно создаёт source.test (`macos-source-cross.log`). Это только Go codec/source
+граница, без исполнения Mach/AppKit/Qt и без готового native продукта.
+
+## Bundle и интерфейс
+
+`packaging/macos/package.sh --build build --output build/packages/uniedit`
+вызывает общий упаковщик. На macOS он создаёт UniEdit.app с Info.plist,
+главным executable и helper в Contents/MacOS. macdeployqt включает frameworks
+и Qt plugins; дополнительный helper передаётся явно. Проверенный Core5Compat
+копируется из SDK, его load commands переводятся в bundle paths, окончательные
+hash сохраняются в manifest. Абсолютные зависимости на build SDK отвергаются.
+
+Механизм deployment следует [Qt macOS Deployment](https://doc.qt.io/qt-6/macos-deployment.html).
+Подпись codesign/verify выполняется только с локально заданным
+`UNIEDIT_SIGN_IDENTITY`; отсутствие ключа — NOT_CONFIGURED. Нативный запуск
+macdeployqt, relocation, подпись и notarization пока NOT_RUN. Contract test
+entrypoint не считается готовым подписанным .app.
+
+Платформенные замены клавиш задаёт Qt; common action IDs и модель документа
+сохраняют смысл действий. Текущий Linux прогон modal WAL/IME commit,
+clipboard/drag/drop, profile switch и Unicode проверяет общий маршрут.
+Физический ввод, системные меню/диалоги и IME macOS не проверены.
+Сеть не нужна для основных операций; реальный seccomp offline относится к Linux,
+не к sandbox macOS. Откат сохраняет весь state-root и не меняет неизвестную схему.

@@ -13,6 +13,10 @@ type StoreFile interface {
 	document.PageBackend
 	Close(context.Context) error
 }
+
+// StoreOpener открывает readonly файл проверенного descriptor под ctx.
+// Возвращает StoreFile с обязанностью Close либо ошибку; file может быть
+// ненулевым при ошибке, его очистка всё равно обязательна.
 type StoreOpener func(context.Context, document.StoreDescriptor) (StoreFile, error)
 
 // CatalogueResolver связывает immutable metadata index с файлами State worker.
@@ -24,6 +28,7 @@ type CatalogueResolver struct {
 	Open      StoreOpener
 }
 
+// withDescriptor открывает store, сверяет seal и закрывает файл после callback, объединяя ошибки.
 func (r CatalogueResolver) withDescriptor(ctx context.Context, descriptor document.StoreDescriptor, consume func(*document.ImmutableStore) error) (failure error) {
 	if ctx == nil || r.Pages == nil || r.Catalogue == nil || r.Open == nil || consume == nil {
 		return document.ErrInvalid
@@ -47,6 +52,10 @@ func (r CatalogueResolver) withDescriptor(ctx context.Context, descriptor docume
 	}
 	return consume(store)
 }
+
+// WithPiece находит descriptor для piece в r.Catalogue под ctx и вызывает
+// consume с заимствованным immutable store. Возвращает ошибку поиска, проверки,
+// I/O, consume или Close; callback не должен сохранять файл после возврата.
 func (r CatalogueResolver) WithPiece(ctx context.Context, piece document.Piece, consume func(*document.ImmutableStore) error) error {
 	if ctx == nil || r.Catalogue == nil {
 		return document.ErrInvalid
@@ -58,6 +67,8 @@ func (r CatalogueResolver) WithPiece(ctx context.Context, piece document.Piece, 
 	return r.withDescriptor(ctx, descriptor, consume)
 }
 
+// StoreVerification адресует StoreID/Generation; Bytes/Total задают
+// прогресс полной hash-проверки raw байтов этого store.
 type StoreVerification struct{ StoreID, Generation, Bytes, Total uint64 }
 
 // VerifyAll проверяет полный raw SHA каждого catalogue entry ровно один раз,
@@ -84,6 +95,11 @@ func (r CatalogueResolver) verifyDescriptor(ctx context.Context, descriptor docu
 		return errors.Join(err, progressFailure)
 	})
 }
+
+// VerifyAll проверяет полный SHA-256 каждого store каталога r под ctx.
+// Необязательный progress получает StoreVerification и может прервать проход.
+// Возвращает ошибку аргументов, I/O/hash, callback или отмены; immutable
+// физические поколения должны удерживаться владельцем весь проход.
 func (r CatalogueResolver) VerifyAll(ctx context.Context, progress func(StoreVerification) error) error {
 	if ctx == nil || r.Catalogue == nil {
 		return document.ErrInvalid

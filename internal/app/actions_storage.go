@@ -30,11 +30,21 @@ func (s RemoteEditStorage) Create(ctx context.Context, name platform.ObjectName)
 // ctx ограничивает I/O. Возвращает capability StoreFile или ошибку; ненулевой
 // результат caller обязан Close даже при ошибке открытия/проверки.
 func (s RemoteEditStorage) OpenStore(ctx context.Context, d document.StoreDescriptor) (session.StoreFile, error) {
+	return openRemoteStore(ctx, s.Directory, d)
+}
+
+// openRemoteStore сохраняет реального владельца при ошибке и не превращает
+// nil *RemoteFile в ненулевой StoreFile: cleanup обязан различать эти исходы.
+func openRemoteStore(ctx context.Context, directory *worker.RemoteDirectory, d document.StoreDescriptor) (session.StoreFile, error) {
 	kind := platform.AddObject
 	if d.Kind == document.BasePiece {
 		kind = platform.BaseObject
 	}
-	return s.Directory.OpenObject(ctx, platform.ObjectName{Kind: kind, ID: d.ID, Generation: d.Generation}, platform.ReadOnly)
+	file, err := directory.OpenObject(ctx, platform.ObjectName{Kind: kind, ID: d.ID, Generation: d.Generation}, platform.ReadOnly)
+	if file == nil {
+		return nil, err
+	}
+	return file, err
 }
 
 // SyncNames выполняет барьер имён Directory. ctx задаёт отмену/deadline;

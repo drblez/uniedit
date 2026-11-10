@@ -20,12 +20,28 @@ type PreparedGeneration struct {
 	ready        bool
 }
 
+// Manifest возвращает копию manifest подготовленного p; активным он станет
+// лишь после подтверждённой публикации session manifest.
 func (p *PreparedGeneration) Manifest() GenerationManifest { return p.manifest }
-func (p *PreparedGeneration) ManifestHash() [32]byte       { return p.manifestHash }
-func (p *PreparedGeneration) Pages() *document.PageStore   { return p.pages }
-func (p *PreparedGeneration) WAL() *WAL                    { return p.log }
+
+// ManifestHash возвращает SHA-256 всех байтов записанного manifest p.
+func (p *PreparedGeneration) ManifestHash() [32]byte { return p.manifestHash }
+
+// Pages возвращает заимствованный metadata store нового поколения p;
+// его физический owner должен оставаться живым до завершения потребителей.
+func (p *PreparedGeneration) Pages() *document.PageStore { return p.pages }
+
+// WAL возвращает заимствованный журнал подготовленного p; это ещё не
+// подтверждение выбора поколения session manifest.
+func (p *PreparedGeneration) WAL() *WAL { return p.log }
+
+// Stats возвращает копию статистики переноса достижимых страниц p.
 func (p *PreparedGeneration) Stats() document.CompactStats { return p.stats }
 
+// CompactionInput задаёт отдельные пустые Destination/Marks/WAL/Manifest
+// backends, возрастающую NextGeneration и WALID. Open открывает retained raw
+// stores, Owner подтверждает физический Wait; Progress/VerifyProgress могут
+// прервать копирование/полную hash-проверку. Файлы остаются draft до Activate.
 type CompactionInput struct {
 	Destination, Marks, WAL, Manifest document.PageBackend
 	NextGeneration, WALID             uint64
@@ -35,6 +51,7 @@ type CompactionInput struct {
 	VerifyProgress                    func(StoreVerification) error
 }
 
+// pinCompaction фиксирует головы и живые pins, резервируя удержание активного физического поколения.
 func (g *Generations) pinCompaction() (GenerationSnapshot, document.SnapshotLease, error) {
 	if g == nil {
 		return GenerationSnapshot{}, nil, document.ErrInvalid
@@ -60,6 +77,7 @@ func (g *Generations) pinCompaction() (GenerationSnapshot, document.SnapshotLeas
 	return snapshot, &generationLease{owner: g, generation: g.active, pin: g.nextPin}, nil
 }
 
+// checkGenerationHeads сверяет root/history/catalogue/savepoint и sequence до переноса поколения.
 func checkGenerationHeads(ctx context.Context, pages *document.PageStore, id document.DocumentID, heads GenerationHeads) (*document.StoreCatalogue, error) {
 	if !heads.valid() {
 		return nil, document.ErrInvalid

@@ -1,0 +1,110 @@
+package view
+
+import (
+	"context"
+	"errors"
+	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/source"
+	"io"
+	"unicode/utf8"
+)
+
+// CopyStream повторно читает закреплённый логический диапазон порциями UTF-8.
+// ctx отменяет I/O, emit синхронно заимствует chunk до возврата; ошибка прекращает
+// проход. Реализация не должна менять selection/root и обязана проверить версию.
+type CopyStream func(context.Context, func([]byte) error) error
+
+// MeasureCopy считает весь UTF-8 диапазон без накопления текста и без size cutoff.
+// ctx и stream заимствуются до возврата. Результат — полный размер либо ошибка;
+// для admission clipboard caller отдельно оценивает UTF-16/native peak.
+func MeasureCopy(ctx context.Context, stream CopyStream) (uint64, error) {
+	if ctx == nil || stream == nil {
+		return 0, document.ErrInvalid
+	}
+	var length uint64
+	err := stream(ctx, func(data []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !utf8.Valid(data) {
+			return source.ErrInvalidEncoding
+		}
+		var err error
+		length, err = document.Add64(length, uint64(len(data)))
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return length, nil
+}
+
+// StreamSourceSelection читает полный SourceRoot DocRange независимо от текущих
+// фрагментов и окна. ctx управляет чтением; nav закрепляет fd/version/codec;
+// span содержит raw границы, emit заимствует ≤64 КиБ целого UTF-8 до возврата.
+// Возвращает ошибку Unicode/I/O/Cancel; публикация clipboard остаётся caller-у.
+func StreamSourceSelection(ctx context.Context, nav *FileNavigator, span document.DocRange, emit func([]byte) error) error {
+	if emit == nil || span.Validate() != nil {
+		return document.ErrInvalid
+	}
+	bom, _, err := nav.validPosition(ctx, span.Start)
+	if err != nil {
+		return err
+	}
+	if _, _, err = nav.validPosition(ctx, span.End); err != nil {
+		return err
+	}
+	for _, point := range []document.DocPosition{span.Start, span.End} {
+		aligned, e := nav.Align(ctx, point.Offset, true)
+		if e != nil {
+			return e
+		}
+		if aligned != point {
+			return document.ErrInvalid
+		}
+	}
+	decoder, err := source.NewPieceDecoder(nav.Format.Encoding, bom+span.Start.Offset)
+	if err != nil {
+		return err
+	}
+	raw := make([]byte, 64<<10)
+	text := make([]byte, 0, 64<<10)
+	flush := func() error {
+		if len(text) == 0 {
+			return nil
+		}
+		if err := emit(text); err != nil {
+			return err
+		}
+		text = text[:0]
+		return nil
+	}
+	decoded := func(value source.DecodedRune) error {
+		count := utf8.RuneLen(value.Value)
+		if len(text)+count > cap(text) {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		text = utf8.AppendRune(text, value.Value)
+		return nil
+	}
+	for offset := span.Start.Offset; offset < span.End.Offset; {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		count := min(uint64(len(raw)), span.End.Offset-offset)
+		n, e := nav.Reader.ReadAt(ctx, raw[:count], int64(bom+offset))
+		if e != nil && !errors.Is(e, io.EOF) {
+			return e
+		}
+		if uint64(n) != count {
+			return source.ErrStaleSource
+		}
+		offset += count
+		if err = decoder.Feed(ctx, raw[:n], offset == span.End.Offset, decoded); err != nil {
+			return err
+		}
+	}
+	return flush()
+}

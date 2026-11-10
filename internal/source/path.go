@@ -9,9 +9,12 @@ import (
 )
 
 var (
-	ErrInvalidPath  = errors.New("недопустимый локальный путь")
+	// ErrInvalidPath — недопустимый локальный путь.
+	ErrInvalidPath = errors.New("недопустимый локальный путь")
+	// ErrOutsideScope — путь выходит за выбранный каталог.
 	ErrOutsideScope = errors.New("путь выходит за выбранный каталог")
-	ErrSymlink      = errors.New("неявный переход по ссылке запрещён")
+	// ErrSymlink — неявный переход по ссылке запрещён.
+	ErrSymlink = errors.New("неявный переход по ссылке запрещён")
 )
 
 // NormalizePath не обращается к ОС: абсолютный base выдаёт проверенный инспектор.

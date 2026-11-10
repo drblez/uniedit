@@ -12,6 +12,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
 )
 
+// main первой операцией закрепляет исходный поток для QApplication и завершает процесс кодом run.
 func main() {
 	// Самая первая операция main: QApplication и вся жизнь QWidget на M0.
 	runtime.LockOSThread()
@@ -21,6 +22,7 @@ func main() {
 // version переопределяется поставочной сборкой через -ldflags -X.
 var version = "0.1.0-dev"
 
+// run разбирает CLI без shell, обслуживает help/version и ограждает lifecycle UI безопасным Guard.
 func run(arguments []string) int {
 	options, err := app.ParseArguments(arguments)
 	if err != nil {
@@ -29,7 +31,7 @@ func run(arguments []string) int {
 	}
 	switch options.Mode {
 	case app.StartupHelp:
-		fmt.Fprintln(os.Stdout, "UniEdit\nИспользование: uniedit [--read-only] [--] [файл ...]\n  --read-only  Открывать только для чтения\n  --           Завершить разбор опций\n  --help       Показать справку\n  --version    Показать версию")
+		fmt.Fprintln(os.Stdout, "UniEdit\nИспользование: uniedit [--read-only] [--browse] [--index] [--] [файл ...]\n  --index      Построить необязательный индекс после первого экрана\n  --browse     Просмотр без автономной копии; доступно наблюдение за файлом\n  --read-only  Открывать только для чтения\n  --           Завершить разбор опций\n  --help       Показать справку\n  --version    Показать версию")
 		return app.ExitOK
 	case app.StartupVersion:
 		fmt.Fprintln(os.Stdout, "UniEdit "+version)
@@ -43,6 +45,8 @@ func run(arguments []string) int {
 	return app.ExitOK
 }
 
+// runUI связывает Qt event loop на M0 с отдельным Go controller/worker lifecycle,
+// дожидаясь штатного shutdown до освобождения Application.
 func runUI(options app.StartupOptions) (result error) {
 	// Bootstrap процесса до QWidget: только имя собственного бинаря и стартовый
 	// каталог. Пользовательские файлы после этого обслуживает изолированный worker.

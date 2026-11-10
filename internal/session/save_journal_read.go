@@ -25,6 +25,10 @@ type SaveJournalSink interface {
 	Commit(context.Context, SaveBinding, platform.SaveEvidence) error
 	Reject(context.Context, uint64, error) error
 }
+
+// SaveJournalResult описывает OperationID, Records/Bytes проверенного
+// префикса, Binding и Last evidence, Seal последней записи, Complete полного
+// разбора и PathSHA пяти неизменных путей. Partial result не означает Save success.
 type SaveJournalResult struct {
 	OperationID, Records, Bytes uint64
 	Binding                     SaveBinding
@@ -33,6 +37,8 @@ type SaveJournalResult struct {
 	Complete                    bool
 	PathSHA                     [5][32]byte
 }
+
+// saveRecordSink собирает только фиксированную metadata и проверяет пути потоково перед visitor Commit.
 type saveRecordSink struct {
 	operation, sequence uint64
 	previous            platform.SaveEvidence
@@ -53,9 +59,13 @@ type saveRecordSink struct {
 	begun, rejected     bool
 }
 
+// newSaveRecordSink связывает ожидаемые operation/sequence/previous evidence с необязательным visitor.
 func newSaveRecordSink(operation, sequence uint64, last platform.SaveEvidence, visitor SaveJournalSink) *saveRecordSink {
 	return &saveRecordSink{operation: operation, sequence: sequence, previous: last, visitor: visitor}
 }
+
+// BeginDocument сверяет id с operation под ctx и вызывает visitor.Begin.
+// Возвращает ошибку схемы или visitor; до Commit всё остаётся draft.
 func (s *saveRecordSink) BeginDocument(ctx context.Context, id uint64) error {
 	if id != s.operation {
 		return ErrSaveJournalCorrupt
@@ -67,6 +77,8 @@ func (s *saveRecordSink) BeginDocument(ctx context.Context, id uint64) error {
 	}
 	return nil
 }
+
+// path проверяет UTF-8/NUL потока пути с ограниченным carry между chunks.
 func (s *saveRecordSink) path(data []byte, last bool) error {
 	for _, value := range data {
 		if value == 0 || s.carryBytes == len(s.carry) {
@@ -87,6 +99,9 @@ func (s *saveRecordSink) path(data []byte, last bool) error {
 	}
 	return nil
 }
+
+// Field принимает tag/offset/data/last под ctx, ограничивает metadata
+// и считает hash путей. Возвращает ошибку порядка/пути/visitor без публикации.
 func (s *saveRecordSink) Field(ctx context.Context, tag uint32, offset uint64, data []byte, last bool) error {
 	if tag <= 2 {
 		if tag == 0 || offset != s.used[tag-1] || offset > saveMetadataBytes || uint64(len(data)) > saveMetadataBytes-offset {
@@ -123,6 +138,8 @@ func (s *saveRecordSink) Field(ctx context.Context, tag uint32, offset uint64, d
 	}
 	return nil
 }
+
+// decodeSaveMetadata строго разбирает ровно один JSON объект без неизвестных полей.
 func decodeSaveMetadata(data []byte, target any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -135,6 +152,9 @@ func decodeSaveMetadata(data []byte, target any) error {
 	}
 	return nil
 }
+
+// ValidateDocument проверяет id, полноту metadata/путей, binding и переход
+// этапов под ctx. Возвращает ошибку формата/версии; visitor ещё не Commit.
 func (s *saveRecordSink) ValidateDocument(ctx context.Context, id uint64) error {
 	if id != s.operation || s.seen != 127 || s.paths[0] == 0 || s.paths[1] == 0 || s.paths[2] == 0 {
 		return ErrSaveJournalCorrupt
@@ -159,9 +179,15 @@ func (s *saveRecordSink) ValidateDocument(ctx context.Context, id uint64) error 
 	}
 	return ctx.Err()
 }
+
+// CommitDocument передаёт проверенные binding/evidence visitor под ctx.
+// id ранее проверен; возвращает ошибку visitor без автоматического повтора.
 func (s *saveRecordSink) CommitDocument(ctx context.Context, id uint64) error {
 	return ctx.Err()
 }
+
+// RejectDocument передаёт id/cause visitor.Reject под ctx не более одного
+// раза. Возвращает объединённую причину staging/visitor, не публикует запись.
 func (s *saveRecordSink) RejectDocument(ctx context.Context, id uint64, cause error) error {
 	if s.cause == nil {
 		s.cause = cause

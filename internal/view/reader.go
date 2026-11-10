@@ -20,6 +20,12 @@ type RawProjection struct {
 	ContinuesBefore, ContinuesAfter, MoreAfterRange bool
 }
 
+// ReadProjection читает raw из заимствованного reader под ctx и строит
+// ограниченную UTF-8 страницу по request, сохраняя raw координаты и CRLF.
+// Необязательный progress получает число прочитанных raw байтов и может
+// прервать операцию ошибкой. Возвращает готовую ViewportPage либо ошибку
+// аргументов, codec, I/O, progress или отмены; ErrPageFull завершает страницу
+// успешно с признаком продолжения. Reader не закрывается.
 func ReadProjection(ctx context.Context, reader source.ReadAtBackend, request ViewportRequest, raw RawProjection, progress func(uint64) error) (ViewportPage, error) {
 	if ctx == nil || reader == nil || raw.PieceID == 0 || request.Start.PieceID != raw.PieceID || request.Start.Offset != raw.PieceOffset || raw.FileStart > math.MaxInt64 || raw.Length > math.MaxInt64-raw.FileStart {
 		return ViewportPage{}, document.ErrInvalid

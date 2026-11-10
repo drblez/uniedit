@@ -11,22 +11,36 @@ import (
 
 // Один codec принадлежит одной операции; buffers переиспользуются между pieces.
 type RootSerializer struct {
+	// resolver удерживает один immutable store на callback; input/output — fixed buffers.
 	resolver      PieceResolver
 	input, output [64 << 10]byte
-	busy          atomic.Bool
+	// busy отвергает параллельное использование одних codec buffers.
+	busy atomic.Bool
 }
 
+// NewRootSerializer принимает обязательный заимствованный resolver immutable
+// pieces и возвращает последовательный serializer либо document.ErrInvalid.
+// Два buffers по 64 КиБ принадлежат результату, caller заранее допускает RAM.
+// Файлов и полный массив pieces constructor не открывает.
 func NewRootSerializer(resolver PieceResolver) (*RootSerializer, error) {
 	if resolver == nil {
 		return nil, document.ErrInvalid
 	}
 	return &RootSerializer{resolver: resolver}, nil
 }
+
+// Preamble принимает format и возвращает owned BOM bytes либо nil без BOM.
+// Неверный format даёт ErrInvalidEncoding; исходный piece текст не преобразуется.
 func (*RootSerializer) Preamble(format document.Format) ([]byte, error) { return Preamble(format) }
 
 // WriteRange сохраняет raw bytes при прежней кодировке, включая смешанные EOL.
 // Другая целевая кодировка кодируется строго; ошибка не разрешает публикацию temp.
 // Все buffers фиксированы, длина исходного файла/строки в бюджет не входит.
+// WriteRange принимает ctx, checked raw диапазон, целевой format и синхронный
+// emit заимствованных bytes. Возвращает первую ошибку параметров/версии/чтения/
+// codec/emit или Busy при одновременном использовании serializer. Прежняя
+// encoding сохраняет raw bytes/EOL, иная строго кодируется без подстановок;
+// частично записанный temp при отказе нельзя публиковать как полный файл.
 func (c *RootSerializer) WriteRange(ctx context.Context, raw document.RawRange, format document.Format, emit func([]byte) error) error {
 	if c == nil || ctx == nil || c.resolver == nil || emit == nil || format.Validate() != nil {
 		return document.ErrInvalid

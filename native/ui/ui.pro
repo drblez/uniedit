@@ -30,3 +30,49 @@ SOURCES += $$PWD/dialogs.cpp
 
 HEADERS += $$PWD/editor_styling.h
 SOURCES += $$PWD/editor_styling.cpp
+HEADERS += $$PWD/results_model.h $$PWD/results_panel.h
+SOURCES += $$PWD/results_model.cpp $$PWD/results_panel.cpp
+HEADERS += $$PWD/search_dialog.h
+SOURCES += $$PWD/search_dialog.cpp
+HEADERS += $$PWD/search_transfer.h
+SOURCES += $$PWD/search_transfer.cpp
+
+HEADERS += $$PWD/browse_navigation.h
+SOURCES += $$PWD/browse_navigation.cpp
+
+HEADERS += $$PWD/browse_toolbar.h
+SOURCES += $$PWD/browse_toolbar.cpp
+
+SOURCES += $$PWD/browse_styling.cpp
+
+SOURCES += $$PWD/filter_projection.cpp
+
+SOURCES += $$PWD/filter_panel.cpp
+
+HEADERS += $$PWD/column_ruler.h
+SOURCES += $$PWD/column_ruler.cpp
+
+HEADERS += $$PWD/command_bar.h
+SOURCES += $$PWD/command_bar.cpp
+
+SOURCES += $$PWD/json_actions.cpp
+
+SOURCES += $$PWD/xml_actions.cpp
+
+HEADERS += $$PWD/line_command_gutter.h
+SOURCES += $$PWD/line_command_gutter.cpp
+
+SOURCES += $$PWD/line_gutter_frame.cpp
+
+HEADERS += $$PWD/profile_settings.h
+SOURCES += $$PWD/profile_settings.cpp
+
+HEADERS += $$PWD/result_options.h
+SOURCES += $$PWD/result_options.cpp
+
+HEADERS += $$PWD/structure_model.h
+SOURCES += $$PWD/structure_model.cpp
+
+HEADERS += $$PWD/terminal_theme.h
+SOURCES += $$PWD/terminal_theme.cpp
+RESOURCES += $$PWD/terminal_resources.qrc

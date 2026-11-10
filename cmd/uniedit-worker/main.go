@@ -17,14 +17,34 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
+// fileHandler владеет сервисами файлового I/O, Save и экспорта одной роли worker.
 type fileHandler struct {
 	service *platform.IOService
 	saves   *worker.SaveService
+	exports *worker.ExportService
 }
 
+// Handle выполняет проверенный request под ctx, используя gate для файловых
+// вызовов и output для прогресса/порций. Возвращает ответ без транспортного
+// заголовка либо ошибку операции; маршруты ограничены закрытым набором команд.
 func (h *fileHandler) Handle(ctx context.Context, request worker.Frame, gate platform.IOGate, output *worker.JobOutput) (worker.Frame, error) {
+	if request.Header.Command == worker.XPathCommand {
+		return worker.ExecuteXPath(ctx, request, h.service, gate, output)
+	}
+	if request.Header.Command == worker.PlanMatchCommand {
+		return worker.PlanMatch(ctx, request, h.service, gate)
+	}
+	if request.Header.Command == worker.MatchLineCommand {
+		return worker.MatchLine(ctx, request, h.service, gate, output)
+	}
+	if request.Header.Command == worker.MatchGroupsCommand {
+		return worker.MatchGroups(ctx, request, h.service, gate, output)
+	}
 	if worker.IsSaveCommand(request.Header.Command) {
 		return h.saves.Handle(ctx, request, gate)
+	}
+	if worker.IsExportCommand(request.Header.Command) {
+		return h.exports.Handle(ctx, request, gate)
 	}
 	if request.Header.Command == worker.LexBaselineCommand {
 		return h.lexBaseline(ctx, request, gate, output)
@@ -36,11 +56,13 @@ func (h *fileHandler) Handle(ctx context.Context, request worker.Frame, gate pla
 	return worker.Frame{Header: worker.Header{Handle: reply.Handle, EOF: reply.EOF}, Payload: reply.Payload}, err
 }
 
+// viewportArgs связывает версионный запрос страницы и raw диапазон её источника.
 type viewportArgs struct {
 	Request view.ViewportRequest
 	Raw     view.RawProjection
 }
 
+// readViewport проверяет заголовок/диапазон, строит ограниченную страницу и передаёт фрагменты с provenance.
 func (h *fileHandler) readViewport(ctx context.Context, request worker.Frame, output *worker.JobOutput) (worker.Frame, error) {
 	var args viewportArgs
 	decoder := json.NewDecoder(bytes.NewReader(request.Payload))
@@ -92,8 +114,10 @@ func (h *fileHandler) readViewport(ctx context.Context, request worker.Frame, ou
 	return worker.Frame{Payload: payload}, err
 }
 
+// main завершает worker кодом run, не запуская Qt event loop.
 func main() { os.Exit(run()) }
 
+// run проверяет закрытую роль, устанавливает ограничения и обслуживает IPC; panic переводится в безопасную диагностику.
 func run() (exitCode int) {
 	defer func() {
 		if recover() != nil {
@@ -113,7 +137,7 @@ func run() (exitCode int) {
 	}
 	role := worker.Role(os.Args[2])
 	service := platform.NewIOService(platform.ServicePolicy{ReadOnly: role == worker.ViewportRole, StateWriter: role == worker.StateRole})
-	server, err := worker.NewServer(role, &fileHandler{service: service, saves: &worker.SaveService{Role: role, IO: service}})
+	server, err := worker.NewServer(role, &fileHandler{service: service, saves: &worker.SaveService{Role: role, IO: service}, exports: &worker.ExportService{Role: role}})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "недопустимая роль worker")
 		return 2

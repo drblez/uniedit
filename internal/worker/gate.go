@@ -9,8 +9,16 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/platform"
 )
 
+// FrameSender синхронно передаёт один frame, заимствуя Header/Payload до возврата.
+// Send возвращает ошибку framing/транспорта; nil подтверждает запись кадра,
+// не приём/исполнение parent. Параллельные sends реализация сериализует.
 type FrameSender interface{ Send(Frame) error }
+
+// jobContextKey отделяет request binding файлового gate от общего operation ID.
 type jobContextKey struct{}
+
+// gateBinding связывает request с ctx, одним pending permits каналом и
+// возрастающим step; публикацию permits проверяет parent ReplyTracker.
 type gateBinding struct {
 	request Header
 	ctx     context.Context
@@ -21,20 +29,29 @@ type gateBinding struct {
 // WireGate общий для файлов процесса: сохранённый StateFile использует текущий
 // запрос, а не requestID того Open, который когда-то создал дескриптор.
 type WireGate struct {
-	mu       sync.Mutex
-	callMu   sync.Mutex
-	sender   FrameSender
-	bound    *gateBinding
+	// mu защищает bound/files/nextFile; callMu допускает один I/O/compute вызов.
+	mu     sync.Mutex
+	callMu sync.Mutex
+	// sender заимствуется для кадров, bound содержит текущий request.
+	sender FrameSender
+	bound  *gateBinding
+	// files — живые file credits, nextFile — следующий уникальный ненулевой token.
 	files    map[uint64]bool
 	nextFile uint64
 }
 
+// NewWireGate принимает обязательный заимствованный sender IPC кадров и
+// возвращает новый gate либо ErrProtocol. Файловые кредиты пусты, request
+// привязывает Server перед Handler; сам конструктор сообщений не отправляет.
 func NewWireGate(sender FrameSender) (*WireGate, error) {
 	if sender == nil {
 		return nil, ErrProtocol
 	}
 	return &WireGate{sender: sender, files: make(map[uint64]bool), nextFile: 1}, nil
 }
+
+// bind связывает ровно один request с parent ctx и bounded каналом permit,
+// отвергая параллельную привязку; старые файлы используют текущий request ID.
 func (g *WireGate) bind(parent context.Context, request Header) (context.Context, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -45,7 +62,11 @@ func (g *WireGate) bind(parent context.Context, request Header) (context.Context
 	g.bound = &gateBinding{request: request, ctx: ctx, permits: make(chan Header, 1)}
 	return ctx, nil
 }
+
+// unbind снимает привязку запроса после его завершения, не освобождая файловые кредиты.
 func (g *WireGate) unbind() { g.mu.Lock(); defer g.mu.Unlock(); g.bound = nil }
+
+// binding проверяет ctx и jobContextKey текущего запроса до выдачи любого шага.
 func (g *WireGate) binding(ctx context.Context) (*gateBinding, error) {
 	if ctx == nil {
 		return nil, ErrProtocol
@@ -60,6 +81,11 @@ func (g *WireGate) binding(ctx context.Context) (*gateBinding, error) {
 	}
 	return g.bound, nil
 }
+
+// AcquireFile принимает ctx текущего bound запроса и выдаёт ненулевой file token
+// до Open. Возвращает ошибку binding/отмены, ErrBusy при 16 занятых кредитах
+// или ErrBudgetOverflow при исчерпании ID. Не открывает файл: caller освобождает
+// кредит лишь после доказанного отсутствия fd или успешного Close.
 func (g *WireGate) AcquireFile(ctx context.Context) (uint64, error) {
 	if _, err := g.binding(ctx); err != nil {
 		return 0, err
@@ -77,8 +103,18 @@ func (g *WireGate) AcquireFile(ctx context.Context) (uint64, error) {
 	g.files[id] = true
 	return id, nil
 }
+
+// ReleaseFile принимает id подтверждённо закрытого/неоткрытого дескриптора
+// и удаляет его кредит. Результата нет; неизвестный id безвреден. Неподтверждённый
+// Close не разрешает этот вызов до физического выхода владельца.
 func (g *WireGate) ReleaseFile(id uint64) { g.mu.Lock(); defer g.mu.Unlock(); delete(g.files, id) }
-func (g *WireGate) FileCount() int        { g.mu.Lock(); defer g.mu.Unlock(); return len(g.files) }
+
+// FileCount возвращает число удерживаемых файловых кредитов 0..16 под mutex.
+// Это не число всех системных descriptors процесса: IPC/runtime учитываются отдельно.
+func (g *WireGate) FileCount() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.files) }
+
+// permit принимает лишь совпадающие request/root/revision/window/role/step
+// parent разрешения; duplicate/bounded-channel overflow не превращаются в новый permit.
 func (g *WireGate) permit(header Header) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -100,6 +136,10 @@ func (g *WireGate) permit(header Header) error {
 // RunRegexp выделяет вычислительный шаг отдельно от I/O. action не выполняет
 // файловых вызовов и не входит повторно в gate; независимый parent watchdog
 // контролирует именно этот непрерываемый вызов, без срока всей операции поиска.
+// RunRegexp принимает ctx bound Bulk запроса и обязательный action без I/O/
+// повторного входа gate. Возвращает ошибку binding/permit/отмены/транспорта
+// либо action; исполняет его синхронно лишь после parent Compute permit.
+// Непрерываемый вызов контролируется watchdog процесса, не goroutine timeout.
 func (g *WireGate) RunRegexp(ctx context.Context, action func() error) error {
 	if action == nil {
 		return ErrProtocol
@@ -151,6 +191,11 @@ func (g *WireGate) RunRegexp(ctx context.Context, action func() error) error {
 	return actionError
 }
 
+// Do принимает ctx текущего запроса, checked call с file token/байтами≤256 КиБ
+// и обязательный синхронный action одного syscall. Возвращает ошибку bindings/
+// permit/транспорта либо action. Вызов сериализован callMu, action начинается
+// только после parent permit; EndIO сохраняет PublicationEvidence даже при ошибке.
+// SystemInfo допускает handle=0; publishing/durability флаги ограничены видом syscall.
 func (g *WireGate) Do(ctx context.Context, call platform.IOCall, action func() error) error {
 	if call.Publishing && call.Kind != platform.RenameCall && call.Kind != platform.LinkCall && call.Kind != platform.ReplaceFileCall || call.ConfirmsDurability && call.Kind != platform.SyncCall {
 		return ErrProtocol

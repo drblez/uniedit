@@ -12,15 +12,31 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
 
+// manifestHeaderBytes — длина заголовка UESM в байтах.
 const manifestHeaderBytes = 96
+
+// manifestPageBytes — фиксированная длина hash-защищённой страницы UESP.
 const manifestPageBytes = 512
+
+// manifestPayloadBytes — максимальные байты одной порции opaque поля.
 const manifestPayloadBytes = 448
+
+// manifestBegin начинает отдельную запись документа.
 const manifestBegin = 1
+
+// manifestField несёт порцию поля с tag и byte offset.
 const manifestField = 2
+
+// manifestCommit подтверждает hash всех страниц документа.
 const manifestCommit = 3
+
+// manifestEnd подтверждает количество документов и hash префикса manifest.
 const manifestEnd = 4
 
+// ErrManifestSchema — неподдерживаемая схема manifest; исходник не переписывается.
 var ErrManifestSchema = errors.New("неподдерживаемая схема manifest; исходник не переписывается")
+
+// ErrManifestCorrupt — повреждён manifest сеанса.
 var ErrManifestCorrupt = errors.New("повреждён manifest сеанса")
 
 // Compatible minor расширяет только field tags и Extra, не структуру pages.
@@ -29,16 +45,28 @@ type ManifestHeader struct {
 	Minor      uint16
 	Extra      [48]byte
 }
+
+// ManifestSeal содержит Generation, Documents, Bytes и SHA256 записанного
+// manifest после Finish+Sync. Hash охватывает заголовок и все страницы,
+// включая завершающую; наличие seal не выбирает активное поколение.
 type ManifestSeal struct {
 	Generation, Documents, Bytes uint64
 	SHA256                       [32]byte
 }
+
+// ManifestResult сообщает Seal/Header, Complete полной проверки, количества
+// Committed/Rejected записей и Uncertain записей при повреждении общего seal.
 type ManifestResult struct {
 	Seal                           ManifestSeal
 	Header                         ManifestHeader
 	Complete                       bool
 	Committed, Rejected, Uncertain uint64
 }
+
+// ManifestSink принимает поток под ctx: BeginDocument(id), Field(tag, byte
+// offset, borrowed data, last), затем CommitDocument(id) либо RejectDocument
+// (id, cause). Возврат ошибки любого метода останавливает чтение; поля до
+// Commit являются draft, data нельзя сохранять без копии.
 type ManifestSink interface {
 	BeginDocument(context.Context, uint64) error
 	Field(context.Context, uint32, uint64, []byte, bool) error
@@ -46,6 +74,7 @@ type ManifestSink interface {
 	RejectDocument(context.Context, uint64, error) error
 }
 
+// manifestHeader кодирует известную major схему, compatible minor/Extra и hash заголовка.
 func manifestHeader(header ManifestHeader) [manifestHeaderBytes]byte {
 	var out [manifestHeaderBytes]byte
 	copy(out[:4], "UESM")
@@ -57,6 +86,8 @@ func manifestHeader(header ManifestHeader) [manifestHeaderBytes]byte {
 	copy(out[64:], digest[:])
 	return out
 }
+
+// manifestPage кодирует одну ограниченную страницу с нулевым резервом и SHA-256.
 func manifestPage(kind, flags byte, id uint64, tag uint32, offset uint64, payload []byte) [manifestPageBytes]byte {
 	var out [manifestPageBytes]byte
 	copy(out[:4], "UESP")
@@ -71,6 +102,8 @@ func manifestPage(kind, flags byte, id uint64, tag uint32, offset uint64, payloa
 	copy(out[480:], digest[:])
 	return out
 }
+
+// validManifestPage проверяет длину payload, reserved поля и SHA-256 страницы.
 func validManifestPage(page []byte) bool {
 	if len(page) != manifestPageBytes || string(page[:4]) != "UESP" || !allZero(page[20:24]) {
 		return false
@@ -96,6 +129,9 @@ type ManifestWriter struct {
 	inDoc, fieldOpen, failed, sealed              bool
 }
 
+// CreateManifest начинает новый manifest header в пустом backend под ctx.
+// Возвращает ManifestWriter либо ошибку аргументов/I/O; буферизованные байты
+// и поколение ещё не подтверждены, нужен успешный Finish перед публикацией.
 func CreateManifest(ctx context.Context, backend document.PageBackend, header ManifestHeader) (*ManifestWriter, error) {
 	if ctx == nil || backend == nil || header.Generation == 0 {
 		return nil, document.ErrInvalid
@@ -115,6 +151,8 @@ func CreateManifest(ctx context.Context, backend document.PageBackend, header Ma
 	_, _ = w.fileHash.Write(bytes[:])
 	return w, nil
 }
+
+// flush записывает накопленную порцию; short write/ошибка отравляет writer.
 func (w *ManifestWriter) flush(ctx context.Context) error {
 	if w.used == 0 {
 		return nil
@@ -139,6 +177,8 @@ func (w *ManifestWriter) flush(ctx context.Context) error {
 	w.used = 0
 	return nil
 }
+
+// append копирует байты в фиксированный буфер, не удерживая весь manifest в RAM.
 func (w *ManifestWriter) append(ctx context.Context, data []byte) error {
 	if w.failed || w.sealed {
 		return document.ErrStoreFailed
@@ -159,6 +199,8 @@ func (w *ManifestWriter) append(ctx context.Context, data []byte) error {
 	}
 	return nil
 }
+
+// page добавляет страницу к hash файла и при необходимости текущего документа.
 func (w *ManifestWriter) page(ctx context.Context, page [manifestPageBytes]byte, documentHash bool) error {
 	if err := w.append(ctx, page[:]); err != nil {
 		return err
@@ -169,6 +211,10 @@ func (w *ManifestWriter) page(ctx context.Context, page [manifestPageBytes]byte,
 	}
 	return nil
 }
+
+// BeginDocument начинает документ id в w под ctx; ID должны возрастать.
+// Возвращает ошибку аргументов/порядка/I/O; незавершённый документ нельзя
+// считать записью сеанса до CommitDocument.
 func (w *ManifestWriter) BeginDocument(ctx context.Context, id uint64) error {
 	if w == nil || ctx == nil || w.inDoc || id == 0 || id <= w.lastDoc {
 		return document.ErrInvalid
@@ -184,6 +230,10 @@ func (w *ManifestWriter) BeginDocument(ctx context.Context, id uint64) error {
 	w.fieldOpen = false
 	return nil
 }
+
+// WriteFieldChunk добавляет data поля tag с точным byte offset под ctx;
+// last завершает поле. Порция не больше 448 байт, tags возрастают. Возвращает
+// ошибку порядка/аргументов/I/O; data копируется до возврата.
 func (w *ManifestWriter) WriteFieldChunk(ctx context.Context, tag uint32, offset uint64, data []byte, last bool) error {
 	if w == nil || ctx == nil || !w.inDoc || tag == 0 || len(data) > manifestPayloadBytes || !last && len(data) == 0 {
 		return document.ErrInvalid
@@ -212,6 +262,10 @@ func (w *ManifestWriter) WriteFieldChunk(ctx context.Context, tag uint32, offset
 	w.fieldOpen = !last
 	return nil
 }
+
+// WriteFieldBytes записывает всё data поля tag под ctx порциями по 448 байт.
+// Возвращает ошибку аргументов/порядка/I/O; пустой data создаёт пустое поле,
+// переданный slice не удерживается после возврата.
 func (w *ManifestWriter) WriteFieldBytes(ctx context.Context, tag uint32, data []byte) error {
 	if len(data) == 0 {
 		return w.WriteFieldChunk(ctx, tag, 0, nil, true)
@@ -225,6 +279,10 @@ func (w *ManifestWriter) WriteFieldBytes(ctx context.Context, tag uint32, data [
 	}
 	return nil
 }
+
+// CommitDocument завершает текущий документ w hash-страницей под ctx.
+// Возвращает ошибку незаконченного поля/состояния/I/O; устойчивость всего
+// manifest подтверждает отдельный Finish, не этот метод.
 func (w *ManifestWriter) CommitDocument(ctx context.Context) error {
 	if w == nil || ctx == nil || !w.inDoc || w.fieldOpen {
 		return document.ErrInvalid
@@ -237,6 +295,10 @@ func (w *ManifestWriter) CommitDocument(ctx context.Context) error {
 	w.inDoc = false
 	return nil
 }
+
+// Finish закрывает manifest w, сбрасывает буфер и выполняет Sync под ctx.
+// Возвращает ManifestSeal либо ошибку состояния/I/O/Sync/отмены; повторный
+// Finish запрещён. Seal ещё требуется проверить/публиковать владельцем сеанса.
 func (w *ManifestWriter) Finish(ctx context.Context) (ManifestSeal, error) {
 	if w == nil || ctx == nil || w.inDoc || w.failed || w.sealed {
 		return ManifestSeal{}, document.ErrInvalid
@@ -260,6 +322,7 @@ func (w *ManifestWriter) Finish(ctx context.Context) (ManifestSeal, error) {
 	return seal, nil
 }
 
+// manifestReader читает manifest через фиксированный 64-КиБ cache без загрузки opaque полей целиком.
 type manifestReader struct {
 	backend     document.PageBackend
 	size, start uint64
@@ -268,6 +331,7 @@ type manifestReader struct {
 	buffer      [64 << 10]byte
 }
 
+// read заполняет ограниченный запрос из cache либо backend и отвергает короткие/внефайловые диапазоны.
 func (r *manifestReader) read(ctx context.Context, data []byte, offset uint64) error {
 	if offset > r.size || uint64(len(data)) > r.size-offset {
 		return ErrManifestCorrupt
@@ -479,6 +543,8 @@ func ReadManifest(ctx context.Context, backend document.PageBackend, sink Manife
 	}
 	return result, ErrManifestCorrupt
 }
+
+// equalHashBytes сравнивает две ожидаемые 32-байтовые SHA-256 суммы.
 func equalHashBytes(a, b []byte) bool {
 	if len(a) != sha256.Size || len(b) != sha256.Size {
 		return false

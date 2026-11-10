@@ -34,6 +34,8 @@ type UnixSaveBackend struct {
 	// verifiedVersion удерживает metadata того же inode после полного hash Verify.
 	verifiedVersion source.SourceVersion
 }
+
+// unixSaveTemp владеет последовательным draft: data, текущие digest/bytes, identity и флаги Sync/Close/отказа.
 type unixSaveTemp struct {
 	mu                     sync.Mutex
 	data                   *StateFile
@@ -43,6 +45,7 @@ type unixSaveTemp struct {
 	closed, synced, failed bool
 }
 
+// saveIdentity преобразует dev/inode открытого файла в платформенную identity Linux/Darwin.
 func saveIdentity(s unix.Stat_t) source.FileIdentity {
 	system := "Linux"
 	if runtime.GOOS == "darwin" {
@@ -50,6 +53,11 @@ func saveIdentity(s unix.Stat_t) source.FileIdentity {
 	}
 	return source.FileIdentity{System: system, VolumeID: uint64(s.Dev), FileLow: s.Ino}
 }
+
+// OpenUnixSave открывает родитель назначения absolute под ctx через gate
+// для operationID с обязательным recorder. Возвращает backend только для
+// подтверждённых ext4/Btrfs/APFS либо ошибку пути/тома/I/O; ненулевой owner
+// при ошибке требует Close/Wait. Temp и оригинал здесь не изменяются.
 func OpenUnixSave(ctx context.Context, gate IOGate, absolute string, operationID uint64, recorder SaveRecorder) (*UnixSaveBackend, error) {
 	if ctx == nil || gate == nil || recorder == nil || operationID == 0 {
 		return nil, ErrInvalid
@@ -80,17 +88,23 @@ func OpenUnixSave(ctx context.Context, gate IOGate, absolute string, operationID
 	b.ready = true
 	return b, nil
 }
+
+// call проводит один syscall через gate, сохраняя безопасную ошибку и владение handle.
 func (b *UnixSaveBackend) call(ctx context.Context, kind CallKind, file *nativeFile, action func() error) error {
 	if b.closed || b.parent == nil || !b.parent.ready || file == nil {
 		return ErrClosed
 	}
 	return safeError(b.gate.Do(ctx, IOCall{Kind: kind, Handle: file.token}, action))
 }
+
+// statName наблюдает дочернее имя относительно удерживаемого каталога без следования ссылке.
 func (b *UnixSaveBackend) statName(ctx context.Context, name string) (unix.Stat_t, error) {
 	var stat unix.Stat_t
 	err := b.call(ctx, StatCall, b.parent.current, func() error { return unix.Fstatat(b.parent.current.fd, name, &stat, unix.AT_SYMLINK_NOFOLLOW) })
 	return stat, err
 }
+
+// open резервирует/открывает дочерний файл и сохраняет каждый ненулевой owner даже при ошибке.
 func (b *UnixSaveBackend) open(ctx context.Context, name string, flags int, mode uint32) (*nativeFile, error) {
 	file, err := openNative(ctx, b.gate, b.parent.current.fd, name, flags|unix.O_NONBLOCK, mode)
 	if file != nil {
@@ -98,6 +112,10 @@ func (b *UnixSaveBackend) open(ctx context.Context, name string, flags int, mode
 	}
 	return file, safeError(err)
 }
+
+// CreateTemp создаёт исключительным образом private draft b под ctx.
+// Возвращает SaveTemp для последовательной записи либо ошибку состояния/
+// прав/I/O; внутренние partial handles остаются у b до Close/Wait.
 func (b *UnixSaveBackend) CreateTemp(ctx context.Context) (SaveTemp, error) {
 	if ctx == nil {
 		return nil, ErrInvalid
@@ -119,6 +137,10 @@ func (b *UnixSaveBackend) CreateTemp(ctx context.Context) (SaveTemp, error) {
 	b.temp = &unixSaveTemp{data: &StateFile{gate: b.gate, file: file, ready: true, writable: true}, digest: sha256.New(), identity: saveIdentity(stat)}
 	return b.temp, nil
 }
+
+// WriteAt добавляет data к f под ctx только по offset текущей длины.
+// Возвращает число байтов и ошибку; короткая запись отравляет draft,
+// после Sync/Close запись запрещена, hash обновляется только при полном успехе.
 func (f *unixSaveTemp) WriteAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	if ctx == nil {
 		return 0, ErrInvalid
@@ -140,6 +162,9 @@ func (f *unixSaveTemp) WriteAt(ctx context.Context, data []byte, offset int64) (
 	f.bytes += uint64(n)
 	return n, nil
 }
+
+// Sync подтверждает данные f под ctx и запрещает последующую запись.
+// Возвращает ошибку аргументов/состояния/I/O; отказ отравляет draft.
 func (f *unixSaveTemp) Sync(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -157,6 +182,10 @@ func (f *unixSaveTemp) Sync(ctx context.Context) error {
 	f.synced = true
 	return nil
 }
+
+// Close выполняет однократное закрытие f под ctx, возвращая ошибку
+// аргументов/состояния/ОС. Неуспешный исход сохраняет физическое владение
+// до Wait; не означает готовность draft к публикации.
 func (f *unixSaveTemp) Close(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -173,6 +202,8 @@ func (f *unixSaveTemp) Close(ctx context.Context) error {
 	}
 	return err
 }
+
+// updateTempEvidence принимает identity/длину/hash только после успешных Sync и Close draft.
 func (b *UnixSaveBackend) updateTempEvidence() error {
 	if b.temp == nil {
 		return ErrInvalid
@@ -187,6 +218,10 @@ func (b *UnixSaveBackend) updateTempEvidence() error {
 	copy(b.evidence.TempSHA256[:], b.temp.digest.Sum(nil))
 	return nil
 }
+
+// RecordStage проверяет фактический stage b и записывает evidence под
+// ctx через recorder. Возвращает ошибку состояния/журнала; успех меняет
+// локальный этап, но ранние стадии не подтверждают завершённый Save.
 func (b *UnixSaveBackend) RecordStage(ctx context.Context, stage SaveStage) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -225,6 +260,8 @@ func (b *UnixSaveBackend) RecordStage(ctx context.Context, stage SaveStage) erro
 	b.evidence = evidence
 	return nil
 }
+
+// hashFile читает точное число байтов порциями и считает полный SHA-256, отвергая короткое чтение.
 func (b *UnixSaveBackend) hashFile(ctx context.Context, file *nativeFile, bytes uint64) ([32]byte, error) {
 	var output [32]byte
 	digest := sha256.New()
@@ -245,6 +282,8 @@ func (b *UnixSaveBackend) hashFile(ctx context.Context, file *nativeFile, bytes 
 	copy(output[:], digest.Sum(nil))
 	return output, nil
 }
+
+// checkOriginal повторно сверяет имя/удерживаемый inode, права, число ссылок, metadata и полный hash.
 func (b *UnixSaveBackend) checkOriginal(ctx context.Context, options SaveOptions, links uint64) error {
 	stat, err := b.statName(ctx, filepath.Base(b.evidence.Destination))
 	if err != nil {
@@ -292,6 +331,10 @@ func (b *UnixSaveBackend) checkOriginal(ctx context.Context, options SaveOptions
 	}
 	return nil
 }
+
+// CheckDestination сверяет назначение b с options под ctx, включая
+// identity, metadata и полный hash существующего файла либо отсутствие
+// нового. Возвращает ошибку конфликта/профиля/прав/I/O, не публикуя temp.
 func (b *UnixSaveBackend) CheckDestination(ctx context.Context, options SaveOptions) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -351,6 +394,10 @@ func (b *UnixSaveBackend) CheckDestination(ctx context.Context, options SaveOpti
 	b.evidence.Options = options
 	return nil
 }
+
+// ArmPublication готовит сохранение b с options под ctx: проверяет
+// кандидат/назначение, backup и metadata, подтверждает barrier и записывает
+// armed evidence. Возвращает ошибку до публикации; повтор попытки запрещён.
 func (b *UnixSaveBackend) ArmPublication(ctx context.Context, options SaveOptions) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -495,6 +542,10 @@ func (b *UnixSaveBackend) copyBackup(ctx context.Context, options SaveOptions) e
 	return nil
 }
 
+// Publish выполняет единственную попытку изменения имён b по options
+// под ctx. Возвращает SavePublication и ошибку отдельно: Unknown требует
+// обследования, Published с ошибкой всё равно означает изменение имён.
+// Устойчивость и точный hash подтверждаются последующими методами.
 func (b *UnixSaveBackend) Publish(ctx context.Context, options SaveOptions) (SavePublication, error) {
 	if ctx == nil {
 		return SaveNotPublished, ErrInvalid
@@ -544,6 +595,10 @@ func (b *UnixSaveBackend) Publish(ctx context.Context, options SaveOptions) (Sav
 	}
 	return SavePublished, nil
 }
+
+// VerifyPublished перечитывает опубликованный файл b под ctx и сверяет
+// identity/размер/metadata/полный hash с temp. Возвращает ошибку состояния,
+// конфликта/профиля/I/O; до успеха PublishedVersion не подтверждена.
 func (b *UnixSaveBackend) VerifyPublished(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -604,6 +659,10 @@ func (b *UnixSaveBackend) PublishedVersion() (source.SourceVersion, bool) {
 	}
 	return b.verifiedVersion, true
 }
+
+// SyncPublication подтверждает barrier опубликованных имён b под ctx.
+// Возвращает ошибку состояния/I/O; только успех разрешает этап SaveDurable,
+// сам durable journal этап записывается отдельно через RecordStage.
 func (b *UnixSaveBackend) SyncPublication(ctx context.Context) error {
 	if ctx == nil {
 		return ErrInvalid
@@ -618,6 +677,10 @@ func (b *UnixSaveBackend) SyncPublication(ctx context.Context) error {
 	b.durable = true
 	return nil
 }
+
+// Close закрывает все принадлежащие b handles под ctx и возвращает
+// объединённые ошибки. Temp/backup/журнал не удаляются; ошибка не заменяет
+// физический Wait и не разрешает повторить неоднозначную публикацию.
 func (b *UnixSaveBackend) Close(ctx context.Context) error {
 	if b == nil || ctx == nil {
 		return ErrInvalid

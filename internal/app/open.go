@@ -15,36 +15,64 @@ import (
 // Индекс хранит одну запись на реально открытую вкладку, без лимита их числа.
 // Владелец action queue резервирует ресурсы документа до вызова Begin.
 type OpenDocuments struct {
-	mu         sync.Mutex
-	next       uint64
+	// mu защищает next и индексы; next — последний выделенный ID.
+	mu   sync.Mutex
+	next uint64
+	// identities резервирует физические файлы, documents связывает готовые вкладки с ticket.
 	identities map[source.FileIdentity]*OpenTicket
 	documents  map[document.DocumentID]*OpenTicket
 }
+
+// OpenRequest задаёт Path (абсолютный либо относительно абсолютного BasePath)
+// и ReadOnly, принудительно запрещающий правки независимо от прав файла.
 type OpenRequest struct {
 	Path, BasePath string
 	ReadOnly       bool
 }
+
+// OpenTicket удерживает резервацию identity до Complete/Abort. owner — индекс,
+// source — проверенное описание файла, readOnly — совмещённый запрет записи,
+// browseOnly — разрешение завершённого префикса строки. document назначается
+// Complete, done запрещает повторное завершение ticket. Дескрипторов здесь нет.
 type OpenTicket struct {
 	owner    *OpenDocuments
 	source   source.FileSource
 	readOnly bool
-	document document.DocumentID
-	done     bool
+	// browseOnly разрешает показ завершённого prefix текущей дописываемой строки.
+	browseOnly bool
+	document   document.DocumentID
+	done       bool
 }
+
+// OpenDecision содержит либо Existing (ID уже открытой вкладки), либо Ticket
+// новой резервации. Для Ticket вызывающий завершает подготовку через Complete
+// или Abort; ошибки не должны оставлять бесхозную резервацию.
 type OpenDecision struct {
 	Existing document.DocumentID
 	Ticket   *OpenTicket
 }
 
+// NewOpenDocuments возвращает пустой индекс вкладок и FileIdentity.
+// Результатом владеет вызывающий; файлов и worker процессов конструктор не открывает.
 func NewOpenDocuments() *OpenDocuments {
 	return &OpenDocuments{identities: map[source.FileIdentity]*OpenTicket{}, documents: map[document.DocumentID]*OpenTicket{}}
 }
+
+// Source возвращает значение проверенного FileSource, связанного с ticket.
+// Данные описания копируются; вызов не открывает файловый дескриптор.
 func (t *OpenTicket) Source() source.FileSource { return t.source }
-func (t *OpenTicket) ReadOnly() bool            { return t.readOnly }
+
+// ReadOnly возвращает запрет правок, полученный из запроса и прав источника.
+// Не проверяет права ОС повторно и не меняет документ.
+func (t *OpenTicket) ReadOnly() bool { return t.readOnly }
 
 // Begin инспектирует файл через ограниченный I/O worker. Совпадение FileIdentity
 // активирует существующую вкладку, сохраняя её dirty/history/read-only состояние;
 // одинаковая строка пути после внешней замены файла не считается совпадением.
+// Begin принимает ctx отмены, заимствованный inspector ограниченного I/O и
+// request с путём/базой/правом. Возвращает Existing либо новый owned Ticket,
+// ошибку файловой проверки/отмены/переполнения либо Busy pending identity.
+// Успешный Ticket caller обязан Complete/Abort; текстовый буфер здесь не создаётся.
 func (o *OpenDocuments) Begin(ctx context.Context, inspector source.Inspector, request OpenRequest) (OpenDecision, error) {
 	if o == nil || ctx == nil || inspector == nil {
 		return OpenDecision{}, ErrInvalid
@@ -82,6 +110,9 @@ func (o *OpenDocuments) Begin(ctx context.Context, inspector source.Inspector, r
 
 // Complete вызывается только после готового Document и его защищённой базы либо
 // SourceRoot Browse. Нельзя сообщать успех до завершения GUI/доменной подготовки.
+// Complete принимает ненулевой id готового документа. Возвращает ErrInvalid
+// для неверного ticket/id, ErrStale для уже завершённой резервации, ErrInvalid
+// для занятого id, иначе nil и связывает ticket с опубликованной вкладкой.
 func (t *OpenTicket) Complete(id document.DocumentID) error {
 	if t == nil || t.owner == nil || id == 0 {
 		return ErrInvalid
@@ -103,6 +134,9 @@ func (t *OpenTicket) Complete(id document.DocumentID) error {
 
 // Abort убирает только ещё не опубликованную резервацию. Освобождение файлов,
 // worker leases и draft находится у владельца операции и требует отдельного Wait.
+// Abort не принимает параметров и удаляет незавершённую резервацию identity.
+// Возвращает ErrInvalid для неверного ticket, ErrStale после завершения либо nil.
+// Физические owners и draft вызывающий освобождает отдельно.
 func (t *OpenTicket) Abort() error {
 	if t == nil || t.owner == nil {
 		return ErrInvalid
@@ -120,6 +154,9 @@ func (t *OpenTicket) Abort() error {
 
 // Forget вызывается после подтверждённого закрытия вкладки. Отмена close ничего
 // не удаляет из индекса. FileIdentity не забывается при смене native проекции.
+// Forget принимает id подтверждённо закрытого документа. Возвращает ErrInvalid
+// для nil индекса/нулевого id, ErrStale для отсутствующей вкладки либо nil
+// после удаления обеих связей. Файлов и самого Document не закрывает.
 func (o *OpenDocuments) Forget(id document.DocumentID) error {
 	if o == nil || id == 0 {
 		return ErrInvalid
@@ -150,6 +187,9 @@ func (o *OpenDocuments) AllocateID() (uint64, error) {
 // RebindSource обновляет identity после собственного Save; file — проверенная
 // версия опубликованного файла, id — существующий документ. Конфликт с другой
 // вкладкой отклоняется без удаления прежней записи. Буфер без источника допускается.
+// RebindSource принимает ненулевой id и проверенный file с ненулевым FileSource.ID.
+// Возвращает ErrInvalid при неверной версии, ErrBusy если identity принадлежит
+// другой вкладке, иначе nil после смены связи; прежний буфер и его право не меняет.
 func (o *OpenDocuments) RebindSource(id document.DocumentID, file source.FileSource) error {
 	if id == 0 || file.ID == 0 || file.Version.Validate() != nil {
 		return ErrInvalid

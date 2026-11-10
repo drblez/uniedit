@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 )
 
+// StatePaths содержит нормализованные различные State и Cache каталоги
+// для платформы. Фактическое размещение derived файлов выбирает coordinator.
 type StatePaths struct{ State, Cache string }
 
 // DefaultPaths получает окружение явно; Getwd/проверки диска здесь не выполняются.
@@ -38,6 +40,7 @@ func DefaultPaths(system, home, localAppData, xdgState, xdgCache string) (StateP
 	return StatePaths{state, cache}, nil
 }
 
+// objectFilename формирует закрытое имя из kind/ID/generation без пользовательских компонентов пути.
 func objectFilename(name ObjectName) string {
 	return fmt.Sprintf("%s-%016x-%016x.bin", name.Kind, name.ID, name.Generation)
 }

@@ -6,6 +6,10 @@ import (
 	"sync"
 )
 
+// HistorySnapshot — копия устойчивой головы: ID идентифицирует историю, Root —
+// текущий immutable root, Revision монотонно растёт и при Undo/Redo. Cursor и
+// RedoBranch — ID страниц ветвей (ноль при отсутствии), TransactionID — номер
+// правки, DurableSeq — последовательность устойчивых голов, начиная с 1.
 type HistorySnapshot struct {
 	ID                                            HistoryID
 	Root                                          PageRef
@@ -13,15 +17,21 @@ type HistorySnapshot struct {
 	Cursor, RedoBranch, TransactionID, DurableSeq uint64
 }
 
+// historyState связывает публичный Snapshot с Ref головы, Base исходного root,
+// Cursor/Redo страниц ветвей и Previous сильной ссылкой на предыдущую голову.
 type historyState struct {
 	Snapshot                          HistorySnapshot
 	Ref, Base, Cursor, Redo, Previous PageRef
 }
 
+// historyEntry хранит Before/After roots, Parent предыдущей записи и номера
+// Transaction/Group; объединение группы сохраняет её исходный Before.
 type historyEntry struct {
 	Before, After, Parent PageRef
 	Transaction, Group    uint64
 }
+
+// historyDraft удерживает before/after головы для проверки stale при публикации.
 type historyDraft struct {
 	before historyState
 	after  historyState
@@ -30,17 +40,22 @@ type historyDraft struct {
 // History хранит в памяти только текущую голову; записи, ветви и cursor на диске.
 // Snapshot не ждёт записи/Sync: блокировка берётся только для короткой публикации.
 type History struct {
-	mu              sync.Mutex
-	store           *PageStore
-	state           historyState
-	reservation     *publicationReservation
+	// mu защищает state/reservation; store заимствуется у физического State owner.
+	mu          sync.Mutex
+	store       *PageStore
+	state       historyState
+	reservation *publicationReservation
+	// commitUncertain блокирует запись после неизвестного исхода durable Commit.
 	commitUncertain bool
 }
 
+// putRef записывает ID/checksum ref в 40 байтов dst; размер подтверждает caller.
 func putRef(dst []byte, ref PageRef) {
 	binary.LittleEndian.PutUint64(dst[:8], ref.ID)
 	copy(dst[8:40], ref.Checksum[:])
 }
+
+// getRef читает ID/checksum из 40 байтов src без повторной проверки страницы.
 func getRef(src []byte) PageRef {
 	var ref PageRef
 	ref.ID = binary.LittleEndian.Uint64(src[:8])
@@ -48,6 +63,8 @@ func getRef(src []byte) PageRef {
 	return ref
 }
 
+// writeHistory дописывает и Sync-ит голову state; только успешный результат
+// может публиковаться. Ошибка не разрешает повторять спорную запись или усекать хвост.
 func writeHistory(ctx context.Context, s *PageStore, state historyState) (historyState, error) {
 	var payload [256]byte
 	binary.LittleEndian.PutUint64(payload[:8], uint64(state.Snapshot.ID))
@@ -72,6 +89,10 @@ func writeHistory(ctx context.Context, s *PageStore, state historyState) (histor
 	return state, nil
 }
 
+// CreateHistory создаёт устойчивую голову history id для base и revision.
+// ctx управляет I/O, s заимствуется на срок History; id/revision ненулевые,
+// base должен загружаться как Root. Возвращает новую History либо ошибку
+// параметров/чтения/записи/Sync; Document автоматически не переключает.
 func CreateHistory(ctx context.Context, s *PageStore, id HistoryID, base PageRef, revision Revision) (*History, error) {
 	if ctx == nil || s == nil || id == 0 || revision == 0 {
 		return nil, ErrInvalid
@@ -86,6 +107,9 @@ func CreateHistory(ctx context.Context, s *PageStore, id HistoryID, base PageRef
 	return &History{store: s, state: state}, nil
 }
 
+// LoadHistory загружает голову ref через заимствованный PageStore s под ctx.
+// Проверяет схему страницы, base/current roots и связь cursor с текущим root.
+// Возвращает History либо ошибку I/O/страниц; файл и Document не изменяет.
 func LoadHistory(ctx context.Context, s *PageStore, ref PageRef) (*History, error) {
 	if s == nil {
 		return nil, ErrInvalid
@@ -123,6 +147,8 @@ func LoadHistory(ctx context.Context, s *PageStore, ref PageRef) (*History, erro
 	return h, nil
 }
 
+// Snapshot возвращает согласованную копию текущей головы history без I/O.
+// Root/Revision/ветви относятся к одной опубликованной версии, не к viewport.
 func (h *History) Snapshot() HistorySnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -132,9 +158,15 @@ func (h *History) Snapshot() HistorySnapshot {
 // PreviousReference — сильная ссылка на голову перед последним Commit/undo/redo.
 func (h *History) PreviousReference() PageRef { return h.current().Previous }
 
-func (h *History) Reference() PageRef    { h.mu.Lock(); defer h.mu.Unlock(); return h.state.Ref }
+// Reference возвращает PageRef опубликованной устойчивой головы history.
+// Заимствованные PageStore и его физический owner должны оставаться доступны.
+func (h *History) Reference() PageRef { h.mu.Lock(); defer h.mu.Unlock(); return h.state.Ref }
+
+// current копирует внутреннюю голову под mutex, не удерживая его во время I/O.
 func (h *History) current() historyState { h.mu.Lock(); defer h.mu.Unlock(); return h.state }
 
+// entry читает SHA-256-проверенную запись ref, проверяет ссылки на более ранние
+// страницы и ненулевые transaction/group до использования цепочки истории.
 func (h *History) entry(ctx context.Context, ref PageRef) (historyEntry, error) {
 	p, err := h.store.readPage(ctx, ref, 3)
 	if err != nil {
@@ -147,6 +179,8 @@ func (h *History) entry(ctx context.Context, ref PageRef) (historyEntry, error) 
 	return e, nil
 }
 
+// prepareCommit проверяет expected/before, готовит запись after и новую голову;
+// одинаковая group продолжает предыдущую группу без redo. Пишет/Sync-ит до публикации.
 func (h *History) prepareCommit(ctx context.Context, expected Revision, before, after PageRef, group uint64) (historyDraft, error) {
 	if ctx == nil || group == 0 {
 		return historyDraft{}, ErrInvalid
@@ -202,6 +236,8 @@ func (h *History) prepareCommit(ctx context.Context, expected Revision, before, 
 	return historyDraft{before: state, after: next}, err
 }
 
+// publish атомарно заменяет голову после проверки прежнего ref, ctx и reservation;
+// подготовленный дисковый хвост при stale/отказе остаётся непубликованным.
 func (h *History) publish(ctx context.Context, draft historyDraft) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -221,6 +257,11 @@ func (h *History) publish(ctx context.Context, draft historyDraft) error {
 	return nil
 }
 
+// Commit фиксирует одну группу group от before к after при ревизии expected.
+// ctx управляет подготовкой/Sync, group ненулевой, before должен быть текущим.
+// Возвращает ошибки stale/reservation/спорного Commit/страниц/I/O либо nil после
+// публикации головы. Document и WAL объединяет PreparedEdit; отдельно этот метод
+// обновляет лишь History и сбрасывает redo новой правкой.
 func (h *History) Commit(ctx context.Context, expected Revision, before, after PageRef, group uint64) error {
 	if err := h.checkWriter(); err != nil {
 		return err
@@ -232,6 +273,8 @@ func (h *History) Commit(ctx context.Context, expected Revision, before, after P
 	return h.publish(ctx, draft)
 }
 
+// prepareStep готовит Undo либо Redo с новой монотонной revision и DurableSeq,
+// сохраняет Previous и Sync-ит голову без её публикации при отказе.
 func (h *History) prepareStep(ctx context.Context, expected Revision, redo bool) (historyDraft, error) {
 	if ctx == nil {
 		return historyDraft{}, ErrInvalid
@@ -297,6 +340,10 @@ func (h *History) prepareStep(ctx context.Context, expected Revision, redo bool)
 	return historyDraft{before: state, after: next}, err
 }
 
+// Undo переводит голову на Before последней группы при текущем expected.
+// ctx задаёт отмену/I/O. Возвращает ErrInvalid без группы, stale/Busy/
+// CommitUncertain, ошибку диска либо nil; revision увеличивается, не откатывается.
+// Не обновляет Document/native проекцию автоматически.
 func (h *History) Undo(ctx context.Context, expected Revision) error {
 	if err := h.checkWriter(); err != nil {
 		return err
@@ -307,6 +354,10 @@ func (h *History) Undo(ctx context.Context, expected Revision) error {
 	}
 	return h.publish(ctx, draft)
 }
+
+// Redo повторяет одну сохранённую ветвь при текущем expected под ctx.
+// Возвращает ErrInvalid без redo, stale/Busy/CommitUncertain, ошибку диска
+// либо nil после Sync/публикации новой головы; Document обновляет caller.
 func (h *History) Redo(ctx context.Context, expected Revision) error {
 	if err := h.checkWriter(); err != nil {
 		return err
@@ -318,6 +369,7 @@ func (h *History) Redo(ctx context.Context, expected Revision) error {
 	return h.publish(ctx, draft)
 }
 
+// checkWriter запрещает запись при reservation или неподтверждённом Commit.
 func (h *History) checkWriter() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -328,4 +380,25 @@ func (h *History) checkWriter() error {
 		return ErrBusy
 	}
 	return nil
+}
+
+// NextGroupID выбирает новый ID группы после последней принятой группы/transaction.
+// ctx управляет чтением metadata; caller сериализует подготовку с публикацией
+// мутации либо проверяет прежнюю revision при Commit. Возвращает checked uint64
+// ID или ошибку I/O/переполнения. ID не зависит от native view/seq и переживает
+// пересоздание проекции, Undo/Redo и восстановление сеанса.
+func (h *History) NextGroupID(ctx context.Context) (uint64, error) {
+	if ctx == nil {
+		return 0, ErrInvalid
+	}
+	state := h.current()
+	latest := state.Snapshot.TransactionID
+	if state.Cursor.ID != 0 {
+		entry, err := h.entry(ctx, state.Cursor)
+		if err != nil {
+			return 0, err
+		}
+		latest = max(latest, entry.Group)
+	}
+	return Add64(latest, 1)
 }

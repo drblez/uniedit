@@ -7,14 +7,22 @@ import (
 	"time"
 )
 
+// DiskSpace сообщает AvailableBytes, CapacityBytes и ObservedAt измерения
+// того же тома, где будет записываться следующий рабочий шаг.
 type DiskSpace struct {
 	AvailableBytes, CapacityBytes uint64
 	ObservedAt                    time.Time
 }
+
+// DiskPolicy задаёт неприкосновенные ReserveBytes и MaxSnapshotAge
+// подтверждённого измерения диска, не более двух секунд.
 type DiskPolicy struct {
 	ReserveBytes   uint64
 	MaxSnapshotAge time.Duration
 }
+
+// DiskGovernor сериализует claims диска; reserved — сумма живых резервов,
+// nextID не повторяется. Резерв не гарантирует успех Write/Sync.
 type DiskGovernor struct {
 	mu       sync.Mutex
 	policy   DiskPolicy
@@ -23,6 +31,8 @@ type DiskGovernor struct {
 	nextID   uint64
 }
 
+// NewDiskGovernor создаёт управление резервами с policy. Возвращает
+// новый governor либо ErrInvalid для возраста измерения вне (0, 2 с].
 func NewDiskGovernor(policy DiskPolicy) (*DiskGovernor, error) {
 	if policy.MaxSnapshotAge <= 0 || policy.MaxSnapshotAge > 2*time.Second {
 		return nil, ErrInvalid
@@ -62,6 +72,8 @@ func (g *DiskGovernor) Reserve(ctx context.Context, space DiskSpace, bytes uint6
 	return &DiskLease{owner: g, id: id}, nil
 }
 
+// DiskLease удерживает claim своего owner до Release; освобождение
+// резерва не объявляет байты свободными в ОС.
 type DiskLease struct {
 	owner *DiskGovernor
 	id    uint64
@@ -79,6 +91,9 @@ func (lease *DiskLease) Release() {
 	}
 }
 
+// CanDeleteCache возвращает true только для корректного CacheObject name
+// при pinned=false и confirmed=true физическом завершении владельцев.
+// Не удаляет файлы и не разрешает удалять recovery/WAL/export metadata.
 func CanDeleteCache(name ObjectName, pinned, confirmed bool) bool {
 	return name.Validate() == nil && name.Kind == CacheObject && !pinned && confirmed
 }

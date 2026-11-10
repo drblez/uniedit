@@ -16,6 +16,7 @@ INCLUDEPATH += $$PWD/../ui $$PWD/../lex $$PWD/../../third_party/scintilla/includ
         exists($$UNIEDIT_LIB_DIR/libuniedit_ui.a): LIBS += -L$$UNIEDIT_LIB_DIR -luniedit_ui -lScintillaEditBase
         exists($$UNIEDIT_LIB_DIR/libuniedit_lex.a): LIBS += -L$$UNIEDIT_LIB_DIR -luniedit_lex -llexilla
     } else {
+        RESOURCES += $$PWD/../ui/terminal_resources.qrc
         # Наши native-исходники инструментируются, а не только сам test.cpp.
         SOURCES += $$files($$PWD/../ui/*.cpp) $$files($$PWD/../lex/*.cpp)
         HEADERS += $$files($$PWD/../ui/*.h) $$files($$PWD/../lex/*.h)

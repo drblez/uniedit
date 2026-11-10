@@ -10,20 +10,31 @@ import (
 	"unsafe"
 )
 
+// memoryKernel загружает только фиксированную системную kernel32.dll, не пользовательский plugin.
 var memoryKernel = windows.NewLazySystemDLL("kernel32.dll")
+
+// globalMemoryStatus измеряет физическую/commit доступную память ОС.
 var globalMemoryStatus = memoryKernel.NewProc("GlobalMemoryStatusEx")
+
+// processMemoryInfo читает working set собственного наблюдаемого процесса.
 var processMemoryInfo = memoryKernel.NewProc("K32GetProcessMemoryInfo")
+
+// isProcessInJob проверяет ограничение текущего процесса Windows Job Object.
 var isProcessInJob = memoryKernel.NewProc("IsProcessInJob")
 
+// memoryStatus повторяет ABI MEMORYSTATUSEX: физические, commit и virtual счётчики в байтах.
 type memoryStatus struct {
 	Length, Load                                                                                         uint32
 	TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtendedVirtual uint64
 }
+
+// memoryCounters повторяет PROCESS_MEMORY_COUNTERS_EX, включая working set и private usage.
 type memoryCounters struct {
 	Size, PageFaults                                                                                           uint32
 	PeakWorkingSet, WorkingSet, PeakPaged, Paged, PeakNonPaged, NonPaged, PageFile, PeakPageFile, PrivateUsage uintptr
 }
 
+// windowsCallOK принимает ненулевой BOOL либо возвращает syscall ошибку/ErrMemoryUnknown.
 func windowsCallOK(result uintptr, err error) error {
 	if result != 0 {
 		return nil
@@ -34,6 +45,10 @@ func windowsCallOK(result uintptr, err error) error {
 	return ErrMemoryUnknown
 }
 
+// CollectMemory измеряет доступную память и суммарный RSS списка pids
+// GUI/контролируемых workers под ctx через gate. Возвращает MemoryInfo
+// с интервалом наблюдения либо ошибку аргументов/ОС/ErrMemoryUnknown;
+// неподтверждённые данные нельзя использовать для допуска операции.
 func CollectMemory(ctx context.Context, gate IOGate, pids []int) (MemoryInfo, error) {
 	if ctx == nil || gate == nil || validatePIDs(pids) != nil {
 		return MemoryInfo{}, ErrInvalid

@@ -9,31 +9,42 @@
 
 namespace uniedit::lex {
 namespace {
+/** fixedWorkingBytes учитывает рабочий buffer; entryOverhead/nodeCharge консервативно резервируют map/list/allocator overhead. */
 constexpr uint64_t fixedWorkingBytes = 128 * 1024, entryOverhead = 512, nodeCharge = 480;
+/** readLE декодирует ограниченное little-endian число без native alignment требований. */
 uint64_t readLE(const uint8_t *data, size_t bytes) {
     uint64_t value = 0;
     for (size_t i = 0; i < bytes; ++i)
         value |= uint64_t(data[i]) << (i * 8);
     return value;
 }
+/** writeLE кодирует младшие bytes little-endian числа в уже проверенный buffer. */
 void writeLE(uint8_t *data, uint64_t value, size_t bytes) {
     for (size_t i = 0; i < bytes; ++i)
         data[i] = uint8_t(value >> (i * 8));
 }
+/** Key идентифицирует страницу одного из пяти streams; page — ordinal, не byte offset. */
 struct Key {
     uint32_t stream;
     uint64_t page;
+/** operator== сравнивает stream и ordinal страницы без доступа к данным. */
     bool operator==(const Key &other) const {
         return stream == other.stream && page == other.page;
     }
 };
+/** KeyHash смешивает stream и ordinal для bounded map cache. */
 struct KeyHash {
+/** operator() возвращает hash только numeric metadata страницы. */
     size_t operator()(const Key &key) const noexcept {
         return std::hash<uint64_t>{}(key.page) ^ (size_t(key.stream) << 1);
     }
 };
 } // namespace
+/** State сериализует один полный lexer pass; shared cache, sizes, work и UTF-8/CRLF carry ограничены бюджетом.
+ * length/budget/capacity/styled/scanOffset/lines задают границы и прогресс;
+ * statistics/failure сохраняют реальные счётчики и первый отказ. */
 struct PagedDocument::State {
+/** Page владеет data, dirty отмечает необходимость flush; lru связывает узел общего cache. */
     struct Page {
         std::vector<uint8_t> data;
         bool dirty = false;
@@ -51,6 +62,7 @@ struct PagedDocument::State {
     bool pendingCR = false, indexed = false, dummy = false, changed = false;
     uint32_t utf8Remaining = 0, utf8Value = 0, utf8Minimum = 0;
     uint64_t changedStart = 0, changedEnd = 0;
+/** State проверяет бюджет/Sci_Position и резервирует cache buckets до начала прохода. */
     State(PagedIO &backend, uint64_t bytes, uint64_t cacheBytes, uint32_t page)
         : io(backend), length(bytes), budget(cacheBytes), pageBytes(page) {
         if (!pageBytes || pageBytes > UE_LEX_MAX_PAGE ||
@@ -72,11 +84,13 @@ struct PagedDocument::State {
         word(UE_LEX_STATES, 0, 0, 4);
         word(UE_LEX_FOLDS, 0, 0x400, 4);
     }
+/** fail сохраняет первый безопасный отказ и прекращает native обработку через Failure. */
     [[noreturn]] void fail(ue_lex_status status) {
         if (failure == UE_LEX_OK)
             failure = status;
         throw Failure(failure);
     }
+/** check подтверждает отсутствие прежней ошибки и вызывает бюджет/отмену backend. */
     void check() {
         if (failure != UE_LEX_OK)
             throw Failure(failure);
@@ -87,6 +101,7 @@ struct PagedDocument::State {
             throw;
         }
     }
+/** flush пишет только dirty portion существующей длины stream, не помечая успех при ошибке. */
     void flush(const Key &key, Page &page) {
         if (!page.dirty)
             return;
@@ -102,6 +117,7 @@ struct PagedDocument::State {
             throw;
         }
     }
+/** page продвигает LRU hit либо flush/evict одного victim перед загрузкой новой страницы. */
     Page &page(uint32_t stream, uint64_t number) {
         check();
         const Key key{stream, number};
@@ -143,6 +159,7 @@ struct PagedDocument::State {
             throw;
         }
     }
+/** read переносит проверенный диапазон через общий cache; source short read запрещён. */
     void read(uint32_t stream, uint64_t offset, uint8_t *out, uint64_t bytes) {
         check();
         if (stream >= sizes.size() || offset > sizes[stream] || bytes > sizes[stream] - offset ||
@@ -158,6 +175,7 @@ struct PagedDocument::State {
             bytes -= count;
         }
     }
+/** write помечает derived страницы dirty; source и выход за объявленные sizes запрещены. */
     void write(uint32_t stream, uint64_t offset, const uint8_t *bytes, uint64_t length) {
         check();
         if (stream == UE_LEX_SOURCE || stream >= sizes.size() || offset > sizes[stream] ||
@@ -174,21 +192,25 @@ struct PagedDocument::State {
             length -= count;
         }
     }
+/** word читает одно LE число line-index/state/fold с заданной шириной. */
     uint64_t word(uint32_t stream, uint64_t index, size_t width) {
         std::array<uint8_t, 8> bytes{};
         read(stream, index * width, bytes.data(), width);
         return readLE(bytes.data(), width);
     }
+/** word записывает одно LE число в ограниченный derived stream. */
     void word(uint32_t stream, uint64_t index, uint64_t value, size_t width) {
         std::array<uint8_t, 8> bytes{};
         writeLE(bytes.data(), value, width);
         write(stream, index * width, bytes.data(), width);
     }
+/** byte читает один исходный UTF-8 byte через тот же bounded cache. */
     uint8_t byte(uint64_t offset) {
         uint8_t result = 0;
         read(UE_LEX_SOURCE, offset, &result, 1);
         return result;
     }
+/** appendLine дописывает начало строки на диск и инициализирует state/fold без RAM массива. */
     void appendLine(uint64_t start) {
         if (lines >= uint64_t(std::numeric_limits<int64_t>::max()) / 8)
             fail(UE_LEX_RESOURCE);
@@ -200,6 +222,7 @@ struct PagedDocument::State {
         word(UE_LEX_STATES, index, 0, 4);
         word(UE_LEX_FOLDS, index, 0x400, 4);
     }
+/** finishIndex завершает pending CR и UTF-8, добавляя отдельную dummy state/fold запись. */
     void finishIndex() {
         if (utf8Remaining)
             fail(UE_LEX_INVALID);
@@ -216,6 +239,7 @@ struct PagedDocument::State {
             dummy = true;
         }
     }
+/** scan лениво индексирует до требуемой строки/позиции, проверяя UTF-8 и сливая CRLF через границы страниц. */
     void scan(uint64_t position, uint64_t wantedLine, bool needLine) {
         check();
         while (!indexed && (needLine ? lines <= wantedLine : scanOffset <= position)) {
@@ -267,10 +291,12 @@ struct PagedDocument::State {
                 finishIndex();
         }
     }
+/** lineStart дочитывает индекс лишь до нужной строки и возвращает длину для позиций за концом. */
     uint64_t lineStart(uint64_t line) {
         scan(0, line, true);
         return line >= lines ? length : word(UE_LEX_LINES, line, 8);
     }
+/** value читает state/fold строки, включая разрешённую dummy запись и defaults вне диапазона. */
     int value(uint32_t stream, Sci_Position line) {
         if (line < 0)
             return stream == UE_LEX_FOLDS ? 0x400 : 0;
@@ -279,6 +305,7 @@ struct PagedDocument::State {
             return stream == UE_LEX_FOLDS ? 0x400 : 0;
         return int(int32_t(uint32_t(word(stream, uint64_t(line), 4))));
     }
+/** setValue проверяет строку и возвращает прежний state/fold перед заменой. */
     int setValue(uint32_t stream, Sci_Position line, int value) {
         if (line < 0)
             fail(UE_LEX_INVALID);

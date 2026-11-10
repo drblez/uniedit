@@ -6,13 +6,24 @@ import (
 	"time"
 )
 
+// ErrIOTimedOut — истёк срок файлового шага.
 var ErrIOTimedOut = errors.New("истёк срок файлового шага")
 
+// IOPolicy задаёт FileBudget файлового и RegexpBudget вычислительного вызова,
+// CancelGrace до Kill, CancelBudget до IOStalled, PollInterval между проверками.
+// Все значения — time.Duration; Validate проверяет допустимые границы.
 type IOPolicy struct{ FileBudget, RegexpBudget, CancelGrace, CancelBudget, PollInterval time.Duration }
 
+// DefaultIOPolicy возвращает копию сроков: FileBudget 2 с на вызов,
+// RegexpBudget 30 с на вычисление, CancelGrace 250 мс до Kill, CancelBudget
+// 1 с до IOStalled и PollInterval 50 мс. Общего срока поиска здесь нет.
 func DefaultIOPolicy() IOPolicy {
 	return IOPolicy{FileBudget: 2 * time.Second, RegexpBudget: 30 * time.Second, CancelGrace: 250 * time.Millisecond, CancelBudget: time.Second, PollInterval: 50 * time.Millisecond}
 }
+
+// Validate проверяет положительные сроки p, CancelGrace≤250 мс,
+// CancelGrace<CancelBudget≤1 с и PollInterval≤50 мс. Возвращает ErrInvalidBudget
+// при нарушении, иначе nil; не запускает таймеров и не обращается к процессам.
 func (p IOPolicy) Validate() error {
 	if p.FileBudget <= 0 || p.RegexpBudget <= 0 || p.CancelGrace <= 0 || p.CancelGrace > 250*time.Millisecond || p.CancelBudget <= p.CancelGrace || p.CancelBudget > time.Second || p.PollInterval <= 0 || p.PollInterval > 50*time.Millisecond {
 		return ErrInvalidBudget
@@ -20,8 +31,14 @@ func (p IOPolicy) Validate() error {
 	return nil
 }
 
+// MonitorPhase — фаза одного запроса: Idle до Start, Running во время шагов,
+// Cancelling после Cancel, Killing после Kill, Stalled без подтверждённого Wait,
+// Exited после Wait, Completed после терминального ответа без активного шага.
 type MonitorPhase string
 
+// IdlePhase до запроса, RunningPhase исполняет permits, CancellingPhase
+// ждёт grace, KillingPhase ждёт Wait после Kill, StalledPhase сохраняет
+// неизвестного owner, ExitedPhase подтверждает Wait, CompletedPhase — ответ запроса.
 const (
 	IdlePhase       MonitorPhase = "Idle"
 	RunningPhase    MonitorPhase = "Running"
@@ -32,14 +49,25 @@ const (
 	CompletedPhase  MonitorPhase = "Completed"
 )
 
+// ControlAction задаёт owner действие: CancelAction посылает Cancel, KillAction
+// требует Kill, StalledAction объявляет непроверенный выход/удержание ресурса.
+// Ни одно значение само по себе не подтверждает физическое завершение.
 type ControlAction string
 
+// CancelAction посылает отмену, KillAction запрашивает физическую остановку,
+// StalledAction сообщает неподтверждённый выход; ни один не подменяет Wait.
 const (
 	CancelAction  ControlAction = "Cancel"
 	KillAction    ControlAction = "Kill"
 	StalledAction ControlAction = "IOStalled"
 )
 
+// IOSnapshot — копия monitor state: OperationID/RequestID/StepID задают binding,
+// Kind — разрешённый вид active шага, Phase — фазу, Deadline/CancelledAt — часы.
+// Backpressured означает ожидание output кредита, Active — исполняемый permit,
+// KillRequested — запрос сигнала, ResourceBlocked — запрет новых обращений.
+// PublicationPermitted/Confirmed и DurabilityConfirmed различают разрешение,
+// фактический эффект и Sync; Outcome не подменяет эти независимые доказательства.
 type IOSnapshot struct {
 	Backpressured                                                                                           bool
 	Phase                                                                                                   MonitorPhase
@@ -49,6 +77,11 @@ type IOSnapshot struct {
 	Active, KillRequested, ResourceBlocked, PublicationPermitted, PublicationConfirmed, DurabilityConfirmed bool
 	Outcome                                                                                                 string
 }
+
+// IOMonitor — потокобезопасный автомат без собственных таймеров/процессов.
+// mu защищает policy/state/lastNow; ambiguousWrite запоминает спорный
+// Write/Sync/Close, wasStalled не позволяет поздним ответом снять необходимость
+// обследования. Физические действия и подтверждения принадлежат Supervisor.
 type IOMonitor struct {
 	mu                         sync.Mutex
 	policy                     IOPolicy
@@ -57,12 +90,19 @@ type IOMonitor struct {
 	ambiguousWrite, wasStalled bool
 }
 
+// NewIOMonitor принимает проверяемую policy и возвращает Idle monitor
+// либо ErrInvalidBudget. Monitor не запускает goroutines/timers: owner передаёт
+// монотонное время в Start/Begin/End/Tick и физические исходы отдельно.
 func NewIOMonitor(policy IOPolicy) (*IOMonitor, error) {
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
 	return &IOMonitor{policy: policy, state: IOSnapshot{Phase: IdlePhase}}, nil
 }
+
+// Start принимает ненулевые operation/request и ненулевое now, переводит Idle
+// в Running со сроком первого шага now+FileBudget. Возвращает ErrProtocol
+// при неверных bindings/повторном запуске, иначе nil; процесс не запускает.
 func (m *IOMonitor) Start(operation, request uint64, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -73,14 +113,16 @@ func (m *IOMonitor) Start(operation, request uint64, now time.Time) error {
 	m.lastNow = now
 	return nil
 }
+
+// matches сравнивает пару operation/request с единственным активным binding под mu.
 func (m *IOMonitor) matches(operation, request uint64) bool {
 	return operation == m.state.OperationID && request == m.state.RequestID
 }
 
-// carrySavePublication вызывается только Supervisor для той же зарегистрированной
-// Save capability. Evidence получена из разрешённых EndIO прежнего RPC, а не
-// из запроса caller/ответного DTO. Сроки и активный syscall не переносятся.
-func (m *IOMonitor) carrySavePublication(previous IOSnapshot) error {
+// carryOwnedPublication вызывается Supervisor для той же Save/Export capability.
+// Evidence получена из разрешённых EndIO либо полной проверки прежней публикации
+// экспорта; пользовательский запрос её не задаёт. Сроки/syscall не переносятся.
+func (m *IOMonitor) carryOwnedPublication(previous IOSnapshot) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state.Phase != RunningPhase || m.state.Active || m.state.StepID != 0 || previous.OperationID != m.state.OperationID || previous.PublicationConfirmed && !previous.PublicationPermitted || previous.DurabilityConfirmed && !previous.PublicationConfirmed {
@@ -91,6 +133,24 @@ func (m *IOMonitor) carrySavePublication(previous IOSnapshot) error {
 	m.state.DurabilityConfirmed = previous.DurabilityConfirmed
 	return nil
 }
+
+// confirmInspectedExportPublication принимает только проверенный Supervisor ответ
+// полного stat/identity/SHA обследования той же export capability после restart.
+// Без фактических I/O шагов/при неопределённом прежнем вызове подтверждение запрещено.
+func (m *IOMonitor) confirmInspectedExportPublication(operation, request uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.matches(operation, request) || m.state.Phase != CompletedPhase || m.state.Active || m.state.StepID == 0 || m.wasStalled || m.ambiguousWrite {
+		return ErrProtocol
+	}
+	m.state.PublicationPermitted, m.state.PublicationConfirmed = true, true
+	if !m.state.DurabilityConfirmed {
+		m.state.Outcome = "PublishedDurabilityUncertain"
+	}
+	return nil
+}
+
+// clock принимает только неубывающее ненулевое время, не исправляя часы эвристически.
 func (m *IOMonitor) clock(now time.Time) error {
 	if now.IsZero() || now.Before(m.lastNow) {
 		return ErrProtocol
@@ -99,13 +159,17 @@ func (m *IOMonitor) clock(now time.Time) error {
 	return nil
 }
 
+// timeoutCode различает вычислительный TimeLimit и файловый IOTimeLimit.
 func (m *IOMonitor) timeoutCode() string {
 	if m.state.Kind == "Regexp" {
 		return "TimeLimit"
 	}
 	return "IOTimeLimit"
 }
-func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishing, compute bool, now time.Time) error {
+
+// begin фиксирует выданный permit нового step, проверяя bindings/deadline,
+// единственный active вызов, kind и publication право до назначения срока шага.
+func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishing, compute bool, now time.Time, regexpBudget time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.matches(operation, request) {
@@ -136,6 +200,12 @@ func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishi
 	budget := m.policy.FileBudget
 	if compute {
 		budget = m.policy.RegexpBudget
+		if regexpBudget < 0 {
+			return ErrProtocol
+		}
+		if regexpBudget > 0 {
+			budget = regexpBudget
+		}
 	}
 	m.state.Deadline = now.Add(budget)
 	if publishing {
@@ -145,12 +215,38 @@ func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishi
 }
 
 // Begin записывает именно выданное разрешение, а не неподтверждённый запрос worker.
+// Begin принимает текущие operation/request, новый возрастающий step,
+// разрешённый файловый kind, флаг publishing и монотонное now. Publishing
+// допустим лишь Rename/Link/ReplaceFile. Возвращает stale/late/protocol/timeout
+// либо nil после выдачи единственного Active permit со своим FileBudget.
+// Это фиксация parent permit, не доверие к неподтверждённому child запросу.
 func (m *IOMonitor) Begin(operation, request, step uint64, kind string, publishing bool, now time.Time) error {
-	return m.begin(operation, request, step, kind, publishing, false, now)
+	return m.begin(operation, request, step, kind, publishing, false, now, 0)
 }
+
+// BeginRegexp принимает operation/request/возрастающий step и монотонное now.
+// Возвращает исход BeginRegexpBudget с policy RegexpBudget: ошибку binding/
+// состояния/срока либо nil для одного непрерываемого вычислительного вызова.
 func (m *IOMonitor) BeginRegexp(operation, request, step uint64, now time.Time) error {
-	return m.begin(operation, request, step, "Regexp", false, true, now)
+	return m.BeginRegexpBudget(operation, request, step, now, 0)
 }
+
+// BeginRegexpBudget выдаёт разрешение одному непрерываемому вычислению.
+// operation/request/step должны совпадать с текущим владельцем, now монотонен,
+// budget задаёт срок вызова (ноль — policy). Возвращает ошибку версии/состояния/
+// бюджета, не продлевая общий поиск; значение выбирает parent, а не дочерний кадр.
+func (m *IOMonitor) BeginRegexpBudget(operation, request, step uint64, now time.Time, budget time.Duration) error {
+	if budget < 0 {
+		return ErrProtocol
+	}
+	return m.begin(operation, request, step, "Regexp", false, true, now, budget)
+}
+
+// End принимает bindings operation/request/step, факты success/published/durable
+// и монотонное now. Возвращает stale/protocol/late/timeout либо nil после
+// освобождения Active и нового срока следующего шага. Подтверждённый published
+// учитывается даже при позднем ответе после Cancel; durable допустим только
+// после успешной публикации. Ошибка не разрешает объявлять внешний эффект отменённым.
 func (m *IOMonitor) End(operation, request, step uint64, success, published, durable bool, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -190,6 +286,9 @@ func (m *IOMonitor) End(operation, request, step uint64, success, published, dur
 	m.state.Deadline = now.Add(m.policy.FileBudget)
 	return nil
 }
+
+// cancel запрещает новые permits, блокирует ресурс и сохраняет неопределённость
+// Write/Sync/Close или разрешённой публикации; известный эффект не стирается Cancel.
 func (m *IOMonitor) cancel(now time.Time, outcome string) {
 	m.state.Backpressured = false
 	m.state.CancelledAt = now
@@ -206,10 +305,18 @@ func (m *IOMonitor) cancel(now time.Time, outcome string) {
 		}
 	}
 }
+
+// Cancel принимает монотонное now и запрашивает исход Cancelled через
+// CancelWithOutcome. Возвращает ошибку часов/фазы либо nil запроса отмены;
+// успех не подтверждает физический Exit и не разблокирует resource.
 func (m *IOMonitor) Cancel(now time.Time) error {
 	return m.CancelWithOutcome(now, "Cancelled")
 }
 
+// CancelWithOutcome принимает монотонное now и outcome Cancelled/Failed.
+// Возвращает ErrProtocol для иных исходов/часов, ErrLateReply вне Running
+// либо nil после начала grace. Неопределённая публикация сохраняет
+// RecoveryRequired/PublishedDurabilityUncertain вместо ложного Cancelled.
 func (m *IOMonitor) CancelWithOutcome(now time.Time, outcome string) error {
 	if outcome != "Cancelled" && outcome != "Failed" {
 		return ErrProtocol
@@ -225,6 +332,12 @@ func (m *IOMonitor) CancelWithOutcome(now time.Time, outcome string) error {
 	m.cancel(now, outcome)
 	return nil
 }
+
+// Tick принимает монотонное now и возвращает новые ControlAction для owner:
+// Cancel по deadline, Kill после CancelGrace и IOStalled после CancelBudget.
+// Переходы однократны; неверные часы дают пустой список. Метод сам не посылает
+// сигналов и не выполняет Wait. Backpressure не имеет общего рабочего deadline,
+// но запрос Cancel продолжает ограничиваться теми же grace/budget.
 func (m *IOMonitor) Tick(now time.Time) []ControlAction {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -259,6 +372,10 @@ func (m *IOMonitor) Tick(now time.Time) []ControlAction {
 
 // Backpressure — ожидание кредита потребителя, а не исполняемый файловый вызов.
 // Его срок не ограничивает объём операции; Cancel продолжает иметь бюджет ≤1 с.
+// PauseOutput принимает монотонное now и приостанавливает рабочий deadline
+// при ожидании кредита потребителя между вызовами. Возвращает protocol/timeout
+// либо nil; Active вызов или повторная пауза запрещены. Физическая отмена
+// остаётся ограниченной, отсутствие новых данных не означает медленный I/O.
 func (m *IOMonitor) PauseOutput(now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -275,6 +392,10 @@ func (m *IOMonitor) PauseOutput(now time.Time) error {
 	m.state.Backpressured = true
 	return nil
 }
+
+// ResumeOutput принимает монотонное now после backpressure. Возвращает
+// ErrLateReply вне Running, ErrProtocol без паузы/при неверных часах либо nil
+// после восстановления срока следующего вызова now+FileBudget.
 func (m *IOMonitor) ResumeOutput(now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -291,10 +412,19 @@ func (m *IOMonitor) ResumeOutput(now time.Time) error {
 	m.state.Deadline = now.Add(m.policy.FileBudget)
 	return nil
 }
+
+// Complete принимает текущие operation/request и монотонное now. Возвращает
+// исход Finish(...,Completed,...); активный или просроченный шаг не считается
+// завершённым. Факт публикации и её неопределённость сохраняются отдельно.
 func (m *IOMonitor) Complete(operation, request uint64, now time.Time) error {
 	return m.Finish(operation, request, "Completed", now)
 }
 
+// Finish принимает текущие operation/request, outcome Completed/Incomplete/
+// Failed и монотонное now. Возвращает protocol/stale/late/timeout либо nil
+// после CompletedPhase без Active вызова. Разрешённая, но неподтверждённая
+// публикация даёт RecoveryRequired и сохраняет блокировку; нет общего cutoff
+// по суммарной длительности множества быстрых шагов.
 func (m *IOMonitor) Finish(operation, request uint64, outcome string, now time.Time) error {
 	if outcome != "Completed" && outcome != "Incomplete" && outcome != "Failed" {
 		return ErrProtocol
@@ -327,6 +457,11 @@ func (m *IOMonitor) Finish(operation, request uint64, outcome string, now time.T
 	}
 	return nil
 }
+
+// Exited принимает монотонное now после физического Wait процесса и отмечает
+// ExitedPhase. Результата нет; неверное время игнорируется. Прежний Running,
+// спорная запись/публикация или IOStalled сохраняют ResourceBlocked до Inspected.
+// Сам метод Wait не выполняет и не делает неизвестный исход безопасным.
 func (m *IOMonitor) Exited(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -343,6 +478,10 @@ func (m *IOMonitor) Exited(now time.Time) {
 		m.state.ResourceBlocked = m.wasStalled || m.ambiguousWrite || m.state.PublicationPermitted
 	}
 }
+
+// Inspected снимает ResourceBlocked только после ExitedPhase. Параметров нет;
+// возвращает ErrProtocol до подтверждённого выхода либо nil. Фактическое
+// обследование участников и источника caller выполняет до этого подтверждения.
 func (m *IOMonitor) Inspected() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -352,6 +491,10 @@ func (m *IOMonitor) Inspected() error {
 	m.state.ResourceBlocked = false
 	return nil
 }
+
+// Snapshot возвращает согласованную копию IOSnapshot под mutex, без I/O.
+// Флаги permit/effect/durability независимы от строки Outcome; KillRequested
+// не доказывает физический выход owner.
 func (m *IOMonitor) Snapshot() IOSnapshot { m.mu.Lock(); defer m.mu.Unlock(); return m.state }
 
 // continueOwnedSave отличает успешный промежуточный RPC живого Save owner от

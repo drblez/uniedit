@@ -10,6 +10,10 @@ import (
 	"sync"
 )
 
+// StoreDescriptor связывает ненулевые ID/Generation с Bytes полного raw store,
+// Kind происхождения и Encoding. Hash — SHA-256 всех raw bytes, Seal — сильная
+// ссылка на Sync-нутую metadata страницу. Сам descriptor не доказывает
+// неизменность внешнего backend: полный контроль выполняет Verify.
 type StoreDescriptor struct {
 	ID, Generation, Bytes uint64
 	Kind                  PieceKind
@@ -18,6 +22,10 @@ type StoreDescriptor struct {
 	Seal                  PageRef
 }
 
+// StoreBuilder последовательно дописывает один raw backend и metadata pages.
+// mu защищает descriptor/hash/failed/sealed; descriptor.Bytes и hash растут
+// лишь после полного Append. failed запрещает retry после ошибки, sealed —
+// повторную запись после Seal; физическое владение backends остаётся caller.
 type StoreBuilder struct {
 	mu             sync.Mutex
 	pages          *PageStore
@@ -29,16 +37,31 @@ type StoreBuilder struct {
 
 // Encoding неизменна на протяжении подготовки; Abort запрещает Seal/Append,
 // но не удаляет файл, которым всё ещё может владеть state worker.
-func (b *StoreBuilder) Encoding() Encoding    { return b.descriptor.Encoding }
-func (b *StoreBuilder) Kind() PieceKind       { return b.descriptor.Kind }
+func (b *StoreBuilder) Encoding() Encoding { return b.descriptor.Encoding }
+
+// Kind возвращает неизменный BasePiece/AddPiece текущего builder.
+func (b *StoreBuilder) Kind() PieceKind { return b.descriptor.Kind }
+
+// PageStore возвращает заимствованный metadata store builder.
+// Вызывающий не получает права закрыть его физического owner или менять raw данные.
 func (b *StoreBuilder) PageStore() *PageStore { return b.pages }
+
+// WrittenBytes возвращает число байтов успешно принятых полных Append под mutex.
+// Неподтверждённый short write не увеличивает счётчик и запрещает Seal.
 func (b *StoreBuilder) WrittenBytes() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.descriptor.Bytes
 }
+
+// Abort необратимо запрещает Append/Seal builder, не удаляя raw файл.
+// Результата не возвращает; физические ресурсы освобождает их владелец после Wait.
 func (b *StoreBuilder) Abort() { b.mu.Lock(); defer b.mu.Unlock(); b.failed = true }
 
+// NewStoreBuilder принимает ctx, metadata pages, пустой raw backend и ненулевые
+// id/generation, kind BasePiece/AddPiece, поддержанную encoding. Возвращает
+// новый builder либо ошибку параметров/Size; владение backends не забирает.
+// Append/Seal выполняются последовательно, caller удерживает их owners до конца.
 func NewStoreBuilder(ctx context.Context, pages *PageStore, backend PageBackend, id, generation uint64, kind PieceKind, encoding Encoding) (*StoreBuilder, error) {
 	if ctx == nil || pages == nil || backend == nil || id == 0 || generation == 0 || (kind != BasePiece && kind != AddPiece) || encodingByte(encoding) == 0 {
 		return nil, ErrInvalid
@@ -55,6 +78,10 @@ func NewStoreBuilder(ctx context.Context, pages *PageStore, backend PageBackend,
 
 // Append принимает рабочую порцию, а не полный текст. Backend и его дескриптор
 // принадлежат одному state worker; после Seal дальнейшей записи через API нет.
+// Append заимствует data≤256 КиБ до возврата и дописывает raw backend под ctx.
+// Возвращает фактически принятые байты и ошибку; только полный успех обновляет
+// размер/SHA-256. Short write/ошибка навсегда блокируют builder, без слепого retry.
+// Пустая порция допустима; после Seal/Abort возвращается ErrStoreFailed.
 func (b *StoreBuilder) Append(ctx context.Context, data []byte) (int, error) {
 	if ctx == nil || len(data) > 256<<10 {
 		return 0, ErrInvalid
@@ -87,6 +114,10 @@ func (b *StoreBuilder) Append(ctx context.Context, data []byte) (int, error) {
 	return n, nil
 }
 
+// Seal под ctx Sync-ит raw backend, пишет SHA-256 descriptor в pages и Sync-ит
+// metadata. Возвращает ImmutableStore либо ошибку параметров/состояния/I/O.
+// Только полный успех помечает sealed, дальнейший Append запрещён. Store
+// заимствует прежний backend; физический файл не закрывается и не удаляется.
 func (b *StoreBuilder) Seal(ctx context.Context) (*ImmutableStore, error) {
 	if ctx == nil {
 		return nil, ErrInvalid
@@ -125,12 +156,22 @@ func (b *StoreBuilder) Seal(ctx context.Context) (*ImmutableStore, error) {
 	return &ImmutableStore{backend: b.backend, descriptor: b.descriptor}, nil
 }
 
+// ImmutableStore читает raw backend в пределах проверенного descriptor.
+// Оба поля заимствуются на срок owner; API не позволяет писать после Seal,
+// а подмену содержимого независимо выявляет Verify по descriptor.Hash.
 type ImmutableStore struct {
 	backend    PageBackend
 	descriptor StoreDescriptor
 }
 
+// Descriptor возвращает копию ID/generation/размера/кодировки/hash/seal store.
+// Вызов O(1), не перечитывает raw данные и не заменяет Verify.
 func (s *ImmutableStore) Descriptor() StoreDescriptor { return s.descriptor }
+
+// Piece создаёт описание диапазона start/length байтов sealed store; utf8/lines
+// задают проверенные либо неизвестные декодированные counts. Возвращает Piece
+// и ошибку его границ/кодировки/counts. Ненулевая ошибка запрещает публикацию
+// Piece, хотя значение возвращено; I/O и проверка границы Unicode здесь отсутствуют.
 func (s *ImmutableStore) Piece(start, length uint64, utf8, lines Count) (Piece, error) {
 	p := Piece{StoreID: s.descriptor.ID, Generation: s.descriptor.Generation, StoreBytes: s.descriptor.Bytes, Start: start, Length: length, Encoding: s.descriptor.Encoding, Kind: s.descriptor.Kind, UTF8Bytes: utf8, LineBreaks: lines}
 	return p, p.validate()
@@ -138,6 +179,9 @@ func (s *ImmutableStore) Piece(start, length uint64, utf8, lines Count) (Piece, 
 
 // LoadStoreDescriptor читает protected descriptor без открытия raw store.
 // Полная проверка bytes/hash остаётся у OpenImmutableStore/Verify и I/O owner.
+// LoadStoreDescriptor читает ref из pages под ctx. Возвращает descriptor
+// после проверки ненулевых ID/generation, размера≤MaxInt64 и encoding/kind
+// либо ошибку параметров/checksum/страницы/I/O. Raw store не открывает и не хеширует.
 func LoadStoreDescriptor(ctx context.Context, pages *PageStore, ref PageRef) (StoreDescriptor, error) {
 	if ctx == nil || pages == nil {
 		return StoreDescriptor{}, ErrInvalid
@@ -155,6 +199,10 @@ func LoadStoreDescriptor(ctx context.Context, pages *PageStore, ref PageRef) (St
 	return d, nil
 }
 
+// OpenImmutableStore связывает header ref из pages с raw backend под ctx.
+// Оба backends заимствуются. Возвращает ImmutableStore после проверки descriptor
+// и точного размера либо ErrStale/ошибку параметров/страницы/I/O. Полный hash
+// проверяет отдельный Verify; успешное открытие не утверждает проверку всех bytes.
 func OpenImmutableStore(ctx context.Context, pages *PageStore, backend PageBackend, ref PageRef) (*ImmutableStore, error) {
 	if ctx == nil || pages == nil || backend == nil {
 		return nil, ErrInvalid
@@ -173,6 +221,10 @@ func OpenImmutableStore(ctx context.Context, pages *PageStore, backend PageBacke
 	return &ImmutableStore{backend: backend, descriptor: d}, nil
 }
 
+// ReadAt под ctx заполняет заимствованный data≤256 КиБ с byte offset≥0.
+// Возвращает число прочитанных байтов и ошибку backend/контекста/параметров,
+// io.EOF за концом или для короткой порции. Пустой data возвращает 0,nil.
+// Чтение ограничено descriptor.Bytes и не меняет immutable store.
 func (s *ImmutableStore) ReadAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	if ctx == nil || offset < 0 || len(data) > 256<<10 {
 		return 0, ErrInvalid
@@ -198,6 +250,10 @@ func (s *ImmutableStore) ReadAt(ctx context.Context, data []byte, offset int64) 
 	return n, err
 }
 
+// Verify пересчитывает весь SHA-256 raw store под ctx порциями 64 КиБ.
+// Необязательный progress синхронно получает число проверенных байтов.
+// Возвращает ErrCorruptPage при hash mismatch, ошибку контекста/I/O/короткого
+// чтения либо nil при полном совпадении. Память O(1), данные не изменяются.
 func (s *ImmutableStore) Verify(ctx context.Context, progress func(uint64)) error {
 	if ctx == nil {
 		return ErrInvalid

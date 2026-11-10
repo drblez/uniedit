@@ -1,13 +1,21 @@
 // go:build integration
 
 #include "ScintillaEditBase.h"
+#include "big_file_view.h"
 #include <QApplication>
+#include <QKeySequenceEdit>
+#include <QTableWidget>
+#include <QAbstractScrollArea>
+#include <QScrollBar>
 #include <QComboBox>
 #include <QDialog>
 #include <QInputDialog>
 #include <QInputMethodEvent>
 #include <QMetaObject>
 #include <QPointer>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTableView>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QtTest/QTest>
@@ -124,6 +132,8 @@ extern "C" int ue_probe_paint(uint64_t handle) {
 #include <QUrl>
 namespace {
 std::atomic<int> shellTabs{-1};
+/** Последняя законченная проба tab/scroll/paint; содержимого текста нет. */
+std::atomic<uint64_t> uiProbeFinished{0};
 uniedit::MainWindow *mainShell() {
     for (auto *widget : QApplication::topLevelWidgets())
         if (auto *window = dynamic_cast<uniedit::MainWindow *>(widget))
@@ -131,6 +141,32 @@ uniedit::MainWindow *mainShell() {
     return nullptr;
 }
 } // namespace
+/** Делает обычное переключение вкладки, прокрутку и repaint на GUI-потоке.
+ * @param token Уникальный номер пробы; публикуется после repaint.
+ * @param tab Нулевой номер вкладки документа.
+ * @param delta Знаковое число строк обычной прокрутки Scintilla.
+ * @return Ненулевой результат принятия callback в Qt очередь, не подтверждение paint. */
+extern "C" int ue_probe_tab_scroll(uint64_t token,int tab,int delta) {
+    return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+        if(auto *shell=mainShell())if(auto *tabs=shell->findChild<QTabWidget *>(QStringLiteral("document-tabs"))){
+            if(tab<0||tab>=tabs->count())return;
+            tabs->setCurrentIndex(tab);
+            auto *widget=tabs->currentWidget();
+            auto *editor=qobject_cast<ScintillaEditBase *>(widget);
+            if(!editor)editor=widget->findChild<ScintillaEditBase *>();
+            if(editor){
+                editor->send(SCI_LINESCROLL,0,delta);
+                editor->viewport()->repaint();
+            }else if(auto *browse=qobject_cast<QAbstractScrollArea *>(widget)){
+                browse->verticalScrollBar()->setValue(browse->verticalScrollBar()->value()+delta);
+                browse->viewport()->repaint();
+            }else return;
+            uiProbeFinished.store(token);
+        }
+    },Qt::QueuedConnection);
+}
+/** @return Token последнего завершённого tab/scroll/repaint без QObject доступа. */
+extern "C" uint64_t ue_probe_ui_finished(){return uiProbeFinished.load();}
 extern "C" int ue_probe_drop_local(const char *path) {
     if (!path || !QCoreApplication::instance())
         return 0;
@@ -272,6 +308,7 @@ extern "C" int ue_probe_answer_dialog(uint64_t choice, const char *text) {
                     if (choice) {
                         if (auto *combo = input->findChild<QComboBox *>())
                             combo->setCurrentIndex(int(choice) - 1);
+                        else input->setTextValue(owned);
                         input->accept();
                     } else
                         input->reject();
@@ -287,11 +324,15 @@ extern "C" int ue_probe_answer_dialog(uint64_t choice, const char *text) {
                                                     : QMessageBox::Cancel;
                         if (auto *target = box->button(button))
                             target->click();
+                    } else if (box->standardButtons().testFlag(QMessageBox::Yes)) {
+                        if (auto *target = box->button(choice ? QMessageBox::Yes : QMessageBox::Cancel)) target->click();
                     } else if (choice == 0)
                         box->reject();
                     else {
                         // Custom conflict buttons вставлены в порядке copy/reload/overwrite.
-                        const QString label = choice == 1
+                        bool recovery = false;
+                        for (auto *button : box->buttons()) if (button->text() == QStringLiteral("Продолжить")) recovery = true;
+                        const QString label = recovery ? (choice == 1 ? QStringLiteral("Продолжить") : QStringLiteral("Отбросить экспорт")) : choice == 1
                                                   ? QStringLiteral("Сохранить отдельную копию")
                                               : choice == 2 ? QStringLiteral("Перечитать файл")
                                                             : QStringLiteral("Перезаписать");
@@ -335,6 +376,18 @@ extern "C" int ue_probe_find_dialog(const char *pattern, const char *replacement
         [=] {
             for (auto *widget : QApplication::topLevelWidgets()) {
                 auto *dialog = qobject_cast<QDialog *>(widget);
+                if (dialog && dialog->isVisible() && dialog->objectName() == QStringLiteral("full-search-dialog")) {
+                    dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-pattern"))->setPlainText(p);
+                    for (auto *box : dialog->findChildren<QCheckBox *>()) {
+                        if (box->text().contains(QStringLiteral("регистр"))) box->setChecked(matchCase);
+                        if (box->text().contains(QStringLiteral("целиком"))) box->setChecked(word);
+                    }
+                    auto *replace=dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-replacement"));
+                    if(replace)replace->setPlainText(r);
+                    dialog->findChild<QPushButton *>(replace?QStringLiteral("search-all"):QStringLiteral("search-next"))->click();
+                    dialogAnswered.store(true);
+                    return;
+                }
                 if (!dialog || !dialog->isVisible() ||
                     dialog->objectName() != QStringLiteral("uniedit-find-dialog"))
                     continue;
@@ -363,6 +416,147 @@ extern "C" int ue_probe_sample_selection(uint64_t handle) {
 }
 extern "C" uint64_t ue_probe_anchor() { return selectionAnchor.load(); }
 extern "C" uint64_t ue_probe_caret() { return selectionCaret.load(); }
+
+/** Новый диалог тестируется тем же событием QPushButton, что использует UI. */
+extern "C" int ue_probe_search_dialog(const char *pattern, int scope, int all, int regexp, const char *directory) {
+    if (!pattern || !directory || !QCoreApplication::instance()) return 0;
+    const QString p = QString::fromUtf8(pattern), d = QString::fromUtf8(directory);
+    dialogAnswered.store(false);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [=] {
+        for (auto *widget : QApplication::topLevelWidgets()) {
+            auto *dialog = qobject_cast<QDialog *>(widget);
+            if (!dialog || !dialog->isVisible() || dialog->objectName() != QStringLiteral("full-search-dialog")) continue;
+            dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-pattern"))->setPlainText(p);
+            auto *areas = dialog->findChild<QComboBox *>(QStringLiteral("search-scope"));
+            areas->setCurrentIndex(areas->findData(scope));
+            dialog->findChild<QLineEdit *>(QStringLiteral("search-directory"))->setText(d);
+            dialog->findChild<QCheckBox *>(QStringLiteral("search-regexp"))->setChecked(regexp);
+            dialog->findChild<QPushButton *>(all ? QStringLiteral("search-all") : QStringLiteral("search-next"))->click();
+            dialogAnswered.store(true);
+            return;
+        }
+    }, Qt::QueuedConnection);
+}
+/** Подтверждает настоящее поле replacement в общем literal/regexp диалоге. */
+extern "C" int ue_probe_replace_dialog(const char *pattern,const char *replacement,int regexp){
+    const auto p=QString::fromUtf8(pattern),r=QString::fromUtf8(replacement);dialogAnswered.store(false);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+        for(auto *widget:QApplication::topLevelWidgets()){
+            auto *dialog=qobject_cast<QDialog *>(widget);if(!dialog||!dialog->isVisible()||dialog->objectName()!=QStringLiteral("full-search-dialog"))continue;
+            auto *replacement=dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-replacement"));if(!replacement)continue;
+            dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-pattern"))->setPlainText(p);replacement->setPlainText(r);
+            dialog->findChild<QCheckBox *>(QStringLiteral("search-regexp"))->setChecked(regexp);
+            dialog->findChild<QPushButton *>(QStringLiteral("search-all"))->click();dialogAnswered.store(true);return;
+        }
+    },Qt::QueuedConnection);
+}
+
+#include "results_model.h"
+namespace {
+/** Последняя тестовая metadata не содержит текстов или paths. */
+std::atomic<uint64_t> resultSets{0}, resultRows{0}, resultLoaded{0};
+}
+extern "C" int ue_probe_sample_results() {
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
+        uint64_t sets=0, rows=0, loaded=0;
+        if (auto *shell = mainShell()) for (auto *table : shell->findChildren<QTableView *>()) {
+            auto *model = dynamic_cast<uniedit::ResultsModel *>(table->model());
+            if (!model) continue;
+            ++sets; rows += model->state().rows;
+            for (int row=0; row<model->rowCount(); ++row) {
+                if (model->data(model->index(row, 2), Qt::DisplayRole).isValid()) ++loaded;
+            }
+        }
+        resultSets.store(sets); resultRows.store(rows); resultLoaded.store(loaded);
+    }, Qt::QueuedConnection);
+}
+extern "C" uint64_t ue_probe_results_count() { return resultSets.load(); }
+extern "C" uint64_t ue_probe_results_rows() { return resultRows.load(); }
+extern "C" uint64_t ue_probe_results_loaded() { return resultLoaded.load(); }
+
+/** Enter/double-click используют настоящий QTableView, Repeat — его кнопку.
+ * @param id Точный ID набора, @param row Глобальный ordinal с нуля.
+ * @param match Нулевой номер совпадения строки.
+ * @param method 0 Enter, 1 double-click, 2 Repeat, 3 ввод номера результата.
+ * @return Ненулевой результат постановки callback на GUI-поток. */
+extern "C" int ue_probe_result_action(uint64_t id,uint64_t row,uint64_t match,int method) {
+    if(!QCoreApplication::instance())return 0;
+    return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+        if(auto *shell=mainShell())for(auto *table:shell->findChildren<QTableView *>()){
+            auto *model=dynamic_cast<uniedit::ResultsModel *>(table->model());
+            if(!model||model->state().id!=id)continue;
+            auto *view=table->parentWidget();
+            if(auto *tabs=qobject_cast<QTabWidget *>(view->parentWidget()->parentWidget()))tabs->setCurrentWidget(view);
+            if(method==4){view->findChild<QPushButton *>(QStringLiteral("results-filter"))->click();return;}
+            if(method==5){const auto index=model->index(int(row-model->firstRow()),2);table->setCurrentIndex(index);view->findChild<QPushButton *>(QStringLiteral("results-neighbours"))->click();return;}
+            if(method==2){view->findChild<QPushButton *>(QStringLiteral("results-repeat"))->click();return;}
+            if(method==3){
+                if(auto *tabs=qobject_cast<QTabWidget *>(view->parentWidget()->parentWidget()))tabs->setCurrentWidget(view);
+                for(auto *field:view->findChildren<QLineEdit *>())if(field->placeholderText()==QStringLiteral("Номер результата")){
+                    field->setText(QString::number(row+1));QTest::keyClick(field,Qt::Key_Return);return;
+                }
+                return;
+            }
+            if(row<model->firstRow()||row-model->firstRow()>=uint64_t(model->rowCount()))return;
+            // Обнажаем вкладку набора так же, как пользователь перед нажатием Enter.
+            if(auto *tabs=qobject_cast<QTabWidget *>(view->parentWidget()->parentWidget()))tabs->setCurrentWidget(view);
+            view->findChild<QLineEdit *>(QStringLiteral("results-match"))->setText(QString::number(match+1));
+            const auto index=model->index(int(row-model->firstRow()),2);
+            table->setCurrentIndex(index);table->scrollTo(index);table->setFocus();
+            if(method==1){
+                // QTest::mouseDClick посылает только double event; реальная мышь
+                // предваряет его первым press/release, задающим pressedIndex.
+                QTest::mouseClick(table->viewport(),Qt::LeftButton,Qt::NoModifier,table->visualRect(index).center());
+                QTest::mouseDClick(table->viewport(),Qt::LeftButton,Qt::NoModifier,table->visualRect(index).center());
+            }
+            else QTest::keyClick(table,Qt::Key_Return);
+            return;
+        }
+    },Qt::QueuedConnection);
+}
+namespace {
+/** Асинхронный probe не обращается к QObject с Go потока. */
+std::atomic<bool> resultRowReady{false};
+}
+/** Проверяет готовность окна/первого preview после обычного ввода номера.
+ * @param id Точный ID набора, @param row Глобальное начало окна с нуля.
+ * @return Принятие callback в очередь; результат читается отдельным atomic getter. */
+extern "C" int ue_probe_sample_result_row(uint64_t id,uint64_t row) {
+    resultRowReady.store(false);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+        if(auto *shell=mainShell())for(auto *table:shell->findChildren<QTableView *>()){
+            auto *model=dynamic_cast<uniedit::ResultsModel *>(table->model());
+            if(model&&model->state().id==id&&model->firstRow()==row)
+                resultRowReady.store(model->data(model->index(0,0)).isValid());
+        }
+    },Qt::QueuedConnection);
+}
+/** @return Ненулевое значение, если последняя проба увидела нужный preview. */
+extern "C" int ue_probe_result_row_ready(){return resultRowReady.load();}
+/** Нажимает настоящее действие экспорта после выделения двух строк native окна. */
+extern "C" int ue_probe_export_result(uint64_t id,uint64_t action,uint64_t first,uint64_t last) {
+    return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+        if(auto *shell=mainShell())for(auto *table:shell->findChildren<QTableView *>()){
+            auto *model=dynamic_cast<uniedit::ResultsModel *>(table->model());
+            if(!model||model->state().id!=id)continue;
+            if(action==UE_RESULTS_CLOSE){
+                auto *view=table->parentWidget();
+                if(auto *tabs=qobject_cast<QTabWidget *>(view->parentWidget()->parentWidget()))
+                    QMetaObject::invokeMethod(tabs,"tabCloseRequested",Qt::DirectConnection,Q_ARG(int,tabs->indexOf(view)));
+                return;
+            }
+            if(action==UE_RESULTS_EXPORT_RANGE||action==UE_RESULTS_COPY_RANGE){
+                table->parentWidget()->findChild<QLineEdit *>(QStringLiteral("results-range-first"))->setText(QString::number(first+1));
+                table->parentWidget()->findChild<QLineEdit *>(QStringLiteral("results-range-last"))->setText(QString::number(last+1));
+            }
+            table->clearSelection();
+            for(auto row:{first,last}) if(row>=model->firstRow()&&row-model->firstRow()<uint64_t(model->rowCount()))
+                table->selectionModel()->select(model->index(int(row-model->firstRow()),0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
+            if(auto *button=table->parentWidget()->findChild<QPushButton *>(QStringLiteral("results-export-%1").arg(action)))button->click();
+            return;
+        }
+    },Qt::QueuedConnection);
+}
 namespace {
 std::atomic<uint64_t> lastSampledStyle{0};
 }
@@ -372,6 +566,9 @@ extern "C" int ue_probe_sample_style(uint64_t handle, uint64_t offset) {
         [=] {
             if (auto *editor = findView(handle))
                 lastSampledStyle.store(editor->send(SCI_GETSTYLEAT, offset));
+            else if (auto *shell = mainShell())
+                if (auto *widget = shell->findChild<QWidget *>(QStringLiteral("uniedit-browse-%1").arg(handle)))
+                    lastSampledStyle.store(static_cast<uniedit::BigFileView *>(widget)->roleAt(offset));
         },
         Qt::QueuedConnection);
 }
@@ -434,6 +631,9 @@ extern "C" int ue_probe_navigation(uint64_t handle, uint32_t key, uint32_t modif
         [=] {
             if (auto *view = findView(handle))
                 QTest::keyClick(view, Qt::Key(key), Qt::KeyboardModifiers(modifiers));
+            else if (auto *shell = mainShell())
+                if (auto *browse = shell->findChild<QWidget *>(QStringLiteral("uniedit-browse-%1").arg(handle)))
+                    QTest::keyClick(browse, Qt::Key(key), Qt::KeyboardModifiers(modifiers));
         },
         Qt::QueuedConnection);
 }
@@ -449,3 +649,165 @@ extern "C" int ue_probe_sample_document(uint64_t handle) {
         Qt::QueuedConnection);
 }
 extern "C" uint64_t ue_probe_document() { return navigationDocument.load(); }
+
+#include <QScrollBar>
+/** Двигает настоящую глобальную полосу Qt, не вызывает Go action напрямую. */
+extern "C" int ue_probe_global_scroll(uint64_t position) {
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [position] {
+        if (auto *window = mainShell())
+            if (auto *bar = window->findChild<QScrollBar *>(QStringLiteral("global-document-scrollbar")))
+                bar->setValue(int(position));
+    }, Qt::QueuedConnection);
+}
+
+#include "big_file_view.h"
+namespace {
+/** Численные metadata только показанного Browse, без копии текста/путей. */
+std::atomic<uint64_t> browseHandle{0}, browseBytes{0}, browsePosition{0};
+}
+extern "C" int ue_probe_sample_browse() {
+    browseHandle.store(0);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
+        auto *window = mainShell(); if (!window) return;
+        auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("document-tabs"));
+        if (!tabs || !tabs->currentWidget()) return;
+        auto *widget = tabs->currentWidget();
+        if (!widget->objectName().startsWith(QStringLiteral("uniedit-browse-"))) return;
+        auto *browse = static_cast<uniedit::BigFileView *>(widget);
+        browseHandle.store(widget->property("uniedit-view").toULongLong());
+        browseBytes.store(browse->textLength());
+        if (auto *bar = window->findChild<QScrollBar *>(QStringLiteral("global-document-scrollbar")))
+            browsePosition.store(bar->property("raw-position").toULongLong());
+    },Qt::QueuedConnection);
+}
+extern "C" uint64_t ue_probe_browse_handle() {return browseHandle.load();}
+extern "C" uint64_t ue_probe_browse_bytes() {return browseBytes.load();}
+extern "C" uint64_t ue_probe_browse_position() {return browsePosition.load();}
+
+/** Кликает у конца указанной исходной строки текущего ограниченного Browse. */
+extern "C" int ue_probe_browse_click(uint64_t handle,int row,int shift){
+    return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+        if(auto *shell=mainShell())if(auto *widget=shell->findChild<QWidget *>(QStringLiteral("uniedit-browse-%1").arg(handle))){
+            auto *browse=static_cast<uniedit::BigFileView *>(widget);
+            const int height=browse->fontMetrics().height();
+            QTest::mouseClick(browse->viewport(),Qt::LeftButton,shift?Qt::ShiftModifier:Qt::NoModifier,QPoint(700,row*height+height/2));
+        }
+    },Qt::QueuedConnection);
+}
+
+namespace { std::atomic<bool> commandSubmitted{false}; }
+/** Вводит synthetic текст в реальное Command поле и нажимает Enter на Qt thread.
+ * @param text UTF-8 command fixture, копируется до возврата вызова.
+ * @return Ненулевое значение при постановке в GUI очередь; результат — отдельный token. */
+extern "C" int ue_probe_command(const char *text){
+    const QString owned=QString::fromUtf8(text);commandSubmitted.store(false);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(),[owned]{
+        if(auto *shell=mainShell())if(auto *input=shell->findChild<QPlainTextEdit *>(QStringLiteral("command-input"))){
+            if(!input->isVisible()||input->isReadOnly())return;
+            input->setPlainText(owned);QTest::keyClick(input,Qt::Key_Return);commandSubmitted.store(true);
+        }
+    },Qt::QueuedConnection);
+}
+/** Возвращает только успешность тестового Enter, без текста запроса. */
+extern "C" int ue_probe_command_submitted(){return commandSubmitted.load();}
+
+namespace { std::atomic<bool> lineMarked{false}; }
+/** Меняет настоящее поле по исходному uint64 line ID и при необходимости Enter. */
+extern "C" int ue_probe_line_mark(uint64_t line,const char *text,int submit){
+ const QString owned=QString::fromUtf8(text);lineMarked.store(false);
+ return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+  for(auto *widget:QApplication::topLevelWidgets()){
+   auto *table=widget->findChild<QTableWidget *>(QStringLiteral("line-command-fields"));
+   if(!table||!table->isVisible()||!table->isEnabled())continue;
+   for(int row=0;row<table->rowCount();++row){auto *item=table->item(row,0);if(item&&item->data(Qt::UserRole).toULongLong()==line){item->setText(owned);if(submit)QTest::keyClick(table,Qt::Key_Return);lineMarked.store(true);return;}}
+  }
+ },Qt::QueuedConnection);
+}
+/** Возвращает только признак ввода поля, не копирует private текст. */
+extern "C" int ue_probe_line_marked(){return lineMarked.load();}
+
+namespace {std::atomic<bool> profileAnswered{false};}
+/** Выбирает реальный профиль/shortcut и подтверждает стандартный диалог. */
+extern "C" int ue_probe_profile(const char *name,const char *key){
+ const QString profile=QString::fromUtf8(name),shortcut=QString::fromUtf8(key);profileAnswered.store(false);
+ return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+  for(auto *w:QApplication::topLevelWidgets())if(w->objectName()=="uniedit-profile-dialog"&&w->isVisible()){
+   auto *dialog=qobject_cast<QDialog *>(w);auto *combo=w->findChild<QComboBox *>("profile-name");
+   if(!combo||!dialog)return;combo->setCurrentText(profile);
+   if(!shortcut.isEmpty())if(auto *edit=w->findChild<QKeySequenceEdit *>("profile-key-5"))edit->setKeySequence(QKeySequence::fromString(shortcut,QKeySequence::PortableText));
+   dialog->accept();profileAnswered.store(true);return;
+  }
+ },Qt::QueuedConnection);
+}
+/** Признак завершения ввода preferences. */
+extern "C" int ue_probe_profile_answered(){return profileAnswered.load();}
+
+namespace {std::atomic<bool> contextChecked{false};}
+/** Сверяет лишь синтетический preview контекста через GUI thread. */
+extern "C" int ue_probe_context(const char *expected){const auto text=QString::fromUtf8(expected);contextChecked.store(false);return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{if(auto *shell=mainShell())for(auto *input:shell->findChildren<QPlainTextEdit *>("results-context"))if(input->isVisible()&&input->toPlainText().contains(text)){contextChecked.store(true);return;}},Qt::QueuedConnection);}
+/** Последний результат синтетической проверки контекста. */
+extern "C" int ue_probe_context_checked(){return contextChecked.load();}
+
+#include "structure_model.h"
+#include <QTreeView>
+#include <QDockWidget>
+namespace {std::atomic<uint64_t> structureRows{0};std::atomic<bool> structureDone{false};}
+/** Управляет настоящим QTreeView: select/expand/copy/next/root. */
+extern "C" int ue_probe_structure(int row,int mode){
+ structureDone.store(false);
+ return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+  if(auto *shell=mainShell())if(auto *tree=shell->findChild<QTreeView *>("structure-tree")){
+   if(!tree->isVisible())return;auto *model=dynamic_cast<uniedit::StructureModel *>(tree->model());if(!model)return;
+   auto *dock=shell->findChild<QDockWidget *>("structure-dock");if(!dock)return;
+   if(mode==3){dock->findChild<QPushButton *>("structure-next")->click();structureDone.store(true);return;}
+   if(mode==4){dock->findChild<QPushButton *>("structure-root")->click();structureDone.store(true);return;}
+   const auto parent=model->index(0,0);const auto index=model->index(row,0,parent);if(!index.isValid())return;
+   // Сначала обычный selection signal синхронизирует текст; второе действие
+   // повторяется после Go ACK отдельным вызовом probe, а не теряет pending event.
+   if(mode==0){tree->setCurrentIndex(index);tree->scrollTo(index);structureDone.store(true);return;}
+   if(mode==1)dock->findChild<QPushButton *>("structure-expand")->click();
+   if(mode==2)dock->findChild<QPushButton *>("structure-copy")->click();
+   structureDone.store(true);
+  }
+ },Qt::QueuedConnection);
+}
+/** Снимает только число children текущей native страницы. */
+extern "C" int ue_probe_structure_sample(){return QMetaObject::invokeMethod(QCoreApplication::instance(),[]{if(auto *shell=mainShell())if(auto *tree=shell->findChild<QTreeView *>("structure-tree"))if(auto *model=dynamic_cast<uniedit::StructureModel *>(tree->model()))structureRows.store(model->page().rows.size());},Qt::QueuedConnection);}
+/** Возвращает последний bounded row count. */
+extern "C" uint64_t ue_probe_structure_rows(){return structureRows.load();}
+/** Подтверждает завершённое действие в widget. */
+extern "C" int ue_probe_structure_done(){return structureDone.load();}
+
+#include <QRawFont>
+#include <QFontMetrics>
+#include <QImage>
+namespace {
+/** themeSnapshotStatus: 0 — ожидание, 1 — glyph/геометрия/рендер подтверждены, -1 — отказ. */
+std::atomic<int> themeSnapshotStatus{0};
+}
+/** Сохраняет реальный кадр своего окна, не захватывая другие приложения.
+ * @param path Необязательный UTF-8 путь PNG synthetic fixture; пусто — только проверка.
+ * @return Принята ли GUI очередь; результат доступен отдельным numeric getter. */
+extern "C" int ue_probe_theme_snapshot(const char *path) {
+    const auto destination = QString::fromUtf8(path);
+    themeSnapshotStatus.store(0);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [destination] {
+        auto *shell = mainShell();
+        if (!shell) { themeSnapshotStatus.store(-1); return; }
+        const auto font = shell->font();
+        const auto raw = QRawFont::fromFont(font);
+        bool valid = raw.isValid() && raw.familyName() == QStringLiteral("IBM 3270");
+        for (uint32_t code = 0x0410; code <= 0x044f; ++code)
+            valid = valid && raw.supportsCharacter(code);
+        valid = valid && raw.supportsCharacter(0x0401) && raw.supportsCharacter(0x0451);
+        const QFontMetrics metrics(font);
+        const int width = metrics.horizontalAdvance(QChar('M'));
+        for (const auto letter : QStringLiteral("iW09 АЯШёж"))
+            valid = valid && metrics.horizontalAdvance(letter) == width;
+        if (valid && !destination.isEmpty())
+            valid = shell->grab().save(destination, "PNG");
+        themeSnapshotStatus.store(valid ? 1 : -1);
+    }, Qt::QueuedConnection);
+}
+/** @return 0 до GUI результата, 1 при проверенной кириллице/рендере, -1 при отказе. */
+extern "C" int ue_probe_theme_snapshot_status() { return themeSnapshotStatus.load(); }

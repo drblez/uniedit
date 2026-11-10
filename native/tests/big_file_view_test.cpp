@@ -8,6 +8,28 @@
 class BigFileViewTest final : public QObject {
     Q_OBJECT
   private slots:
+    void selectionUsesUTF8BoundariesAndKeepsText() {
+        uniedit::BigFileView widget([](ue_event) { return UE_OK; });
+        widget.beginPage();
+        const auto text = QStringLiteral("я🙂 match\n").toUtf8();
+        QCOMPARE(widget.appendFragment(42, 0, 0, text), UE_OK);
+        QCOMPARE(widget.setSelection(0, 0), UE_BUSY);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        QCOMPARE(widget.setSelection(2, 6), UE_OK);
+        QCOMPARE(widget.setSelection(3, 6), UE_INVALID);
+        QCOMPARE(widget.setSelection(2, 5), UE_INVALID);
+        QCOMPARE(widget.setSelection(8, 7), UE_INVALID);
+        QCOMPARE(widget.setSelection(0, uint64_t(text.size()+1)), UE_INVALID);
+        widget.resize(900, 240);
+        widget.show();
+        QCoreApplication::processEvents();
+        QImage image(widget.size(), QImage::Format_ARGB32);
+        widget.render(&image);
+        QCOMPARE(widget.textLength(), uint64_t(text.size()));
+        QCOMPARE(widget.originalLine(0), uint64_t(42));
+        QCOMPARE(widget.setSelection(6, 6), UE_OK);
+        widget.render(&image);
+    }
     void abiBindsOriginalNumbersAndRejectsStalePage() {
         ue_handle app = 0, view = 0;
         QCOMPARE(ue_app_create(1, &app), UE_OK);

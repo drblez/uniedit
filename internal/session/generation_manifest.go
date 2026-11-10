@@ -18,6 +18,7 @@ type GenerationManifest struct {
 	Extra             [16]byte
 }
 
+// encode проверяет поля и кодирует фиксированную UEGM schema 1 с SHA-256 хвостом.
 func (m GenerationManifest) encode() ([256]byte, error) {
 	var out [256]byte
 	if m.DocumentID == 0 || m.Generation == 0 || m.WALID == 0 || !m.Heads.valid() {
@@ -36,6 +37,11 @@ func (m GenerationManifest) encode() ([256]byte, error) {
 	copy(out[224:], digest[:])
 	return out, nil
 }
+
+// ReadGenerationManifest читает backend под ctx, требуя ровно 256 байтов
+// с известной схемой, корректным SHA-256 и ненулевыми ссылками. Возвращает
+// GenerationManifest либо ошибку аргументов/I/O/схемы/повреждения; не выбирает
+// активное поколение и не переписывает неизвестную схему.
 func ReadGenerationManifest(ctx context.Context, backend document.PageBackend) (GenerationManifest, error) {
 	var result GenerationManifest
 	if ctx == nil || backend == nil {
@@ -66,6 +72,8 @@ func ReadGenerationManifest(ctx context.Context, backend document.PageBackend) (
 	}
 	return result, nil
 }
+
+// writeGenerationManifest записывает только пустой draft, делает Sync и перечитывает точные байты.
 func writeGenerationManifest(ctx context.Context, backend document.PageBackend, manifest GenerationManifest) ([32]byte, error) {
 	var empty [32]byte
 	bytes, err := manifest.encode()

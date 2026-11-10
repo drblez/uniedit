@@ -46,6 +46,12 @@ func TestPoolKeepsFourRoleSlotsAndBlocksOnlyIdentifiedVolume(t *testing.T) {
 	if !errors.Is(result.Err, ErrIOStalled) {
 		t.Fatal(result)
 	}
+	// Ответ IOStalled не освобождает RAM физически живого owner.
+	released := 0
+	pool.retainAdmission(ticket.WorkerID, ticket.Generation, func() { released++ })
+	if count := pool.CollectExitedAdmissions(); count != 0 || released != 0 {
+		t.Fatal(count, released)
+	}
 	if _, err = pool.Submit(context.Background(), ViewportRole, []ResourceKey{{VolumeID: 42, Generation: 2, Known: true}}, frame); !errors.Is(err, ErrResourceBlocked) {
 		t.Fatal("том зависшего процесса доступен", err)
 	}
@@ -68,6 +74,12 @@ func TestPoolKeepsFourRoleSlotsAndBlocksOnlyIdentifiedVolume(t *testing.T) {
 	defer cancel()
 	if err = pool.slots[0].supervisor.Wait(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if count := pool.CollectExitedAdmissions(); count != 1 || released != 1 {
+		t.Fatal(count, released)
+	}
+	if count := pool.CollectExitedAdmissions(); count != 0 || released != 1 {
+		t.Fatal("повторный release", count, released)
 	}
 	if _, err = pool.Submit(context.Background(), ViewportRole, []ResourceKey{{VolumeID: 42, Generation: 2, Known: true}}, frame); !errors.Is(err, ErrResourceBlocked) {
 		t.Fatal("обследование после выхода пропущено", err)

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """E0: реальные root/history/Qt примитивы, без заявления о готовности Save/Find."""
 
+import sys
+# CLI не добавляет каталог сценариев перед stdlib: json.py — соседний executable.
+if __name__ == "__main__" and not __package__:
+    sys.path.pop(0)
+
 import argparse
 import importlib.util
 import json
@@ -9,7 +14,6 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
-import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +22,13 @@ from metrics import RssSampler, environment, sample_tree, ui_summary
 
 
 def extract(text: str, marker: str) -> dict:
+    """Извлекает JSON из marker-строки Qt test stdout.
+
+    Args:
+        text: Полный stdout собственного теста.
+        marker: Фиксированный префикс требуемой пробы.
+    Returns:
+        Декодированный dict либо исключение при отсутствии/порче."""
     matches = [line.split(marker, 1)[1] for line in text.splitlines() if marker in line]
     if len(matches) != 1:
         raise ValueError("Нет единственного подтверждённого отчёта компонента")
@@ -28,6 +39,12 @@ def extract(text: str, marker: str) -> dict:
 
 
 def terminate(child: subprocess.Popen) -> None:
+    """Завершает собственную группу child при отказе harness.
+
+    Args:
+        child: Запущенный данным сценарием Popen.
+    Returns:
+        None; подтверждает wait либо сообщает ошибку, чужие процессы не выбирает."""
     if child.poll() is not None:
         return
     if os.name == "nt":
@@ -45,9 +62,14 @@ def terminate(child: subprocess.Popen) -> None:
 
 
 def main() -> int:
+    """Выполняет указанный в argv профиль и сохраняет фактический отчёт.
+
+    Returns:
+        Код 0 только при успехе; ошибки/недоступные предпосылки не выдаются за PASS."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--fixtures", type=Path, required=True)
+    parser.add_argument("--binary", type=Path, help="Уже собранный актуальный Qt driver")
     args = parser.parse_args()
     build = args.build.resolve()
     reports = build / "reports"
@@ -79,11 +101,12 @@ def main() -> int:
             go = shutil.which("go")
             if not go or not env["CC"] or not env["CXX"]:
                 raise ValueError("Нет согласованного Go/C/C++ toolchain")
-            binary = build / "bin" / ("foundation-qt.test" + suffix)
+            binary = args.binary.resolve() if args.binary else build / "bin" / ("foundation-qt.test" + suffix)
             compile_log = reports / "native-apply-build.log"
             with compile_log.open("w", encoding="utf-8") as log:
                 # Внешние static archives не входят в Go cache key.
-                subprocess.run([go, "test", "-a", "-c", "-tags=integration", "-o", str(binary), "./integration/qt"],
+                if not args.binary:
+                    subprocess.run([go, "test", "-a", "-c", "-tags=integration", "-o", str(binary), "./integration/qt"],
                                cwd=ROOT, env=env, stdout=log, stderr=log, check=True, timeout=600)
             native_log = reports / "native-apply-cpp-build.log"
             with native_log.open("w", encoding="utf-8") as log:

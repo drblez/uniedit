@@ -1,4 +1,5 @@
 #include "scintilla_view.h"
+#include "terminal_theme.h"
 #include "ScintillaEditBase.h"
 #include "actions.h"
 #include "big_file_view.h"
@@ -22,9 +23,12 @@
 
 namespace uniedit {
 namespace {
+/** nativeRange проверяет, помещается ли uint64 локальный offset в signed Scintilla позицию. */
 bool nativeRange(uint64_t n) { return n <= uint64_t(std::numeric_limits<sptr_t>::max()); }
+/** modeValid допускает только Full/Windowed edit проекции. */
 bool modeValid(uint32_t mode) { return mode == UE_FULL || mode == UE_WINDOWED; }
 
+/** lineNumberMargin показывает native номера только для полного root; Windowed использует глобальную шкалу Go. */
 void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode) {
     if (mode != UE_FULL) {
         editor->send(SCI_SETMARGINWIDTHN, 0, 0);
@@ -36,20 +40,23 @@ void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode) {
                  editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData()));
 }
 
+/** Editor перехватывает пользовательский ввод до предварительной мутации и отправляет общий edit protocol. */
 class Editor final : public ScintillaEditBase {
   public:
+/** Editor заимствует document binding и создаёт child EditEvents с bounded channel. */
     Editor(NativeDocument *document, NativeEventChannel channel)
         : document_(document), sink_(channel.sendEvent) {
         setObjectName(QStringLiteral("uniedit-editor-%1").arg(document->handle));
+        setProperty("uniedit-projection",int(document->mode));
         setWindowTitle(QStringLiteral("UniEdit"));
         resize(960, 640);
         send(SCI_SETCODEPAGE, SC_CP_UTF8);
+        applyTerminalEditorStyle(this);
         send(SCI_SETTABWIDTH, 4);
         send(SCI_SETUNDOCOLLECTION, false);
         send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
         lineNumberMargin(this, document->mode);
         send(SCI_SETCARETLINEVISIBLE, true);
-        send(SCI_SETCARETLINEBACK, 0xf0f0f0);
         send(SCI_SETREADONLY, true);
         setAcceptDrops(true);
         edits_ = std::make_unique<EditEvents>(this, *document, std::move(channel));
@@ -341,6 +348,7 @@ class Editor final : public ScintillaEditBase {
     std::unique_ptr<EditEvents> edits_;
 };
 
+/** feedUTF8 проверяет потоковый UTF-8 нового draft через границы chunks до атомарного swap. */
 bool feedUTF8(NativeDocument &document, const QByteArray &bytes) {
     for (const auto ch : bytes) {
         const auto b = uint8_t(ch);
@@ -415,7 +423,7 @@ ue_status NativeController::syncShell(ue_handle handle) {
     const auto edit = views_.find(handle);
     if (edit != views_.end() && edit->second->editor) {
         const auto &doc = *edit->second;
-        if (doc.replacing)
+        if (doc.replacing || doc.hidden)
             return UE_OK;
         const auto status = shell_->addView(handle, doc.documentID, doc.projectedRevision,
                                             doc.windowGeneration, doc.editor);
@@ -427,6 +435,7 @@ ue_status NativeController::syncShell(ue_handle handle) {
     const auto browse = browse_.find(handle);
     if (browse != browse_.end() && browse->second->widget) {
         const auto &doc = *browse->second;
+        if (doc.replacing || doc.hidden) return UE_OK;
         const auto status = shell_->addView(handle, doc.documentID, doc.binding.revision,
                                             doc.binding.generation, doc.widget);
         if (status != UE_OK)
@@ -530,8 +539,16 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         return UE_WRONG_THREAD;
     if (request.kind == UE_CMD_CLIPBOARD_ABORT)
         return clipboard_->execute(request, payload);
+    if (request.kind == UE_CMD_FILTER_SWAP || request.kind == UE_CMD_FILTER_RESTORE)
+        return filterSwap(request);
     if (request.kind == UE_CMD_SET_TAB_STATE)
         return updateTab(request, payload);
+    if (request.kind == UE_CMD_NAVIGATION_STATE || request.kind == UE_CMD_BROWSE_STATE) {
+        const auto status = syncShell(request.view_handle);
+        if (status != UE_OK) return status;
+        if (!shell_) return UE_BUSY;
+        return request.kind == UE_CMD_BROWSE_STATE ? shell_->browseState(request, payload) : shell_->navigation(request, payload);
+    }
     if (request.kind == UE_CMD_CREATE_EDITOR)
         return create(request, reply);
     if (request.kind == UE_CMD_CREATE_BROWSE)
@@ -640,6 +657,13 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     if (request.expected_revision != binding.revision ||
         request.window_generation != binding.generation)
         return UE_STALE_REVISION;
+    if(request.kind==UE_CMD_INPUT_ADMISSION){
+        if(request.arg0>1||request.arg1||!payload.isEmpty())return UE_INVALID;
+        if(document.loading||document.failedProjection||document.pendingSeq||document.provisionalEdit)return UE_BUSY;
+        reply.arg0=document.inputEnabled?1:0;
+        document.inputEnabled=request.arg0!=0;
+        return UE_OK;
+    }
     if (request.kind == UE_CMD_EDIT_DATA_DONE) {
         if (!payload.isEmpty())
             return UE_INVALID;
@@ -697,6 +721,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         editor->send(SCI_SETREADONLY, true);
         document.windowMap = document.staged;
         document.mode = document.stagedMode;
+        editor->setProperty("uniedit-projection",int(document.mode));
         document.projectedRevision = binding.revision;
         document.windowGeneration = binding.generation;
         document.loading = false;
@@ -744,6 +769,28 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     }
     if (document.loading || document.failedProjection || document.pendingSeq)
         return UE_BUSY;
+    if (request.kind == UE_CMD_LINE_LABELS) {
+        if (document.loading || document.mode != UE_WINDOWED || request.arg0 || request.arg1 || payload.size() % 16) return UE_INVALID;
+        uint64_t previous = 0;
+        for (qsizetype at = 0; at < payload.size(); at += 16) {
+            const auto offset = qFromLittleEndian<quint64>(payload.constData() + at);
+            const auto number = qFromLittleEndian<quint64>(payload.constData() + at + 8);
+            if (offset > document.windowMap.length || !number || (at && offset <= previous)) return UE_INVALID;
+            previous = offset;
+        }
+        editor->send(SCI_MARGINTEXTCLEARALL);
+        editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_RTEXT);
+        for (qsizetype at = 0; at < payload.size(); at += 16) {
+            const auto offset = qFromLittleEndian<quint64>(payload.constData() + at);
+            const auto number = qFromLittleEndian<quint64>(payload.constData() + at + 8);
+            const auto line = editor->send(SCI_LINEFROMPOSITION, offset);
+            const auto text = QByteArray::number(qulonglong(number));
+            editor->sends(SCI_MARGINSETTEXT, line, text.constData());
+            editor->send(SCI_MARGINSETSTYLE, line, STYLE_LINENUMBER);
+        }
+        editor->send(SCI_SETMARGINWIDTHN, 0, editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "99999999999999999999 "));
+        return UE_OK;
+    }
     if (request.kind == UE_CMD_STYLE_PALETTE) {
         StylePalette palette;
         const auto status = decodePalette(payload, palette);
@@ -793,7 +840,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         return UE_OK;
     }
     if (request.kind == UE_CMD_SET_SELECTION) {
-        if (request.arg0 > binding.length || request.arg1 > binding.length ||
+        if ((request.flags & ~uint32_t(UE_SELECTION_REVEAL)) || request.arg0 > binding.length || request.arg1 > binding.length ||
             !nativeRange(request.arg0) || !nativeRange(request.arg1))
             return UE_INVALID;
         // Позиции предварительно получены Go через WindowMap этой же generation.
@@ -807,6 +854,13 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
                 request.arg1 &&
             request.arg1 < binding.length)
             return UE_INVALID;
+        if (request.flags & UE_SELECTION_REVEAL) {
+            const auto first = editor->send(SCI_LINEFROMPOSITION,std::min(request.arg0,request.arg1));
+            const auto last = editor->send(SCI_LINEFROMPOSITION,std::max(request.arg0,request.arg1));
+            editor->send(SCI_ENSUREVISIBLE,first);
+            editor->send(SCI_ENSUREVISIBLE,last);
+            editor->send(SCI_SHOWLINES,uptr_t(first),last);
+        }
         editor->send(SCI_SETSEL, uptr_t(request.arg0), sptr_t(request.arg1));
         return UE_OK;
     }
@@ -822,12 +876,20 @@ ue_status NativeController::createBrowse(const ue_request &request, ue_event &re
     if (request.view_handle || !request.document_id || !request.expected_revision ||
         !request.window_generation || !request.arg0 || request.flags || request.payload_handle)
         return UE_INVALID;
+    if (request.arg1) {
+        const auto edit = views_.find(request.arg1);
+        const auto browse = browse_.find(request.arg1);
+        if (edit == views_.end() && browse == browse_.end()) return UE_STALE_HANDLE;
+        if (edit != views_.end() && (edit->second->documentID != request.document_id || edit->second->loading || edit->second->pendingSeq || edit->second->hidden)) return UE_BUSY;
+        if (browse != browse_.end() && (browse->second->documentID != request.document_id || browse->second->loading || browse->second->hidden)) return UE_BUSY;
+    }
     auto document = std::make_unique<BrowseDocument>();
     document->handle = newHandle();
     if (!document->handle)
         return UE_RESOURCE;
     document->documentID = request.document_id;
     document->binding = {request.arg0, request.expected_revision, request.window_generation, 0};
+    document->replacing = request.arg1;
     const auto handle = document->handle;
     browse_.emplace(handle, std::move(document));
     try {
@@ -954,6 +1016,12 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
     }
     if (document.loading)
         return UE_BUSY;
+    if (request.kind >= UE_CMD_CLIPBOARD_BEGIN && request.kind <= UE_CMD_CLIPBOARD_COMMIT)
+        return clipboard_->execute(request, payload);
+    if (request.kind == UE_CMD_SCROLL_VIEW)
+        return payload.isEmpty() ? widget->scroll(request.arg0, request.arg1) : UE_INVALID;
+    if (request.kind == UE_CMD_SET_SELECTION)
+        return request.flags & ~uint32_t(UE_SELECTION_REVEAL) ? UE_INVALID : widget->setSelection(request.arg0, request.arg1);
     if (request.kind == UE_CMD_STYLE_PALETTE) {
         StylePalette palette;
         const auto status = decodePalette(payload, palette);

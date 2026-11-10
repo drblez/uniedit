@@ -8,7 +8,10 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
 
+// errRootMapComplete останавливает внутренний проход после найденной границы без ошибки I/O.
 var errRootMapComplete = errors.New("диапазон переведён")
+
+// errRootMapCodec требует перейти от быстрого mapping к строгому codec диапазона.
 var errRootMapCodec = errors.New("для диапазона требуется codec")
 
 // MapRootUTF8Range переводит UTF-8 offsets относительно span в raw DocPosition

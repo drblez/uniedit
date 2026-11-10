@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/uniedit/fonts">
+    <file alias="3270-Regular.ttf">fonts/3270-Regular.ttf</file>
+  </qresource>
+</RCC>

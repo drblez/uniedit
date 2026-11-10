@@ -19,15 +19,37 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/session"
 	"git.drblez.ru/drblez/uniedit/internal/source"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
+	"git.drblez.ru/drblez/uniedit/internal/view"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
 // desktopStyleJob — immutable snapshot задания, не ссылка на изменяемый desktopRecord.
 // pin удерживает root/raw stores до завершения всех I/O owners; binding отвергает
 // поздние стили после смены root, окна или закрытия native handle.
+// browseStyleSource содержит только immutable source metadata задания.
+type browseStyleSource struct {
+	path     string
+	snapshot highlight.BrowseSnapshot
+}
+
+// closePin освобождает только существующий Edit pin; SourceRoot не владеет WAL.
+func (j *desktopStyleJob) closePin() error {
+	if j == nil || j.pin == nil {
+		return nil
+	}
+	return j.pin.Close()
+}
+
+// desktopStyleJob удерживает frozen root/pin/допуски и binding одного derived
+// style pass; source используется только SourceRoot, cached hit не запускает lexer заново.
 type desktopStyleJob struct {
+	// source задан только для SourceRoot; source file открывает style worker owner.
+	source *browseStyleSource
 	// cacheHit отражает повтор того же verified LexKey без нового прохода root/лексера.
-	cacheHit              bool
+	cacheHit bool
+	// filtered/segments сопоставляют native bytes с непоследовательными root spans.
+	filtered              bool
+	segments              []desktopStyleSegment
 	binding               qt.Request
 	pin                   *document.RootSnapshot
 	root, catalogue       document.PageRef
@@ -49,6 +71,8 @@ type desktopStyleResult struct {
 // desktopStyles владеет единственной горутиной подсветки и одним pending snapshot.
 // Вся файловая работа идёт через Bulk/Viewport; State/WAL не отменяется ради цвета.
 type desktopStyles struct {
+	// runLex — backend controlled вызова; nil в options выбирает production Pool.
+	runLex                func(context.Context, *worker.Pool, uint64, highlight.BaselineRequest, [32]byte, [5]*worker.RemoteFile) (highlight.BaselineReply, error)
 	pool                  *worker.Pool
 	client                *qt.Client
 	governor              *worker.MemoryGovernor
@@ -73,6 +97,12 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 	// Отмена transport не должна обрывать cache RPC до сохранения recovery roots.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	s := &desktopStyles{pool: o.pool, client: o.client, governor: o.governor, statePath: o.options.StatePath, wake: make(chan struct{}, 1), closing: map[uint64]bool{}, cached: map[uint64]desktopStyleCache{}, results: results, done: make(chan error, 1), cancel: cancel, disabled: map[uint64]bool{}}
+	s.runLex = o.options.StyleRunner
+	if s.runLex == nil {
+		s.runLex = func(ctx context.Context, pool *worker.Pool, id uint64, request highlight.BaselineRequest, digest [32]byte, files [5]*worker.RemoteFile) (highlight.BaselineReply, error) {
+			return pool.RunLexBaseline(ctx, id, request, digest, files)
+		}
+	}
 	s.operation.Store(uint64(1) << 62)
 	s.generation.Store(o.namespace ^ (uint64(1) << 63))
 	go func() {
@@ -83,7 +113,7 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 				s.pending = nil
 				s.mu.Unlock()
 				if pending != nil {
-					_ = pending.pin.Close()
+					_ = pending.closePin()
 				}
 				cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
@@ -105,7 +135,7 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 					continue
 				}
 				if closed {
-					_ = job.pin.Close()
+					_ = job.closePin()
 					continue
 				}
 				err := s.run(worker.WithOperationID(ctx, job.operation), job)
@@ -118,8 +148,11 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 						return nil
 					}
-					if qt.IsStatus(err, qt.StaleRevision) || qt.IsStatus(err, qt.StaleHandle) || qt.IsStatus(err, qt.Busy) || errors.Is(err, errStyleClosed) {
+					if qt.IsStatus(err, qt.StaleRevision) || qt.IsStatus(err, qt.StaleHandle) || qt.IsStatus(err, qt.Busy) || errors.Is(err, errStyleClosed) || errors.Is(err, worker.ErrBulkYield) {
 						kind = "StyleSuperseded"
+						if errors.Is(err, worker.ErrBulkYield) {
+							status = qt.StyleNone
+						}
 					} else {
 						kind = "StyleDisabled"
 						status = qt.StyleFailure
@@ -178,11 +211,15 @@ func stylePalettePayload() []byte {
 
 // scheduleStyling очищает прежние роли и ставит latest snapshot без очереди на символ.
 func (o *desktopOwner) scheduleStyling(ctx context.Context, r *desktopRecord, retry bool) error {
-	if o.styles == nil || r.editor == nil {
+	if o.styles == nil {
 		return nil
 	}
 	language := highlight.Plain
-	switch strings.ToLower(filepath.Ext(r.editor.SourcePath)) {
+	path := r.source.Source.Path
+	if r.editor != nil {
+		path = r.editor.SourcePath
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
 	case ".json", ".jsonl":
 		language = highlight.JSON
 	case ".xml", ".xsd", ".xhtml":
@@ -191,6 +228,7 @@ func (o *desktopOwner) scheduleStyling(ctx context.Context, r *desktopRecord, re
 	if language == highlight.Plain && !r.styleUsed {
 		return nil
 	}
+	previousStatus := r.styleStatus
 	r.styleUsed = language != highlight.Plain
 	if language == highlight.Plain {
 		r.styleStatus = qt.StyleNone
@@ -215,31 +253,52 @@ func (o *desktopOwner) scheduleStyling(ctx context.Context, r *desktopRecord, re
 	}
 	s.mu.Unlock()
 	if disabled {
+		r.styleStatus = previousStatus
 		if r.styleStatus < qt.StyleMemory {
 			r.styleStatus = qt.StyleFailure
 		}
 		return nil
 	}
-	e := r.editor
-	pin, err := document.FreezeRoot(ctx, e.Document, e.Root, e.History, e.Generations)
-	if err != nil {
-		return err
-	}
-	length := uint64(0)
-	start := document.DocPosition{}
-	if r.full {
-		length, err = e.UTF8Length(ctx)
+	var job *desktopStyleJob
+	if r.editor == nil {
+		if r.page == nil {
+			return highlight.ErrInvalid
+		}
+		start := r.source.View.Snapshot().Viewport
+		if len(r.page.Fragments) > 0 {
+			start = r.page.Fragments[0].Range.Start
+		}
+		job = &desktopStyleJob{binding: binding, source: &browseStyleSource{path: r.source.Source.CanonicalPath, snapshot: highlight.BrowseSnapshot{Version: r.source.Source.Version, Format: r.source.Document.Snapshot().Format, ReadableBytes: r.source.ReadableBytes}}, length: r.page.WindowMap.Length, start: start, language: language, operation: s.operation.Add(1), generation: s.generation.Add(1)}
 	} else {
-		length = r.page.WindowMap.Length
-		start, err = r.page.Position(0, document.Revision(r.revision), r.generation)
+		e := r.editor
+		pin, err := document.FreezeRoot(ctx, e.Document, e.Root, e.History, e.Generations)
+		if err != nil {
+			return err
+		}
+		length := uint64(0)
+		start := document.DocPosition{}
+		if r.full {
+			length, err = e.UTF8Length(ctx)
+		} else {
+			length = r.page.WindowMap.Length
+			start, err = r.page.Position(0, document.Revision(r.revision), r.generation)
+		}
+		if err != nil {
+			_ = pin.Close()
+			return err
+		}
+		job = &desktopStyleJob{binding: binding, pin: pin, root: e.Root.Reference(), catalogue: e.Catalogue.Reference(), metadata: platform.ObjectName{Kind: platform.RootObject, ID: uint64(e.Document.Snapshot().ID), Generation: e.Generation}, length: length, start: start, full: r.full, language: language, operation: s.operation.Add(1), generation: s.generation.Add(1)}
 	}
-	if err != nil {
-		_ = pin.Close()
-		return err
+	if r.filter != nil {
+		job.filtered = true
+		for _, fragment := range r.page.Fragments {
+			if !fragment.Synthetic {
+				job.segments = append(job.segments, desktopStyleSegment{span: fragment.Range, bytes: uint64(len(fragment.Text))})
+			}
+		}
 	}
-	job := &desktopStyleJob{binding: binding, pin: pin, root: e.Root.Reference(), catalogue: e.Catalogue.Reference(), metadata: platform.ObjectName{Kind: platform.RootObject, ID: uint64(e.Document.Snapshot().ID), Generation: e.Generation}, length: length, start: start, full: r.full, language: language, operation: s.operation.Add(1), generation: s.generation.Add(1)}
 	if job.operation == math.MaxUint64 || job.generation == math.MaxUint64 {
-		_ = pin.Close()
+		_ = job.closePin()
 		return document.ErrOverflow
 	}
 	s.mu.Lock()
@@ -247,7 +306,7 @@ func (o *desktopOwner) scheduleStyling(ctx context.Context, r *desktopRecord, re
 	s.pending = job
 	s.mu.Unlock()
 	if old != nil {
-		_ = old.pin.Close()
+		_ = old.closePin()
 	}
 	select {
 	case s.wake <- struct{}{}:
@@ -305,6 +364,11 @@ func styleRead(ctx context.Context, file *worker.RemoteFile, data []byte, offset
 // run создаёт cache UTF-8 из pin root через отдельные readonly Viewport capabilities.
 // Новый стиль не пишет State metadata и не запускает lexer внутри GUI.
 func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure error) {
+	releaseBulk, err := s.pool.AcquireBulk(ctx, false)
+	if err != nil {
+		return errors.Join(err, job.closePin())
+	}
+	defer releaseBulk()
 	var files []*worker.RemoteFile
 	var directories []*worker.RemoteDirectory
 	var bulk *worker.RemoteDirectory
@@ -334,9 +398,11 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 			closeErr = errors.Join(closeErr, directories[i].Close(cleanup))
 		}
 		if closeErr != nil {
-			s.held = append(s.held, job.pin)
+			if job.pin != nil {
+				s.held = append(s.held, job.pin)
+			}
 		} else {
-			closeErr = job.pin.Close()
+			closeErr = job.closePin()
 		}
 		failure = errors.Join(failure, closeErr)
 	}()
@@ -357,51 +423,128 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 	if err = s.governor.AcceptMeasurement(measured, time.Now()); err != nil {
 		return err
 	}
-	if job.length > math.MaxUint64/48 {
+	peak := job.length
+	if job.source != nil {
+		peak, err = job.source.snapshot.UTF8Upper()
+		if err != nil {
+			return err
+		}
+	}
+	if peak > math.MaxUint64/48 {
 		return worker.ErrNoMemory
 	}
-	lease, err := s.governor.Reserve(ctx, worker.BulkRole, worker.Editing, worker.PeakEstimate{Known: true, NativeStyles: job.length, Layout: 48 * job.length, GoBuffers: 2 << 20, Queues: 1 << 20, OtherWorkers: 1 << 20}, time.Now())
+	lease, err := s.governor.Reserve(ctx, worker.BulkRole, worker.Editing, worker.PeakEstimate{Known: true, NativeStyles: peak, Layout: 48 * peak, GoBuffers: 2 << 20, Queues: 1 << 20, OtherWorkers: 1 << 20}, time.Now())
 	if err != nil {
 		return err
 	}
 	defer lease.Release()
-	resources := []worker.ResourceKey{{Generation: job.metadata.Generation}}
-	viewport, err := s.pool.OpenRootForRole(ctx, worker.ViewportRole, s.statePath, resources)
-	if viewport != nil {
-		directories = append(directories, viewport)
-	}
-	if err != nil {
-		return err
-	}
-	metadata, err := viewport.Object(job.metadata, false)
-	if err != nil {
-		return err
-	}
-	pages, err := document.OpenPageStore(ctx, metadata, 256<<10)
-	if err != nil {
-		return err
-	}
-	root, err := document.LoadRoot(ctx, pages, job.root)
-	if err != nil {
-		return err
-	}
-	catalogue, err := document.LoadStoreCatalogue(ctx, pages, job.catalogue)
-	if err != nil {
-		return err
-	}
-	resolver := session.CatalogueResolver{Pages: pages, Catalogue: catalogue, Open: func(ctx context.Context, d document.StoreDescriptor) (session.StoreFile, error) {
-		kind := platform.AddObject
-		if d.Kind == document.BasePiece {
-			kind = platform.BaseObject
+	var root *document.Root
+	var resolver source.PieceResolver
+	var provenance *document.Provenance
+	var whole document.DocRange
+	var key highlight.LexKey
+	var sourceFile *worker.RemoteFile
+	var sourceNav *view.FileNavigator
+	var stored, upper uint64
+	var stream func(context.Context, func([]byte) error) error
+	if job.source != nil {
+		snapshot := job.source.snapshot
+		sourceFile, err = s.pool.OpenSource(ctx, worker.ViewportRole, job.source.path, []worker.ResourceKey{{VolumeID: snapshot.Version.Identity.VolumeID, Generation: snapshot.Version.Generation, Known: true}})
+		if sourceFile != nil {
+			files = append(files, sourceFile)
 		}
-		return viewport.OpenObject(ctx, platform.ObjectName{Kind: kind, ID: d.ID, Generation: d.Generation}, platform.ReadOnly)
-	}}
-	key, err := highlight.RootKey(root.ID(), document.Revision(job.binding.ExpectedRevision), job.language)
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+		metadata, err := sourceFile.SourceMetadata(ctx)
+		if err != nil {
+			return err
+		}
+		expected := source.FileSource{Version: snapshot.Version}
+		if !observedSource(expected, metadata) {
+			return source.ErrStaleSource
+		}
+		stored = snapshot.Version.Size - uint64Preamble(snapshot.Format)
+		upper, err = snapshot.UTF8Upper()
+		if err != nil {
+			return err
+		}
+		sourceNav = &view.FileNavigator{Reader: sourceFile, Version: snapshot.Version, Format: snapshot.Format, RootID: job.start.RootID}
+		span := document.DocRange{Start: document.DocPosition{RootID: job.start.RootID, PieceID: 1}, End: document.DocPosition{RootID: job.start.RootID, PieceID: 1, Offset: stored}}
+		stream = func(ctx context.Context, emit func([]byte) error) error {
+			if err := view.StreamSourceSelection(ctx, sourceNav, span, emit); err != nil {
+				return err
+			}
+			actual, err := sourceFile.SourceMetadata(ctx)
+			if err != nil {
+				return err
+			}
+			if !observedSource(expected, actual) {
+				return source.ErrStaleSource
+			}
+			return nil
+		}
+		key, err = highlight.SourceKey(snapshot.Version, job.language)
+		if err != nil {
+			return err
+		}
+	} else {
+		resources := []worker.ResourceKey{{Generation: job.metadata.Generation}}
+		viewport, err := s.pool.OpenRootForRole(ctx, worker.ViewportRole, s.statePath, resources)
+		if viewport != nil {
+			directories = append(directories, viewport)
+		}
+		if err != nil {
+			return err
+		}
+		metadata, err := viewport.Object(job.metadata, false)
+		if err != nil {
+			return err
+		}
+		pages, err := document.OpenPageStore(ctx, metadata, 256<<10)
+		if err != nil {
+			return err
+		}
+		root, err = document.LoadRoot(ctx, pages, job.root)
+		if err != nil {
+			return err
+		}
+		catalogue, err := document.LoadStoreCatalogue(ctx, pages, job.catalogue)
+		if err != nil {
+			return err
+		}
+		resolver = session.CatalogueResolver{Pages: pages, Catalogue: catalogue, Open: func(ctx context.Context, d document.StoreDescriptor) (session.StoreFile, error) {
+			return openRemoteStore(ctx, viewport, d)
+		}}
+		key, err = highlight.RootKey(root.ID(), document.Revision(job.binding.ExpectedRevision), job.language)
+		if err != nil {
+			return err
+		}
+		provenance, err = document.NewProvenance(root)
+		if err != nil {
+			return err
+		}
+		whole, err = provenance.WholeRange(ctx)
+		if err != nil {
+			return err
+		}
+		stored = root.Stats().StoredBytes
+		upper = root.Stats().UTF8Bytes.Value
+		if !root.Stats().UTF8Bytes.Known {
+			if stored > math.MaxUint64/4 {
+				return platform.ErrDiskSpace
+			}
+			upper = stored * 4
+		}
+		stream = func(ctx context.Context, emit func([]byte) error) error {
+			return source.ReadRootUTF8(ctx, provenance, whole, resolver, emit)
+		}
 	}
 	previous, reuse := s.cached[job.binding.DocumentID]
 	reuse = reuse && previous.key == key
+	if job.source != nil {
+		reuse = reuse && previous.sourceFormat == job.source.snapshot.Format
+	}
 	cacheGeneration := job.generation
 	if reuse {
 		cacheGeneration = previous.generation
@@ -411,14 +554,6 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 	if bulk != nil {
 		directories = append(directories, bulk)
 	}
-	if err != nil {
-		return err
-	}
-	provenance, err := document.NewProvenance(root)
-	if err != nil {
-		return err
-	}
-	whole, err := provenance.WholeRange(ctx)
 	if err != nil {
 		return err
 	}
@@ -435,13 +570,6 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 			}
 		}
 	} else {
-		upper := root.Stats().UTF8Bytes.Value
-		if !root.Stats().UTF8Bytes.Known {
-			if root.Stats().StoredBytes > math.MaxUint64/4 {
-				return platform.ErrDiskSpace
-			}
-			upper = root.Stats().StoredBytes * 4
-		}
 		if upper > math.MaxUint64/19 {
 			return platform.ErrDiskSpace
 		}
@@ -451,7 +579,7 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 		}
 		// Худшая оценка source+styles+line offsets+states+folds не расходует
 		// последний запас recovery/WAL; это admission кэша, не квота документа.
-		reserve := max(uint64(64<<20), root.Stats().StoredBytes)
+		reserve := max(uint64(64<<20), stored)
 		if reserve > space.AvailableBytes || 19*upper > space.AvailableBytes-reserve {
 			return platform.ErrDiskSpace
 		}
@@ -466,7 +594,10 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 		created = 1
 		hash := sha256.New()
 		length = 0
-		if err = source.ReadRootUTF8(ctx, provenance, whole, resolver, func(data []byte) error {
+		if err = stream(ctx, func(data []byte) error {
+			if s.pool.BulkRequested() {
+				return worker.ErrBulkYield
+			}
 			s.mu.Lock()
 			closed := s.closing[job.binding.DocumentID]
 			s.mu.Unlock()
@@ -512,8 +643,11 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 		var digest [32]byte
 		copy(digest[:], hash.Sum(nil))
 		request := highlight.BaselineRequest{OperationID: job.operation, GenerationID: cacheGeneration, Key: key, SourceBytes: length, PageBytes: 64 << 10, CacheBytes: 1 << 20}
+		if s.pool.BulkRequested() {
+			return worker.ErrBulkYield
+		}
 		lexCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		reply, err := s.pool.RunLexBaseline(lexCtx, job.binding.DocumentID, request, digest, streams)
+		reply, err := s.runLex(lexCtx, s.pool, job.binding.DocumentID, request, digest, streams)
 		cancel()
 		if err != nil {
 			return err
@@ -536,10 +670,38 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 			return err
 		}
 		ready = &desktopStyleCache{key: key, generation: cacheGeneration, length: length}
+		if job.source != nil {
+			ready.sourceFormat = job.source.snapshot.Format
+		}
+	}
+	if job.filtered {
+		begin := document.DocPosition{RootID: job.start.RootID, PieceID: 1}
+		stream := func(span document.DocRange, emit func([]byte) error) error {
+			return view.StreamSourceSelection(ctx, sourceNav, span, emit)
+		}
+		utf8Raw := job.source != nil && job.source.snapshot.Format.Encoding == document.UTF8
+		if job.source == nil {
+			begin = whole.Start
+			stream = func(span document.DocRange, emit func([]byte) error) error {
+				return source.ReadRootUTF8(ctx, provenance, span, resolver, emit)
+			}
+			utf8Raw = true
+			if err = root.Walk(ctx, func(p document.Piece) error { utf8Raw = utf8Raw && p.Encoding == document.UTF8; return nil }); err != nil {
+				return err
+			}
+		}
+		return s.applyFilteredStyles(ctx, job, streams[1], length, begin, utf8Raw, root, stream)
 	}
 	start := uint64(0)
 	if !job.full {
-		if root.Format().Encoding == document.UTF8 {
+		if job.source != nil {
+			if job.source.snapshot.Format.Encoding == document.UTF8 {
+				start = job.start.Offset
+			} else {
+				span := document.DocRange{Start: document.DocPosition{RootID: job.start.RootID, PieceID: 1}, End: job.start}
+				err = view.StreamSourceSelection(ctx, sourceNav, span, func(data []byte) error { start += uint64(len(data)); return nil })
+			}
+		} else if root.Format().Encoding == document.UTF8 {
 			start, err = root.StoredOffsetOf(ctx, job.start)
 		} else {
 			err = source.ReadRootUTF8(ctx, provenance, document.DocRange{Start: whole.Start, End: job.start}, resolver, func(data []byte) error { start += uint64(len(data)); return nil })
@@ -567,6 +729,9 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 			return err
 		}
 		offset += count
+	}
+	if job.source != nil {
+		return nil
 	}
 	return s.applyFolds(ctx, job, streams, start, length)
 }
@@ -657,6 +822,8 @@ var errStyleClosed = errors.New("документ подсветки закры�
 
 // desktopStyleCache выбирается только после VerifyManifest/Sync/Close, не по mtime.
 type desktopStyleCache struct {
+	// sourceFormat различает декодирование одного FileSource под разными codec.
+	sourceFormat       document.Format
 	key                highlight.LexKey
 	generation, length uint64
 }
@@ -683,7 +850,7 @@ func (s *desktopStyles) forget(id uint64) {
 	delete(s.disabled, id)
 	s.mu.Unlock()
 	if old != nil {
-		_ = old.pin.Close()
+		_ = old.closePin()
 	}
 	select {
 	case s.wake <- struct{}{}:

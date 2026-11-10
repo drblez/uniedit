@@ -6,16 +6,23 @@ import (
 	"unicode/utf8"
 )
 
+// ErrArguments — неверные аргументы запуска; справка: uniedit --help.
 var ErrArguments = errors.New("неверные аргументы запуска; справка: uniedit --help")
 
+// ExitOK=0 означает штатное завершение, ExitGUI=1 — отказ UI lifecycle,
+// ExitArguments=2 — синтаксис CLI; пользовательские данные в exit code не входят.
 const (
 	ExitOK        = 0
 	ExitGUI       = 1
 	ExitArguments = 2
 )
 
+// StartupMode выбирает GUI либо самостоятельные help/version/runtime probe,
+// не смешиваемые с путями/обычными опциями открытия.
 type StartupMode uint8
 
+// StartupGUI запускает редактор; StartupHelp печатает справку, StartupVersion
+// версию без GUI, StartupCheckRuntime создаёт/закрывает Qt для проверки поставки.
 const (
 	StartupGUI StartupMode = iota
 	StartupHelp
@@ -23,10 +30,17 @@ const (
 	StartupCheckRuntime
 )
 
+// StartupOptions содержит Mode, глобальный ReadOnly запрет записи, Browse
+// без автономной базы, явный Index после первого экрана и owned Paths CLI
+// в исходном порядке. ParseArguments не открывает файлы и не исполняет shell.
 type StartupOptions struct {
 	Mode     StartupMode
 	ReadOnly bool
-	Paths    []string
+	// Browse открывает SourceRoot без обязательной автономной копии и Edit.
+	Browse bool
+	// Index явно запрашивает необязательный bounded индекс после первого экрана.
+	Index bool
+	Paths []string
 }
 
 // ParseArguments не обращается к диску и не интерпретирует имена через shell.
@@ -53,6 +67,12 @@ func ParseArguments(arguments []string) (StartupOptions, error) {
 			switch argument {
 			case "--":
 				options = false
+				continue
+			case "--index":
+				result.Index = true
+				continue
+			case "--browse":
+				result.Browse = true
 				continue
 			case "--read-only":
 				result.ReadOnly = true

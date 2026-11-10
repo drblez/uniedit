@@ -1,4 +1,168 @@
+## Дополнение C ABI 1.12: Browse и глобальная навигация
+
+`BROWSE_STATE=51`: тот же binding; arg0 bits 1 Follow/2 автопрокрутка,
+arg1/flags=0; payload безопасный UTF-8 статус без содержимого файла.
+`OPEN_BROWSE=27` — глобальное открытие без подготовки Edit;
+`FOLLOW=28`, `AUTOSCROLL=29`, `PREPARE_EDIT=30` — отдельные действия вкладки.
+`--browse` задаёт начальное представление, `--read-only` независимо задаёт право записи.
+`BUILD_INDEX=31`/`--index` явно запрашивает idle порции; automatic policy требует
+пять реальных A/B пар и запрещает регрессию >5%. `SELECT_POSITION=32` передаёт
+локальный cursor uint32, viewport uint31 в bits 32..62 и Shift в bit 63;
+WindowMap/binding обязателен, mouse drag coalesced и не переносится на другой кадр.
+
+
+`NAVIGATION_STATE=50` использует тот же document/revision/window binding; arg0 —
+полный stored размер uint64, arg1 — stored viewport offset ≤ arg0, flags=0/1 —
+показ нормализованной полосы. Payload — LE uint64 в диапазоне 0..1000000,
+рассчитанный Go без float. Qt не читает файл и не хранит полный индекс.
+`GOTO_LINE=25` открывает строковый ввод uint64; `SEEK=26` возвращает arg1 шкалы.
+Коалесцированный drag сохраняет один последний запрос при UE_BUSY и отменяется
+при смене вкладки. Logical cursor/selection не заменяются локальными краями окна.
+
 # Контракт C ABI и worker UniEdit, версия 1
+
+## Дополнение C ABI 1.10 и IPC 1.5: regexp замена
+
+SearchDialog arg0=2 выбирает замену всего текущего root; scope фиксирован current,
+режим regexp включается явно. Query metadata добавляет action replace,
+pattern_units и replacement_units. Event budget upper=4×сумма UTF-16 units;
+Go допускает оба поля до чтения. Command 48 ReplacementRead читает шаблон своим
+независимым cursor/token, с теми же строгими ≤64 КиБ UTF-8 chunks, что SearchRead.
+Ни pattern, ни replacement не ограничены одним IPC кадром. При literal режиме
+`$` сохраняется как обычный текст; при regexp доступны `$1`, `${name}`, `$$`,
+включая group 0. Неизвестная группа/некорректная ссылка отклоняется до BeginEdit.
+Неучаствующие и пустые группы дают пустой текст; `$1tail` — group 1 и literal tail.
+
+Command 49 InputAdmission меняет только временный допуск native producer для
+точного editor binding: arg0=0/1, ACK arg0=предыдущее состояние. Pending edit,
+loading или failed projection дают Busy; текст/Document/undo не меняются. Замена
+замораживает producer до snapshot/BeginEdit; отказ восстанавливает прежний допуск
+только при той же revision и здоровом WAL. Успешная проекция сама включает ввод.
+Frozen query отключает redraw до выдачи budget event, чтобы большой QTextDocument
+не блокировал очередь Grant. Retry возвращает тот же полный редактируемый query.
+
+IPC 1.5 MatchGroups принимает те же PlanMatchArgs и PatternReference, компилирует
+выражение под ComputeGate и выдаёт CommitBatch: LE uint64 group/totalBytes/offset
+и ≤64 КиБ UTF-8 имени. Unnamed группы также имеют запись с пустым именем. Большое
+имя может занимать много кадров. Terminal hash/count подтверждают весь draft;
+ошибка отбрасывает его целиком. Parent допускает одновременно compile peak worker,
+свой массив имён/порции и таблицы шаблона; IOStalled удерживает credit до Wait.
+
+Замена читает pinned input той же DocumentID/RootID/revision, получает captures
+только после terminal ответа каждой строки и подготавливает весь output на диске.
+Unmatched/captured текст и исходные EOL сохраняются; новые literal EOL проходят
+общее правило вставки. Поздний отказ/Cancel/stale не публикуют частичный root.
+Успех — один общий Commit/Go undo независимо от native окна или курсора.
+
+## Дополнение C ABI 1.9 и IPC 1.4: экспорт результатов
+
+Event 8 сохраняет set ID/generation/sequence. Действия 5 ExportAll и 8 Recover
+не имеют payload/координат. 6 ExportSelected и 7 Copy принимают owned payload
+LE uint64 row IDs: строго возрастающие значения, ≤4096 ID текущего native окна.
+Пустой выбор для Copy означает весь подтверждённый префикс. Это размер одного
+пакета UI, а не максимум выбранного набора: действия 9 ExportRange и 10 CopyRange
+адресуют весь набор через arg1=first (с нуля), requestID=count, оба uint64.
+Переполнение, выход за frozen boundary и malformed payload отклоняются;
+получатель освобождает owned payload при любом исходе.
+
+Action 24 ExportRecovery доступен без редактора/панели. Dialog 10 возвращает
+1 Continue, 2 Discard, 0 Later; Later сохраняет все удержания. Clipboard commands
+25–28 разрешены также с нулевым view/document/revision/generation: это отдельный
+application transfer результатов. Begin следует после допуска полного размера,
+Chunk имеет точный offset/token, только полный корректный Commit меняет clipboard.
+При отказе ресурса предлагается файловый экспорт того же frozen prefix.
+
+IPC 1.4 добавляет scoped Bulk команды ExportOpen/Objects/Read/Write/Shrink/Sync/
+CloseTemp/Publish/Published/SyncPublished/Discard/Close. Handle закреплён за worker
+generation и одним operation ID. Read ≤128 КиБ (JSON base64 помещается в кадр),
+Write ≤256 КиБ; неизвестные команды/перекрёстные bindings запрещены. Родитель
+не объявляет публикацию по одному запросу: переносит доказательство лишь внутри
+той же capability/operation; после restart принимает только terminal ответ полного
+native stat/identity/SHA обследования с реально завершёнными I/O шагами.
+
+ExportObject{1,1} — registry удержаний; State может открыть его OpenOrCreate под
+OS lock сеанса. Bulk открывает ReadWrite и удерживает дополнительный LockSession
+до закрытия target. Это блокирует новый процесс даже при смерти parent до первой
+контрольной точки. LockSession других ExportObject запрещён. Writable CacheObject
+и ExportObject допускают SyncCache каталога, включая повторно открытые журналы;
+RemoveCache не удаляет ExportObject. Temp имеет отдельный неблокирующий OS lease
+в private transaction directory; CloseTemp не снимает lease.
+
+## Дополнение C ABI 1.8: точное совпадение и раскрытие
+
+Event 8 Navigate использует requestID как нулевой uint64 ordinal совпадения
+в исходной строке; arg1 по-прежнему задаёт ordinal строки. Ноль сохраняет прежнее
+поведение перехода к первому совпадению. Для Repeat/Close requestID остаётся нулём;
+Page сохраняет requestID=count. Диапазон выбирается непосредственно на диске,
+независимо от сокращённого preview и числа совпадений в строке.
+
+SetSelection (6) принимает flags=1 (UE_SELECTION_REVEAL) для явного раскрытия
+исходных строк диапазона. Прочие bits отклоняются. При flags=0 восстановление
+selection/scroll сохраняет прежнее сворачивание. Раскрытие не меняет текст/undo.
+Переход проверяет set/generation и полный range; append новых результатов
+разрешает старый sequence для уже immutable строки, будущий sequence запрещён.
+Root/revision буфера либо наблюдаемая SourceVersion проверяются до смены cursor.
+Устаревший результат остаётся в панели с Stale; пользователь может отменить
+переход либо явно повторить поиск в новый ID с текущими версиями.
+
+## Дополнение C ABI 1.7: полный поисковый запрос
+
+Commands 44 SearchDialog, 45 SearchGrant, 46 SearchRead, 47 SearchResolve добавляют
+порционную передачу query без ограничения одним кадром. SearchDialog проверяет
+editor binding, arg0=1 выбирает начальную область каталога. Его ACK requestID
+становится token; Event 9 SearchQuery содержит тот же token/binding, arg0=1
+означает запрос допуска, arg1 — верхнюю оценку UTF-8 bytes (4 × UTF-16 units).
+arg0=0 означает отмену; payload отсутствует.
+
+SearchGrant: arg0=token, arg1=RAM credit ≥ upper+2 МиБ; ACK владеет JSON metadata
+action next/all, scope 1/2/3, directory, recursive, encoding 0..8, regexp/case/word,
+budget_seconds. Pattern передаётся отдельно. SearchRead: arg0=token, arg1=UTF-16
+cursor; ACK владеет ≤64 КиБ строгого UTF-8, arg0=следующий UTF-16 cursor,
+arg1=1 только на EOF. Суррогатная пара не разрезается. SearchResolve:
+arg0=token, arg1=0 принять/1 повторить ввод/2 отменить; только повтор допускает
+UTF-8 сообщение. Повтор/отмена освобождают прежнее состояние по явному ACK.
+
+Action 23 FindFiles доступен и без открытого документа. Общий regexp preflight
+проходит под compute gate до создания result set/обхода источников. Memory query
+сохраняется до замены/закрытия документа; набор имеет независимый RAM допуск.
+Find Next использует тот же LineScanner и глобальный raw cursor; автоматического
+wrap нет. Нулевой hit на том же cursor повторно не выбирается. SetSelection (6)
+также принимает проверенные локальные UTF-8 границы опубликованной Browse страницы.
+
+## Дополнение C ABI 1.6: виртуальные результаты
+
+Commands 41 ResultsState, 42 ResultsPage, 43 ResultsClose — global, без editor
+handle/document binding. State/Page передают owned LE bytes, Close использует
+arg0=setID, arg1=storeGeneration без payload. Event 8 Results содержит
+documentID=setID, revision=storeGeneration, windowGeneration=metadata sequence;
+arg0: Page=1, Repeat=2, Close=3, Navigate=4; arg1 — ordinal с нуля для Page/Navigate.
+Page requestID задаёт count 1..128; для остальных действий requestID=0.
+
+State schema 1: header 64 bytes, uint16 schema, uint8 completeness (1..6),
+uint8 actuality (1..2), uint32 UTF-8 title length; далее uint64 setID, generation,
+rows, matches, sources, skips, sequence. Затем UTF-8 title без NUL.
+Page schema 1: header 48 bytes, uint16 schema, 6 reserved zeros, uint64 setID,
+generation, sequence, first; uint32 count и 4 reserved zeros. Каждая строка:
+uint64 ordinal/sourceID/sourceLine/matches; uint32 previewBytes/sourceNameBytes/
+highlightCount/flags (только bit0 Truncated). Далее source UTF-8, preview UTF-8
+≤512 bytes, пары uint32 UTF-8 start/end. Полные символы/числа/sequence проверяются
+до изменения cache; native конвертирует spans в UTF-16, не адреса исходного файла.
+
+QAbstractTableModel показывает до 4096 ordinals и удерживает ≤1 МиБ preview cache.
+Смена metadata не удаляет прежние immutable строки. Новый window публикуется после
+готовой страницы. Число строк/совпадений набора не ограничивается этими размерами.
+Source/store/page I/O выполняет Go background coordinator через Viewport worker.
+
+## Дополнение IPC 1.3: план и дисковый обход
+
+PlanMatch под compute gate возвращает SHA образца, число групп и допуск разбора/
+программы. PlanMatch/MatchLine могут адресовать образец PatternReference
+(handle/offset/length) в том же Bulk поколении; один transport frame не является
+максимумом образца. Parent принимает captures только после terminal success.
+OpenSearchDirectory/ReadDirectory создают readonly capability и выдают ≤64 имён
+с исходными bytes (JSON base64) и типом. Private state commands ей недоступны.
+ShrinkCache разрешает только уменьшение writable unsealed CacheObject; отдельный
+I/O gate Shrink охватывает native Ftruncate. Durable/source/temp объекты запрещены.
 
 ## Владение и сообщения
 
@@ -380,3 +544,134 @@ Pointer Document, binding, позиции и допуск ввода меняю�
 Локальная навигация использует уже загруженную Document без повторных SetSelection,
 Scroll и передачи строк. PageUp/PageDown за пределами окна сканируют соседние строки
 одним ограниченным проходом, а не отдельным повторным чтением на каждую строку.
+
+## Сопоставление строки, IPC 1.3
+
+IPC 1.3 добавляет `regexpBudgetNanos` в header. Parent задаёт бюджет одного
+непрерываемого вычисления; 0 использует policy (по умолчанию 30 с), отрицательное
+значение отвергается. Supervisor использует исходный запрос parent, а не значение
+из BeginCompute дочернего процесса. Бюджет не ограничивает длительность всего поиска.
+Требуется пересобранная пара бинарей; strict codec отвергает другую minor-версию.
+
+`MatchLine` выполняется только Bulk worker. Handle закрепляет UTF-8 файл;
+`MatchLineArgs` содержит offset/length без EOL, SearchRequest и выданный parent
+кредит MemoryBytes. До аллокации учитываются текст, программа, массивы всех
+совпадений/captures и IPC буферы; отказ передаётся как NoMemory. Файловые чтения
+порциями ≤256 КиБ используют обычный I/O gate. Компиляция и один
+FindAllSubmatchIndex выполняются отдельными BeginCompute/EndCompute.
+
+Draft CommitBatch содержит записи по 32 байта little endian: uint64 ordinal
+совпадения с 0, uint64 ordinal группы с 0, int64 start, int64 end относительно
+UTF-8 строки. Группа 0 — основной диапазон; -1/-1 означает неучаствовавшую группу.
+Одна группа может продолжаться в следующем кадре; все кадры ≤256 КиБ.
+Успешный терминальный ответ MatchLineSummary подтверждает число совпадений/групп.
+До него кадры строки не входят в durable префикс ResultSet. При Cancel/TimeLimit/
+сбое draft отбрасывается, предыдущие подтверждённые строки сохраняются.
+
+
+### Фильтры: C ABI 1.12
+
+- `FILTER_SWAP=52`: view_handle — полностью подготовленная отдельная проекция,
+  arg0 — прежний handle. Удерживается один исходный widget/Document; root/history
+  не меняются. Edit pending/loading и чужой документ отклоняются.
+- `FILTER_RESTORE=53`: current handle и arg0 retained handle; возвращает исходный
+  widget и удаляет только проекцию. После ResolveEdit допускает закрытый invalid
+  draft; ввод удержанного редактора закрыт до полной проекции нового Go root.
+- `LINE_LABELS=54`: bounded LE пары `(localUTF8Offset, sourceLine uint64)` по 16
+  bytes, строго возрастающие offsets, ненулевые номера. Только Windowed, без
+  изменения текста/Doc pointer/history. Native номера не становятся line IDs.
+- Actions `ONLY=33`, `CONTEXT=34`, `EXCLUDE=35`, `RESET_FILTER=36` используют общий
+  dispatcher. SearchDialog modes 3/4 передают literal ONLY/EXCLUDE через тот же
+  admitted chunk protocol; fixed payload limit не ограничивает длину условия.
+- Native seq относится к одному view. ID общей undo-группы выбирает Go
+  `History.NextGroupID`, поэтому смена native handle не объединяет правки.
+
+### Bridge 1.13–1.14: Command ===> и структурные действия
+
+- 55 `COLUMNS`: display-only шкала, arg0 bool, arg1 unknown-origin bool; binding
+  проверяется, Root/selection/history не меняются.
+- 56 `COMMAND_TOGGLE`: arg0 0 toggle/1 show/2 hide, вне document binding.
+- Event 10 `COMMAND`: request_id — opaque transfer token; arg0 — UTF-8 upper,
+  arg1 — число QTextBlocks. Передаёт document/view/revision/window generation,
+  текст в очередь не копируется, поле заморожено до terminal resolve.
+- 57 `COMMAND_GRANT`: arg0 token, arg1 admitted credit; до grant owned QString
+  не материализуется. 58 `COMMAND_READ`: arg0 token, arg1 UTF-16 cursor;
+  ACK payload — UTF-8 ≤64 КиБ, arg0 next, arg1 done. Surrogate не разрывается.
+- 59 `COMMAND_RESOLVE`: arg0 token, arg1 0 success/1 admitted error/2 abort,
+  payload — безопасный статус. Success очищает input, error сохраняет input;
+  history принимает только admitted исходы. Ни persistence, ни shell нет.
+- 60 `COMMAND_CLEAR` (1.14): после drain очищает Qt input/undo/history/draft/token,
+  скрывает bar, затем Go освобождает leases. Повторный сеанс не наследует запросы.
+- Actions 37/38 validate/format JSON, 39/40 ключи/значения, 41/42 JSONL;
+  43 fold block, 44 unfold/reset. Jobs работают с полным immutable root,
+  формат готовится в add store до единственного Commit. JSON query modes 5/6
+  используют общий admitted literal transfer, исключают regexp/shell.
+- JSON ошибки: только исходные UTF-8 offset, Unicode line/column и фиксированный
+  reason. JSONL номера физические с учётом пустых строк. Перед навигацией spans
+  переводятся в raw DocRange той же revision, hidden результат раскрывается.
+- Fold использует исходный диапазон внутренних строк контейнера и общий
+  visibility store; это не edit delta. Текст/dirty/history сохраняются в Edit/Browse.
+
+### Bridge 1.15: XML actions и общие структурные jobs
+
+- Actions 45 validate XML, 46 conservative format, 47 text query, 48 attribute
+  query, 49 fold element. Dialog modes 7/8 используют admitted literal-only input
+  с явным учётом регистра. Один QAction ID переиспользуется в нескольких меню.
+- JSON/XML используют общий serial root-job dispatcher и aggregate admission
+  arena: каждый sublease допускается до allocation, high water реальных memory
+  leases удерживается до конца parser/decoder. Нет syscall/RPC на каждый малый узел.
+- XML проходит encoding/xml RawToken и отдельный namespace стек: URI/prefix/local
+  раздельны, default namespace не применяется к unprefixed attrs, expanded attrs
+  уникальны, lexical begin/end QName совпадают. DTD/directives/external entities
+  отклоняются; decoder не получает внешнего resolver/Entity map.
+- RawToken memory допускается до роста буфера. One-byte lookahead сохраняется,
+  исходные CRLF/Unicode offsets учитываются отдельно от decoded CharData. Progress
+  каждые 64 КиБ доступен и внутри большого токена; Cancel не начинает новое metadata
+  I/O/навигацию после отмены. Close/RecoverReadOnly завершается до State drain.
+- Formatter копирует CharData/CDATA/comments/PI/префиксы и quoted values, меняет
+  только separators markup/whitespace вне корня. Mixed content и xml:space=preserve
+  дают явный отказ без Commit; нет попытки угадать семантику новых отступов.
+- Query text сопоставляет соседние CharData/CDATA потоковым KMP, attrs — decoded
+  значения. Результат адресует исходный span логического текста/значения той же
+  revision; новые имена/текст не попадают в diagnostics. Fold — исходные строки
+  общей visibility mask, не delta root/history.
+
+### Дополнение ABI 1.17 — UI profiles и P2 results
+
+Команда 67 PROFILE принимает bounded schema 1 preferences: arg0=0 validate,
+arg0=1 apply; никаких текстовых delta. Проверяются platform QAction conflicts
+до изменения. Action 51 открывает общий Dialog kind 11, owned ответ JSON.
+State UPR1 settings закрепляются Write/Sync до native apply; спорный хвост
+не перезаписывается. PROFILE не привязан к root и не хранит запросы/текст.
+
+Results actions 11 FILTER и 12 NEIGHBOURS используют прежние opaque set ID /
+generation / sequence; 12 arg1 — ordinal строки. FILTER запускает admitted query
+mode 9 и читает только readonly ResultStore. Новый самостоятельный cache сохраняет
+исходные номера/ranges/versions/completeness, без source scanner. Команда 68
+RESULT_CONTEXT принимает bounded plain preview с ID/generation строками uint64;
+чужая/закрытая вкладка отклоняется. Соседи новой версии не смешиваются со старой.
+
+### Дополнение ABI 1.18 — lazy structure и XPath
+
+Actions 52/53 refresh JSON/XML tree, 54 cursor→node, 55 XPath. Commands 69
+STRUCTURE_PAGE (schema 1 JSON, все uint64 строками; current parent + ≤128 children)
+и 70 STRUCTURE_CLEAR не меняют document/history. Event 12 содержит численные
+Doc/revision/cache generation/node/action/first; stale binding отвергается до I/O.
+Qt держит только текущую страницу. Полные paths/names и source spans принадлежат
+проверенному UST1 cache. UST1 закрепляет RootID/revision/size/SHA-256 + CRC,
+node frames имеют CRC; Rebind проверяет immutable snapshot до навигации.
+
+Search dialog mode 10 передаёт XPath expression и namespaces JSON через admitted
+Pattern/Replacement transfer; запрос не ограничен размером transport кадра.
+Bulk command XPath принимает Input/Query/Output capabilities, MemoryBytes и
+BudgetNanos. Output — исключительно writable unsealed CacheObject; protected
+root/history/WAL/export файлы отвергаются. Compile/parse/evaluate/batches используют
+ComputeGate; disk writes происходят между permits, проверяют offset/short write,
+Sync предшествует Summary. Выдача nodes — LE [UTF8 start,end,kind] по 24 bytes,
+scalar — полный UTF-8. Нет общего cutoff nodes/bytes; вся выдача подтверждается
+только terminal success, при failure draft не публикуется. Память удерживается
+до Close/Wait, не до отправки Cancel. Внешних функций/resolvers нет.
+
+XPath require 1.3.9 + локальная source поправка name tests в third_party/xpath,
+SHA/лицензия/происхождение описаны в UNIEDIT-PATCH.md. Нет неявного default URI
+или незаданных префиксов; namespace wildcards и name() проверены отдельно.

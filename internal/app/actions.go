@@ -243,6 +243,8 @@ func (e *Editor) boundary(ctx context.Context, piece document.Piece, offset uint
 // PreparedEdit принимает произвольное количество bounded UTF-8 chunks. До общего
 // Commit root/history/WAL не меняются. Незавершённый add store не удаляется под I/O.
 type PreparedEdit struct {
+	// beforeCommit готовит derived артефакты уже sealed draft до единственной WAL публикации.
+	beforeCommit func(context.Context, *document.Root, *document.StoreCatalogue) error
 	// owner остаётся единственным владельцем Document/Root/History.
 
 	owner *Editor
@@ -444,6 +446,15 @@ func (p *PreparedEdit) Commit(ctx context.Context) (failure error) {
 	tx, err := document.PrepareTransaction(ctx, e.Document, e.Root, p.span, input, e.Root.Format(), e.boundary)
 	if err != nil {
 		return err
+	}
+	if p.beforeCommit != nil {
+		if err = e.Pages.Sync(ctx); err != nil {
+			return err
+		}
+		if err = p.beforeCommit(ctx, tx.Root(), catalogue); err != nil {
+			tx.Abort()
+			return err
+		}
 	}
 	if err = tx.CommitWithJournal(ctx, e.Document, e.History, p.group, journal); err != nil {
 		uncertain = errors.Is(err, document.ErrCommitUncertain)

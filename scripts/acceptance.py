@@ -20,6 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def execute(script: Path, build: Path, fixtures: Path, timeout: float) -> dict:
+    """Выполняет драйвер старого JSON-stdout протокола приёмки.
+
+    Args:
+        script: Собственный driver, принимающий --build и --fixtures.
+        build: Каталог собранных артефактов.
+        fixtures: Проверенные синтетические данные.
+        timeout: Срок harness в секундах.
+    Returns:
+        Проверенный dict PASS/FAIL/NOT_RUN; новые прямые CLI сценарии имеют свой протокол."""
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         command = [sys.executable, str(script), "--build", str(build), "--fixtures", str(fixtures)]
         child = subprocess.Popen(command, stdout=output, stderr=errors, start_new_session=os.name != "nt")
@@ -62,6 +71,10 @@ def execute(script: Path, build: Path, fixtures: Path, timeout: float) -> dict:
 
 
 def main() -> int:
+    """Запускает совместимый JSON-stdout сценарий из argv и пишет отчёт.
+
+    Returns:
+        Код по фактическому исходу; NOT_RUN не является приёмкой."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--fixtures", type=Path, required=True)

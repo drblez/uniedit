@@ -7,4 +7,5 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// noSpaceError распознаёт платформенную ошибку нехватки диска без сравнения/показа её текста.
 func noSpaceError(err error) bool { return errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) }

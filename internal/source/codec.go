@@ -13,27 +13,47 @@ import (
 )
 
 var (
+	// ErrInvalidEncoding — недопустимые байты или параметры кодировки.
 	ErrInvalidEncoding = errors.New("недопустимые байты или параметры кодировки")
-	ErrBOM             = errors.New("ожидаемый BOM отсутствует или повреждён")
+	// ErrBOM — ожидаемый BOM отсутствует или повреждён.
+	ErrBOM = errors.New("ожидаемый BOM отсутствует или повреждён")
+	// ErrUnrepresentable — символ не представим в выбранной кодировке.
 	ErrUnrepresentable = errors.New("символ не представим в выбранной кодировке")
-	ErrCodecClosed     = errors.New("кодировщик завершён или требует перезапуска")
+	// ErrCodecClosed — кодировщик завершён или требует перезапуска.
+	ErrCodecClosed = errors.New("кодировщик завершён или требует перезапуска")
 )
 
+// CodecError связывает raw byte Offset неверного ввода со скрытой cause.
+// Error показывает только offset, Unwrap сохраняет errors.Is без вывода bytes.
 type CodecError struct {
 	Offset uint64
 	cause  error
 }
 
+// Error возвращает только числовой raw Offset ошибки, без исходных байтов
+// или текста cause. Параметров нет; исходная причина доступна через Unwrap.
 func (e *CodecError) Error() string {
 	return fmt.Sprintf("ошибка кодировки на байте %d", e.Offset)
 }
+
+// Unwrap возвращает сохранённую исходную причину для errors.Is/As.
+// Полученную ошибку нельзя сериализовать в журнал без фильтрации чувствительных данных.
 func (e *CodecError) Unwrap() error { return e.cause }
 
+// DecodedRune — Unicode scalar Value с исходным полуинтервалом RawStart/
+// RawEnd в байтах и UTF8Offset перед этим scalar (Count с явной известностью).
+// BOM не является текстовым scalar, raw координаты относятся к store/источнику.
 type DecodedRune struct {
 	Value            rune
 	RawStart, RawEnd uint64
 	UTF8Offset       document.Count
 }
+
+// DecoderState — checkpoint одной Encoding: BOM/BOMDone отражают header,
+// Finished/Failed запрещают продолжение, Piece отделяет raw диапазон без BOM.
+// InputOffset — принятые raw bytes, UTF8Offset — декодированные UTF-8 bytes;
+// Carry/CarryBytes держат до трёх незавершённых bytes, остальные нулевые.
+// RestoreDecoder проверяет их совместные invariants, не source-version.
 type DecoderState struct {
 	Encoding                       document.Encoding
 	BOM, BOMDone, Finished, Failed bool
@@ -43,8 +63,12 @@ type DecoderState struct {
 	Carry                          [4]byte
 	CarryBytes                     uint8
 }
+
+// Decoder последовательно обновляет state без полной строки/массива scalars.
+// Не разделяется между операциями; immutable checkpoint возвращается копией.
 type Decoder struct{ state DecoderState }
 
+// codecFormat проверяет сочетание encoding/BOM через единые правила document.Format.
 func codecFormat(encoding document.Encoding, bom bool) error {
 	if (document.Format{Encoding: encoding, BOM: bom, InsertionEOL: document.LF}).Validate() != nil {
 		return ErrInvalidEncoding
@@ -52,6 +76,10 @@ func codecFormat(encoding document.Encoding, bom bool) error {
 	return nil
 }
 
+// NewDecoder принимает поддержанную encoding и требование bom в начале потока.
+// Возвращает новый Decoder либо ErrInvalidEncoding для неверного сочетания;
+// UTF-16 требует BOM, legacy запрещает его. Caller последовательно подаёт
+// порции Feed; декодер не открывает файлы и не заменяет неверные байты.
 func NewDecoder(encoding document.Encoding, bom bool) (*Decoder, error) {
 	if err := codecFormat(encoding, bom); err != nil {
 		return nil, err
@@ -69,7 +97,15 @@ func NewPieceDecoder(encoding document.Encoding, offset uint64) (*Decoder, error
 		InputOffset: offset, UTF8Offset: document.Count{Known: true}})
 }
 
+// Checkpoint возвращает копию полного DecoderState, включая незавершённый
+// символ/BOM. Состояние принадлежит caller; продолжать его можно только с
+// теми же bytes/source-version, которую отдельно фиксирует SparseAnchor.
 func (d *Decoder) Checkpoint() DecoderState { return d.state }
+
+// RestoreDecoder принимает state с согласованными encoding/BOM/piece,
+// input/carry/UTF8 offsets и флагами. Возвращает новый Decoder либо
+// ErrInvalidEncoding при failed/противоречивом/невалидном состоянии.
+// Файл не читает и правильность source-version/байтов caller проверяет отдельно.
 func RestoreDecoder(state DecoderState) (*Decoder, error) {
 	if state.BOM && state.BOMDone && (uint64(state.CarryBytes) > state.InputOffset || state.InputOffset-uint64(state.CarryBytes) < uint64(len(bomBytes(state.Encoding)))) {
 		return nil, ErrInvalidEncoding
@@ -95,6 +131,7 @@ func RestoreDecoder(state DecoderState) (*Decoder, error) {
 	return &Decoder{state: state}, nil
 }
 
+// legacyMap выбирает точную charmap CP1251/1252/KOI8R/CP866; прочие encoding дают nil.
 func legacyMap(encoding document.Encoding) *charmap.Charmap {
 	switch encoding {
 	case document.CP1251:
@@ -110,6 +147,10 @@ func legacyMap(encoding document.Encoding) *charmap.Charmap {
 }
 
 // EncodedRuneBytes даёт точную raw длину проверенного символа, без BOM.
+// EncodedRuneBytes принимает поддержанную encoding и Unicode scalar value.
+// Возвращает точное число raw bytes без BOM, ErrInvalidEncoding для неверных
+// аргументов либо ErrUnrepresentable для отсутствующего legacy символа.
+// Ничего не записывает и не подставляет символ замены.
 func EncodedRuneBytes(encoding document.Encoding, value rune) (uint64, error) {
 	if !utf8.ValidRune(value) {
 		return 0, ErrInvalidEncoding
@@ -132,6 +173,8 @@ func EncodedRuneBytes(encoding document.Encoding, value rune) (uint64, error) {
 	}
 	return 1, nil
 }
+
+// bomBytes создаёт собственные bytes BOM UTF-8/UTF-16; legacy/неизвестный тип дают nil.
 func bomBytes(encoding document.Encoding) []byte {
 	switch encoding {
 	case document.UTF8:
@@ -145,6 +188,9 @@ func bomBytes(encoding document.Encoding) []byte {
 }
 
 // Preamble возвращает собственные байты заголовка, отдельно от text pieces.
+// Preamble принимает валидируемый format и возвращает owned bytes BOM либо nil
+// при BOM=false. ErrInvalidEncoding означает неверное сочетание encoding/BOM/
+// InsertionEOL; text pieces и исходные смешанные EOL не преобразуются.
 func Preamble(format document.Format) ([]byte, error) {
 	if format.Validate() != nil {
 		return nil, ErrInvalidEncoding
@@ -155,6 +201,7 @@ func Preamble(format document.Format) ([]byte, error) {
 	return bomBytes(format.Encoding), nil
 }
 
+// failure необратимо помечает Decoder Failed и связывает безопасный raw offset с cause.
 func (d *Decoder) failure(offset uint64, cause error) error {
 	d.state.Failed = true
 	return &CodecError{Offset: offset, cause: cause}
@@ -163,6 +210,11 @@ func (d *Decoder) failure(offset uint64, cause error) error {
 // Feed не материализует строку или массив рун. emit синхронен и не должен ждать
 // GUI; запись/IPC потребителя использует собственные ограниченные рабочие порции.
 // Отмена проверяется не реже 256 рун (≤1024 исходных байтов UTF-8/UTF-16).
+// Feed принимает обязательные ctx/emit, заимствованный input≤64 КиБ и final
+// признак последней порции. Синхронно выдаёт DecodedRune по Unicode scalars,
+// сохраняя carry только незавершённого символа. Возвращает ошибку параметров/
+// кодировки/BOM/отмены/emit; отказ обработки блокирует продолжение, final запрещает
+// неполный хвост. emit не владеет декодером и не должен ждать GUI.
 func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(DecodedRune) error) error {
 	if ctx == nil || emit == nil || len(input) > 64<<10 {
 		return ErrInvalidEncoding
@@ -294,12 +346,19 @@ func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 	return nil
 }
 
+// Encoder использует строгий UTF-8 decoder и целевую encoding; bom задаёт
+// выдачу header, sentBOM однократность, failed блокирует повтор после обработки
+// с ошибкой. Callback bytes заимствуются лишь на время синхронного emit.
 type Encoder struct {
 	decoder              *Decoder
 	encoding             document.Encoding
 	bom, sentBOM, failed bool
 }
 
+// NewEncoder принимает поддержанную encoding и наличие bom. Возвращает новый
+// Encoder либо ErrInvalidEncoding при неверном сочетании. Feed получает
+// строгий UTF-8 и выдаёт целевую кодировку; непредставимые символы не заменяются.
+// BOM выдаётся один раз первым Feed, а не constructor.
 func NewEncoder(encoding document.Encoding, bom bool) (*Encoder, error) {
 	if err := codecFormat(encoding, bom); err != nil {
 		return nil, err
@@ -310,6 +369,9 @@ func NewEncoder(encoding document.Encoding, bom bool) (*Encoder, error) {
 
 // NewPieceEncoder кодирует вставку внутри документа. BOM принадлежит заголовку
 // целого документа и не добавляется к каждому add piece, включая UTF-16.
+// NewPieceEncoder принимает encoding raw add/base диапазона и возвращает
+// Encoder без выдачи BOM либо ошибку кодировки. Даже UTF-16 piece не получает
+// отдельный BOM; общий header целого документа выдаёт Preamble.
 func NewPieceEncoder(encoding document.Encoding) (*Encoder, error) {
 	e, err := NewEncoder(encoding, encoding == document.UTF16LE || encoding == document.UTF16BE)
 	if err != nil {
@@ -321,6 +383,11 @@ func NewPieceEncoder(encoding document.Encoding) (*Encoder, error) {
 
 // emit заимствует небольшой байтовый диапазон только до возврата из callback.
 // BOM/EOL сохраняются явно; замена непредставимых символов запрещена.
+// Feed принимает ctx, заимствованный UTF-8 input≤64 КиБ, final последней порции
+// и синхронный emit. emit заимствует bounded bytes лишь до возврата.
+// Возвращает ошибку UTF-8/представимости/контекста/callback либо nil; после
+// ошибки encoder не переиспользуется. Размер всей строки/документа не ограничен
+// порцией, BOM и целевые EOL контролируются явным форматом.
 func (e *Encoder) Feed(ctx context.Context, input []byte, final bool, emit func([]byte) error) error {
 	if ctx == nil || emit == nil || len(input) > 64<<10 {
 		return ErrInvalidEncoding

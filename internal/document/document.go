@@ -2,18 +2,27 @@ package document
 
 import "sync"
 
+// Mode задаёт право/буферизацию: Browse — исходник без правок, EditFull —
+// весь root в Scintilla, EditWindowed — рабочее окно того же root/history.
 type Mode string
 
+// Режимы: Browse — чтение источника, EditFull — полный буфер,
+// EditWindowed — ограниченная проекция общего редактируемого root.
 const (
 	Browse       Mode = "Browse"
 	EditFull     Mode = "EditFull"
 	EditWindowed Mode = "EditWindowed"
 )
 
+// Valid сообщает, равен ли mode Browse, EditFull или EditWindowed.
+// Возвращает false для пустого/неизвестного режима; метаданные не меняет.
 func (mode Mode) Valid() bool { return mode == Browse || mode == EditFull || mode == EditWindowed }
 
+// Encoding — точное имя поддержанной кодировки: UTF8, UTF16LE/BE, CP1251/1252,
+// KOI8R и CP866. Автоисправление неверных байтов не входит в её семантику.
 type Encoding string
 
+// Поддержанные кодировки: UTF8, UTF16LE/BE, однобайтные CP1251/1252, KOI8R и CP866.
 const (
 	UTF8    Encoding = "UTF-8"
 	UTF16LE Encoding = "UTF-16LE"
@@ -24,20 +33,29 @@ const (
 	CP866   Encoding = "CP866"
 )
 
+// EOL — терминатор нового ввода: LF (\n), CRLF (\r\n), CR (\r).
+// Исходные смешанные окончания хранятся в pieces и не заменяются автоматически.
 type EOL string
 
+// Окончания нового ввода: LF — \n, CRLF — \r\n, CR — \r.
 const (
 	LF   EOL = "LF"
 	CRLF EOL = "CRLF"
 	CR   EOL = "CR"
 )
 
+// Format задаёт Encoding текста, наличие BOM и InsertionEOL нового ввода.
+// BOM обязателен для UTF-16 и запрещён для legacy; Validate проверяет сочетание.
+// Изменение Format root требует явного преобразования, не смены проекции.
 type Format struct {
 	Encoding     Encoding
 	BOM          bool
 	InsertionEOL EOL
 }
 
+// Validate проверяет format: поддержанную Encoding и InsertionEOL, BOM
+// обязателен для UTF-16 и запрещён для legacy. Возвращает ErrInvalid при
+// нарушении, иначе nil; декодирование/проверка конкретного текста здесь не выполняются.
 func (format Format) Validate() error {
 	if format.InsertionEOL != LF && format.InsertionEOL != CRLF && format.InsertionEOL != CR {
 		return ErrInvalid
@@ -60,8 +78,13 @@ func (format Format) Validate() error {
 	}
 }
 
+// RecoveryState отражает защиту: NoRecovery — базы нет, PreparingBase — строится,
+// Protected — устойчивый WAL подтверждён, Lagging — защита отстаёт,
+// ProtectionFailed — отказ защиты; это не признак успешного пользовательского Save.
 type RecoveryState string
 
+// Статусы защиты: NoRecovery — нет базы, PreparingBase — копирование базы,
+// Protected — подтверждён WAL, Lagging — защита отстаёт, ProtectionFailed — отказ.
 const (
 	NoRecovery       RecoveryState = "None"
 	PreparingBase    RecoveryState = "PreparingBase"
@@ -70,10 +93,16 @@ const (
 	ProtectionFailed RecoveryState = "ProtectionFailed"
 )
 
+// Valid возвращает true для NoRecovery/PreparingBase/Protected/Lagging/
+// ProtectionFailed; неизвестный state не может стать состоянием восстановления.
 func (state RecoveryState) Valid() bool {
 	return state == NoRecovery || state == PreparingBase || state == Protected || state == Lagging || state == ProtectionFailed
 }
 
+// DocumentOptions задаёт ID/RootID/HistoryID/SourceID, Mode, Format, Recovery
+// и ReadOnly при создании метаданных. ID/RootID ненулевые; SourceID=0 — новый
+// буфер; HistoryID=0 разрешён лишь Browse до подготовки базы. Формат и enum
+// проверяются NewDocument; фактические страницы обязан проверить caller.
 type DocumentOptions struct {
 	ID        DocumentID
 	RootID    RootID
@@ -87,6 +116,11 @@ type DocumentOptions struct {
 	ReadOnly bool
 }
 
+// DocumentSnapshot — копия метаданных одной Revision. ID/RootID/HistoryID
+// связывают документ с immutable root и общей историей, SourceID — исходник
+// (ноль для нового буфера). Mode выбирает проекцию/право, Format — сериализацию,
+// Dirty сравнивает root/format с savepoint, SaveRevision — последний
+// подтверждённый Save, Recovery — независимый статус локальной защиты.
 type DocumentSnapshot struct {
 	ID           DocumentID
 	RootID       RootID
@@ -103,16 +137,23 @@ type DocumentSnapshot struct {
 // Document хранит метаданные единственного дискового root/history.
 // Native текст, курсор и выделение принадлежат отдельной проекции View.
 type Document struct {
-	mu              sync.RWMutex
-	state           DocumentSnapshot
-	reservation     *publicationReservation
+	// mu защищает state и savepoint; reservation удерживает подготовленную публикацию.
+	mu          sync.RWMutex
+	state       DocumentSnapshot
+	reservation *publicationReservation
+	// commitUncertain запрещает новые правки после неподтверждённого durable Commit.
 	commitUncertain bool
-	savedRoot       RootID
-	savedFormat     Format
+	// savedRoot/savedFormat образуют подтверждённый savepoint для вычисления dirty.
+	savedRoot   RootID
+	savedFormat Format
 	// readOnly — право пользовательской записи, отдельное от Full/Windowed.
 	readOnly bool
 }
 
+// NewDocument создаёт метаданные options с revision/save revision 1.
+// ID/RootID ненулевые; Format/Mode/Recovery валидны. Edit требует HistoryID
+// и подготовленную recovery базу, SourceID=0 допускает новый буфер. Возвращает
+// новый Document либо ErrInvalid; наличие/CRC root проверяет вызывающий до вызова.
 func NewDocument(options DocumentOptions) (*Document, error) {
 	if options.ID == 0 || options.RootID == 0 || !options.Mode.Valid() ||
 		options.Format.Validate() != nil || !options.Recovery.Valid() {
@@ -144,12 +185,18 @@ func (doc *Document) SetReadOnly(enabled bool) error {
 	return nil
 }
 
+// Snapshot возвращает согласованную копию метаданных doc без I/O и текста.
+// Результат принадлежит вызывающему, изменение копии не меняет документ.
 func (doc *Document) Snapshot() DocumentSnapshot {
 	doc.mu.RLock()
 	defer doc.mu.RUnlock()
 	return doc.state
 }
 
+// SetMode принимает mode Browse/EditFull/EditWindowed и меняет только проекцию
+// метаданных, сохраняя root/revision/dirty. Возвращает ErrBusy при reservation,
+// ErrCommitUncertain при попытке Edit после спорного Commit, ErrInvalid для
+// режима без готовой history/recovery, иначе nil; native проекцию создаёт caller.
 func (doc *Document) SetMode(mode Mode) error {
 	doc.mu.Lock()
 	defer doc.mu.Unlock()
@@ -166,6 +213,10 @@ func (doc *Document) SetMode(mode Mode) error {
 	return nil
 }
 
+// SetRecovery принимает проверенный state и обновляет статус защиты.
+// Edit не допускает NoRecovery/PreparingBase. Возвращает ErrCommitUncertain
+// при попытке скрыть ProtectionFailed после спорного Commit, ErrInvalid
+// при неверном состоянии, иначе nil; WAL Sync вызывающий подтверждает отдельно.
 func (doc *Document) SetRecovery(state RecoveryState) error {
 	doc.mu.Lock()
 	defer doc.mu.Unlock()
@@ -181,6 +232,10 @@ func (doc *Document) SetRecovery(state RecoveryState) error {
 
 // Apply публикует только уже подготовленный root. Формат является частью
 // его immutable метаданных; I/O и подготовка истории выполняются до этого шага.
+// Apply принимает expected текущей ревизии, ненулевой next подготовленного
+// root и его format. Возвращает stale/read-only/Busy/CommitUncertain/invalid/
+// overflow либо nil после смены root/format/revision и пересчёта dirty.
+// Повтор того же root с тем же format не создаёт новую ревизию.
 func (doc *Document) Apply(expected Revision, next RootID, format Format) error {
 	doc.mu.Lock()
 	defer doc.mu.Unlock()
@@ -213,6 +268,10 @@ func (doc *Document) Apply(expected Revision, next RootID, format Format) error 
 
 // MarkSaved принимает снимок именно сериализованной версии, а не текущего окна.
 // Поздние правки остаются dirty; старое подтверждение не сдвигает savepoint назад.
+// MarkSaved принимает saved той версии, байты которой полностью опубликованы
+// и Sync подтверждён. Возвращает ErrStale при другой привязке/невалидном формате/
+// нулевой, будущей или более старой save revision, иначе nil и новый savepoint.
+// Более поздние правки doc остаются dirty; сама запись здесь не выполняется.
 func (doc *Document) MarkSaved(saved DocumentSnapshot) error {
 	doc.mu.Lock()
 	defer doc.mu.Unlock()
@@ -221,6 +280,10 @@ func (doc *Document) MarkSaved(saved DocumentSnapshot) error {
 
 // BindSavedSource фиксирует Save As вместе с savepoint. Позднее завершение Save
 // прежнего пути не может объявить текущую привязку сохранённой.
+// BindSavedSource принимает expectedSource прежней привязки, ненулевой
+// newSource и saved опубликованной версии. Возвращает ErrInvalid для нулевого
+// нового ID, ErrStale при сменившейся привязке/savepoint, иначе nil и атомарно
+// обновляет savepoint/SourceID. Пользовательский файл здесь не открывается.
 func (doc *Document) BindSavedSource(expectedSource, newSource uint64, saved DocumentSnapshot) error {
 	doc.mu.Lock()
 	defer doc.mu.Unlock()
@@ -236,6 +299,9 @@ func (doc *Document) BindSavedSource(expectedSource, newSource uint64, saved Doc
 	doc.state.SourceID = newSource
 	return nil
 }
+
+// markSavedLocked проверяет привязку saved и монотонность savepoint под mu;
+// обновляет savedRoot/savedFormat/SaveRevision и вычисляет dirty текущей версии.
 func (doc *Document) markSavedLocked(saved DocumentSnapshot) error {
 	if saved.ID != doc.state.ID || saved.SourceID != doc.state.SourceID || saved.RootID == 0 || saved.Format.Validate() != nil ||
 		saved.Revision == 0 || saved.Revision > doc.state.Revision || saved.Revision < doc.state.SaveRevision {
@@ -249,6 +315,10 @@ func (doc *Document) markSavedLocked(saved DocumentSnapshot) error {
 
 // AdoptPreparedBase используется после проверенного clone/потоковой подготовки.
 // Смена источника адресации инвалидирует старые позиции, но не создаёт текстовую правку.
+// AdoptPreparedBase принимает expected прежней ревизии, проверенные ненулевые
+// root/history и mode EditFull/EditWindowed. Допустим только чистый Browse без
+// старой history и готовой защиты. Возвращает stale/Busy/CommitUncertain/invalid/
+// overflow либо nil после установки Protected и нового savepoint, без dirty-правки.
 func (doc *Document) AdoptPreparedBase(expected Revision, root RootID, history HistoryID, mode Mode) error {
 	doc.mu.Lock()
 	defer doc.mu.Unlock()
@@ -292,4 +362,29 @@ func RestoreDocument(state DocumentSnapshot, savedRoot RootID, savedFormat Forma
 	doc.savedRoot = savedRoot
 	doc.savedFormat = savedFormat
 	return doc, nil
+}
+
+// ObserveSource публикует новое наблюдаемое поколение SourceRoot без правки.
+// expected — текущая ревизия, next — новый ненулевой immutable root ID.
+// Возвращает ошибку stale/mode/overflow; разрешён только Browse без history/WAL.
+// Dirty остаётся false, save revision и saved root следуют внешнему источнику.
+func (doc *Document) ObserveSource(expected Revision, next RootID) error {
+	doc.mu.Lock()
+	defer doc.mu.Unlock()
+	if doc.state.Revision != expected {
+		return ErrStale
+	}
+	if doc.state.Mode != Browse || doc.state.HistoryID != 0 || doc.state.Dirty || doc.reservation != nil || doc.commitUncertain {
+		return ErrReadOnly
+	}
+	if next == 0 || next == doc.state.RootID {
+		return ErrInvalid
+	}
+	revision, err := expected.Next()
+	if err != nil {
+		return err
+	}
+	doc.state.RootID, doc.state.Revision, doc.state.SaveRevision = next, revision, revision
+	doc.savedRoot, doc.savedFormat = next, doc.state.Format
+	return nil
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 )
 
+// mountPath строго декодирует octal escapes mountinfo, отвергая NUL и оборванные последовательности.
 func mountPath(text string) (string, error) {
 	var out strings.Builder
 	for i := 0; i < len(text); i++ {
@@ -31,6 +32,8 @@ func mountPath(text string) (string, error) {
 	}
 	return out.String(), nil
 }
+
+// linuxMountType выбирает самый глубокий mount для того же device; это различает общий magic ext2/3/4.
 func linuxMountType(data []byte, path string, device uint64) (string, error) {
 	best := ""
 	filesystem := ""
@@ -65,6 +68,8 @@ func linuxMountType(data []byte, path string, device uint64) (string, error) {
 	}
 	return filesystem, nil
 }
+
+// sourceVolume классифицирует открытый том по fstatfs и при необходимости mountinfo, не по расширению пути.
 func sourceVolume(ctx context.Context, gate IOGate, file *nativeFile, path string, device uint64) (source.VolumeType, error) {
 	var stat unix.Statfs_t
 	err := gate.Do(ctx, IOCall{Kind: StatCall, Handle: file.token}, func() error { return unix.Fstatfs(file.fd, &stat) })

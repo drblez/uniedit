@@ -7,6 +7,8 @@ import (
 	"io"
 )
 
+// MetadataCopy описывает проверенную копию: Bytes — длина полных страниц,
+// TailIgnored — неперенесённый оборванный хвост, SHA256 — hash скопированных байтов.
 type MetadataCopy struct {
 	Bytes, TailIgnored uint64
 	SHA256             [32]byte

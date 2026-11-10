@@ -12,6 +12,10 @@ import (
 // один ID с разными kind/checksum не может считаться двумя допустимыми страницами.
 type PageKind byte
 
+// Виды защищённых страниц: TreePage — piece-узел, RootPage — голова root,
+// HistoryEntryPage — undo-запись, HistoryPage — голова истории, RedoPage —
+// redo-ссылка, StoreSealPage — descriptor raw store, CataloguePage — голова
+// каталога stores, CatalogueNodePage — AVL-узел этого каталога. Код 6 не занят.
 const (
 	TreePage          PageKind = 1
 	RootPage          PageKind = 2
@@ -23,14 +27,20 @@ const (
 	CatalogueNodePage PageKind = 9
 )
 
+// valid принимает только известные схемой виды страниц, включая пропуск кода 6.
 func (kind PageKind) valid() bool {
 	return kind >= TreePage && kind <= RedoPage || kind == StoreSealPage || kind == CataloguePage || kind == CatalogueNodePage
 }
 
+// RetainedPage связывает защищённую ссылку Ref и ожидаемый вид Kind
+// при обходе графа удерживаемых поколений.
 type RetainedPage struct {
 	Ref  PageRef
 	Kind PageKind
 }
+
+// CompactStats считает страницы: HighWater — исходная верхняя граница ID,
+// Copied — достижимые скопированные страницы, Discarded — исключённые страницы.
 type CompactStats struct{ HighWater, Copied, Discarded uint64 }
 
 // StoreSealResolver удерживает immutable raw store и возвращает его проверенный
@@ -200,6 +210,7 @@ func (s *PageStore) CompactPages(ctx context.Context, destination, marks PageBac
 	return stats, nil
 }
 
+// compactEdges проверяет страницу по её виду и передаёт сильные дочерние ссылки, сверяя raw store seals.
 func (s *PageStore) compactEdges(ctx context.Context, ref PageRef, kind PageKind, page [PageBytes]byte, child func(RetainedPage) error, stores StoreSealResolver) error {
 	add := func(r PageRef, k PageKind) error { return child(RetainedPage{Ref: r, Kind: k}) }
 	switch kind {

@@ -6,6 +6,9 @@ import (
 	"sync"
 )
 
+// Transaction хранит подготовленный after root для documentID/expected revision
+// и before-ссылки. Mutex защищает флаги Commit/Abort; сам root immutable.
+// Подготовка не меняет текущий документ и не является подтверждённой правкой.
 type Transaction struct {
 	mu                            sync.Mutex
 	documentID                    DocumentID
@@ -15,6 +18,10 @@ type Transaction struct {
 	committing, finished, aborted bool
 }
 
+// PrepareTransaction строит замену span в root потоком input под ctx
+// для document с ожидаемым текущим root. format задаёт итоговую сериализацию,
+// boundary проверяет разрезы внутри символов. Возвращает unpublished Transaction
+// либо ошибку права, версии, аргументов, I/O или отмены; историю не меняет.
 func PrepareTransaction(ctx context.Context, document *Document, root *Root, span DocRange, input PieceStream, format Format, boundary BoundaryCheck) (*Transaction, error) {
 	if ctx == nil || document == nil || root == nil {
 		return nil, ErrInvalid
@@ -37,8 +44,12 @@ func PrepareTransaction(ctx context.Context, document *Document, root *Root, spa
 	return &Transaction{documentID: state.ID, expected: state.Revision, before: root.ref, after: next}, nil
 }
 
+// Root возвращает заимствованный подготовленный root tx; до успешного
+// Commit он не является текущим root документа. Ownership PageStore не меняется.
 func (tx *Transaction) Root() *Root { return tx.after }
 
+// Abort запрещает последующую публикацию tx до durable Commit. После
+// подтверждения журналом отмена не откатывает публикацию и не удаляет страницы.
 func (tx *Transaction) Abort() { tx.mu.Lock(); defer tx.mu.Unlock(); tx.aborted = true }
 
 // Commit сначала готовит durable историю, затем одной короткой секцией публикует
@@ -46,12 +57,19 @@ func (tx *Transaction) Abort() { tx.mu.Lock(); defer tx.mu.Unlock(); tx.aborted 
 func (tx *Transaction) Commit(ctx context.Context, document *Document, history *History, group uint64) error {
 	return tx.commit(ctx, document, history, group, nil)
 }
+
+// CommitWithJournal публикует tx в document/history под ctx с undo group
+// после обязательного journal. Возвращает ошибку аргументов, версии, I/O,
+// отмены до подтверждения либо ErrCommitUncertain при неизвестном исходе.
+// После успешного journal публикация завершается даже при отменённом ctx.
 func (tx *Transaction) CommitWithJournal(ctx context.Context, document *Document, history *History, group uint64, journal CommitJournal) error {
 	if journal == nil {
 		return ErrInvalid
 	}
 	return tx.commit(ctx, document, history, group, journal)
 }
+
+// commit резервирует doc/history, готовит durable голову и публикует её только после подтверждения журнала.
 func (tx *Transaction) commit(ctx context.Context, document *Document, history *History, group uint64, journal CommitJournal) error {
 	if tx == nil || ctx == nil || document == nil || history == nil || history.store != tx.after.store {
 		return ErrInvalid
@@ -102,6 +120,7 @@ func (tx *Transaction) commit(ctx context.Context, document *Document, history *
 	return nil
 }
 
+// publishDocumentHistory атомарно меняет root/revision/format/dirty и голову истории при той же резервации.
 func publishDocumentHistory(ctx context.Context, document *Document, history *History, draft historyDraft, next *Root, owner *publicationReservation) error {
 	document.mu.Lock()
 	defer document.mu.Unlock()
@@ -130,24 +149,41 @@ func publishDocumentHistory(ctx context.Context, document *Document, history *Hi
 	return nil
 }
 
+// UndoDocument выполняет один Undo для document/history с ожидаемой expected
+// под ctx. Возвращает ошибку версии, права, пустой истории, I/O или отмены;
+// успех увеличивает revision и меняет dirty относительно savepoint. WAL не пишет.
 func UndoDocument(ctx context.Context, document *Document, history *History, expected Revision) error {
 	return stepDocument(ctx, document, history, expected, false, nil)
 }
+
+// RedoDocument выполняет один Redo для document/history с ожидаемой expected
+// под ctx. Возвращает ошибку версии, права, пустой redo-ветки, I/O или отмены;
+// успех увеличивает revision. Для защищённого сеанса нужен вариант WithJournal.
 func RedoDocument(ctx context.Context, document *Document, history *History, expected Revision) error {
 	return stepDocument(ctx, document, history, expected, true, nil)
 }
+
+// UndoDocumentWithJournal выполняет Undo document/history от expected
+// под ctx с обязательным journal. Возвращает ошибку проверки/I/O/отмены либо
+// ErrCommitUncertain; успешный WAL подтверждается до смены текущего root.
 func UndoDocumentWithJournal(ctx context.Context, document *Document, history *History, expected Revision, journal CommitJournal) error {
 	if journal == nil {
 		return ErrInvalid
 	}
 	return stepDocument(ctx, document, history, expected, false, journal)
 }
+
+// RedoDocumentWithJournal выполняет Redo document/history от expected
+// под ctx с обязательным journal. Возвращает ошибку проверки/I/O/отмены либо
+// ErrCommitUncertain; отмена после устойчивого journal не отменяет публикацию.
 func RedoDocumentWithJournal(ctx context.Context, document *Document, history *History, expected Revision, journal CommitJournal) error {
 	if journal == nil {
 		return ErrInvalid
 	}
 	return stepDocument(ctx, document, history, expected, true, journal)
 }
+
+// stepDocument резервирует общую историю, готовит Undo/Redo и подтверждает журнал до атомарной публикации.
 func stepDocument(ctx context.Context, document *Document, history *History, expected Revision, redo bool, journal CommitJournal) error {
 	if ctx == nil || document == nil || history == nil {
 		return ErrInvalid
@@ -173,6 +209,7 @@ func stepDocument(ctx context.Context, document *Document, history *History, exp
 	return publishDocumentHistory(publicationContext, document, history, draft, root, owner)
 }
 
+// balance выполняет immutable AVL-поворот вокруг piece, сохраняя порядок текста и агрегаты поддеревьев.
 func (r *Root) balance(ctx context.Context, left treeLink, piece Piece, right treeLink) (treeLink, error) {
 	if int(left.Height) > int(right.Height)+1 {
 		n, err := r.node(ctx, left)
@@ -229,6 +266,7 @@ func (r *Root) balance(ctx context.Context, left treeLink, piece Piece, right tr
 	return r.makeNode(ctx, left, piece, right)
 }
 
+// join объединяет AVL-поддеревья вокруг piece, спускаясь по большей высоте и копируя только путь.
 func (r *Root) join(ctx context.Context, left treeLink, piece Piece, right treeLink) (treeLink, error) {
 	if int(left.Height) > int(right.Height)+1 {
 		n, err := r.node(ctx, left)
@@ -255,6 +293,7 @@ func (r *Root) join(ctx context.Context, left treeLink, piece Piece, right treeL
 	return r.makeNode(ctx, left, piece, right)
 }
 
+// split делит дерево после count pieces, возвращая два сбалансированных immutable поддерева.
 func (r *Root) split(ctx context.Context, tree treeLink, count uint64) (treeLink, treeLink, error) {
 	if err := ctx.Err(); err != nil {
 		return treeLink{}, treeLink{}, err
@@ -288,6 +327,7 @@ func (r *Root) split(ctx context.Context, tree treeLink, count uint64) (treeLink
 	return left, b, err
 }
 
+// concat сшивает неперекрывающиеся последовательности, извлекая первый piece правого дерева как опору.
 func (r *Root) concat(ctx context.Context, left, right treeLink) (treeLink, error) {
 	if left.Ref.ID == 0 {
 		return right, nil
@@ -306,6 +346,7 @@ func (r *Root) concat(ctx context.Context, left, right treeLink) (treeLink, erro
 	return r.join(ctx, left, n.Piece, rest)
 }
 
+// splitPosition делит root по raw позиции; внутренний разрез требует доказанной границы символа.
 func (r *Root) splitPosition(ctx context.Context, pos DocPosition, boundary BoundaryCheck) (treeLink, treeLink, error) {
 	if pos.RootID != r.ID() {
 		return treeLink{}, treeLink{}, ErrStale

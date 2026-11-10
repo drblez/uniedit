@@ -14,6 +14,13 @@ import time
 
 
 def percentile(values: list[float], fraction: float) -> float:
+    """Вычисляет nearest-rank квантиль без интерполяции.
+
+    Args:
+        values: Непустые конечные неотрицательные пробы.
+        fraction: Квантиль в (0, 1].
+    Returns:
+        Элемент отсортированных проб; неверные данные дают ValueError."""
     if not values or not 0 < fraction <= 1 or any(not math.isfinite(v) or v < 0 for v in values):
         raise ValueError("Некорректные пробы задержки")
     ordered = sorted(values)
@@ -21,6 +28,12 @@ def percentile(values: list[float], fraction: float) -> float:
 
 
 def ui_summary(latencies_ms: list[float]) -> dict:
+    """Проверяет достаточность UI выборки.
+
+    Args:
+        latencies_ms: Минимум 100 фактических задержек в миллисекундах.
+    Returns:
+        Число проб, p95/max и исходные данные; неверная выборка даёт ValueError."""
     if len(latencies_ms) < 100:
         raise ValueError("Для UI p95 требуются минимум 100 фактических проб")
     return {"samples": len(latencies_ms), "p95_ms": percentile(latencies_ms, 0.95),
@@ -28,6 +41,13 @@ def ui_summary(latencies_ms: list[float]) -> dict:
 
 
 def descendants(root_pid: int, parents: dict[int, int]) -> set[int]:
+    """Выделяет процесс и его текущих потомков.
+
+    Args:
+        root_pid: Собственный процесс измеряемого приложения.
+        parents: Наблюдаемое отображение PID в PPID.
+    Returns:
+        Множество PID; отсутствующий root даёт ProcessLookupError."""
     if root_pid not in parents:
         raise ProcessLookupError(root_pid)
     found = {root_pid}
@@ -40,6 +60,13 @@ def descendants(root_pid: int, parents: dict[int, int]) -> set[int]:
 
 
 def linux_snapshot(root_pid: int, proc: Path = Path("/proc")) -> dict:
+    """Измеряет сумму RSS дерева через proc.
+
+    Args:
+        root_pid: Собственный GUI/test driver.
+        proc: Корень procfs либо синтетический fixture теста.
+    Returns:
+        rss_bytes и реально измеренные pids; отсутствие живого RSS не подменяется нулём."""
     parents = {}
     for directory in proc.iterdir():
         if not directory.name.isdecimal():
@@ -90,9 +117,16 @@ def linux_snapshot(root_pid: int, proc: Path = Path("/proc")) -> dict:
 
 
 def windows_snapshot(root_pid: int) -> dict:
+    """Измеряет рабочие наборы GUI и потомков Windows.
+
+    Args:
+        root_pid: Собственный корневой PID приложения.
+    Returns:
+        Сумма rss_bytes и pids; ошибки Win32 передаются вызывающему."""
     from ctypes import wintypes
 
     class Entry(ctypes.Structure):
+        """ABI PROCESSENTRY32W: идентичность/родитель процесса и поля Toolhelp32 snapshot."""
         _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD),
                     ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
                     ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
@@ -100,6 +134,7 @@ def windows_snapshot(root_pid: int) -> dict:
                     ("flags", wintypes.DWORD), ("exe", wintypes.WCHAR * 260)]
 
     class Counters(ctypes.Structure):
+        """ABI PROCESS_MEMORY_COUNTERS: working set и счётчики ОС в size_t байтах."""
         _fields_ = [("size", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
             (key, ctypes.c_size_t) for key in ("peak_rss", "rss", "peak_paged", "paged",
                                               "peak_nonpaged", "nonpaged", "pagefile", "peak_pagefile")
@@ -149,6 +184,12 @@ def windows_snapshot(root_pid: int) -> dict:
 
 
 def macos_snapshot(root_pid: int) -> dict:
+    """Измеряет дерево по ограниченному системному ps.
+
+    Args:
+        root_pid: Собственный GUI/test driver.
+    Returns:
+        Сумма rss_bytes и pids; ошибки ps/разбора не скрываются."""
     rows = subprocess.run(["ps", "-axo", "pid=,ppid=,rss="], check=True, capture_output=True,
                           text=True, timeout=2).stdout.splitlines()
     processes = {}
@@ -160,6 +201,12 @@ def macos_snapshot(root_pid: int) -> dict:
 
 
 def sample_tree(root_pid: int) -> dict:
+    """Выбирает native измеритель текущей ОС.
+
+    Args:
+        root_pid: Положительный собственный PID приложения.
+    Returns:
+        RSS snapshot; неподдержанная ОС даёт NotImplementedError."""
     if root_pid <= 0:
         raise ValueError("PID должен быть положительным")
     if sys.platform.startswith("linux"):
@@ -175,6 +222,7 @@ class RssSampler:
     """Владелец единственного потока измерения; stop ожидает его завершения."""
 
     def __init__(self, application_pid: int, interval_s: float = 0.02):
+        """Сохраняет PID и период 0.01–1 с, готовит один ещё не запущенный поток измерения."""
         if not 0.01 <= interval_s <= 1:
             raise ValueError("Период измерения должен быть 0.01–1 с")
         self.pid = application_pid
@@ -185,6 +233,7 @@ class RssSampler:
         self._thread = threading.Thread(target=self._collect, name="uniedit-rss-sampler")
 
     def _collect(self):
+        """Собирает пробы до stop/выхода root; первая ошибка измерения сохраняется как отказ профиля."""
         start = time.monotonic()
         while not self._stop.is_set():
             try:
@@ -197,10 +246,18 @@ class RssSampler:
             self._stop.wait(self.interval)
 
     def start(self):
+        """Запускает единственный поток RssSampler.
+
+        Returns:
+            self для явного последующего stop; повторный start запрещён Thread API."""
         self._thread.start()
         return self
 
     def stop(self) -> dict:
+        """Останавливает sampler и ожидает его поток не более 3 с.
+
+        Returns:
+            Полные raw пробы и peak_rss_bytes; отсутствие проб/ошибка/живой поток дают исключение."""
         self._stop.set()
         self._thread.join(timeout=3)
         if self._thread.is_alive():
@@ -213,5 +270,6 @@ class RssSampler:
 
 
 def environment() -> dict:
+    """Возвращает фактические ОС, архитектуру, Python и число CPU без данных пользователя."""
     return {"os": platform.platform(), "architecture": platform.machine(),
             "python": platform.python_version(), "logical_cpus": os.cpu_count()}

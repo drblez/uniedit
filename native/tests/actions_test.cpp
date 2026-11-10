@@ -14,6 +14,30 @@
 class ActionsTest final : public QObject {
     Q_OBJECT
   private slots:
+    /** Whole-root job запрещает новый producer; уже начатый edit нельзя
+     * молча потерять заморозкой. Freeze не трогает текст/Document/undo/binding. */
+    void inputAdmissionRejectsPendingEditAndKeepsDocument() {
+        std::vector<ue_event> events;uniedit::NativeEventChannel channel;
+        channel.sendEvent=[&](ue_event e){events.push_back(e);return UE_OK;};
+        channel.reserve=[](size_t){return UE_OK;};
+        channel.release=[](size_t){};
+        channel.publishReserved=channel.sendEvent;
+        uniedit::NativeController controller(channel);
+        auto cleanup=qScopeGuard([&]{for(auto &e:events)if(e.payload_handle)ue_payload_free(e.payload_handle);});
+        ue_request r{};ue_event reply{};r.kind=UE_CMD_CREATE_EDITOR;r.flags=UE_FULL;r.document_id=7;r.expected_revision=1;r.window_generation=1;r.arg0=11;
+        QCOMPARE(controller.execute(r,{},reply),UE_OK);r.view_handle=reply.view_handle;
+        ScintillaEditBase *editor=nullptr;for(auto *w:QApplication::topLevelWidgets())if(w->objectName()==QStringLiteral("uniedit-editor-%1").arg(r.view_handle))editor=qobject_cast<ScintillaEditBase *>(w);QVERIFY(editor);
+        r.kind=UE_CMD_BEGIN_PROJECTION;r.window_generation=2;r.arg1=1;QCOMPARE(controller.execute(r,{},reply),UE_OK);
+        r.kind=UE_CMD_APPEND_PROJECTION;r.flags=0;r.arg0=0;r.arg1=0;QCOMPARE(controller.execute(r,"a",reply),UE_OK);
+        r.kind=UE_CMD_FINISH_PROJECTION_STATE;r.arg0=1;QCOMPARE(controller.execute(r,QByteArray(32,0),reply),UE_OK);
+        const auto document=editor->send(SCI_GETDOCPOINTER);
+        r.kind=UE_CMD_INPUT_ADMISSION;r.arg0=0;QCOMPARE(controller.execute(r,{},reply),UE_OK);QCOMPARE(reply.arg0,uint64_t(1));
+        QTest::keyClick(editor,Qt::Key_X);QVERIFY(events.empty());QCOMPARE(editor->send(SCI_GETLENGTH),sptr_t(1));QCOMPARE(editor->send(SCI_GETDOCPOINTER),document);
+        r.arg0=2;QCOMPARE(controller.execute(r,{},reply),UE_INVALID);
+        r.arg0=1;QCOMPARE(controller.execute(r,{},reply),UE_OK);QCOMPARE(reply.arg0,uint64_t(0));
+        QTest::keyClick(editor,Qt::Key_X);QVERIFY(!events.empty());
+        r.arg0=0;QCOMPARE(controller.execute(r,{},reply),UE_BUSY);
+    }
     /** Подготовленная замена не создаёт второй видимый tab и закрывает старый handle. */
     void preparedReplacementKeepsOneTabAndInvalidatesOldHandle() {
         uniedit::MainWindow window([](ue_event) { return UE_OK; });

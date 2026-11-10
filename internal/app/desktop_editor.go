@@ -61,6 +61,9 @@ func (o *desktopOwner) stateDirectory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err = o.loadProfile(ctx); err != nil {
+		return err
+	}
 	return o.state.Sync(ctx)
 }
 
@@ -109,7 +112,13 @@ func (o *desktopOwner) prepareRecord(ctx context.Context, r *desktopRecord) (fai
 		}
 		select {
 		case job := <-o.browse:
-			if err := o.browsePage(ctx, r, input, job); err != nil {
+			var err error
+			if job.action == qt.SelectPositionAction {
+				err = o.selectBrowse(ctx, r, job)
+			} else {
+				err = o.browsePage(ctx, r, input, job)
+			}
+			if err != nil && !errors.Is(err, document.ErrStale) {
 				return err
 			}
 		default:
@@ -125,6 +134,9 @@ func (o *desktopOwner) prepareRecord(ctx context.Context, r *desktopRecord) (fai
 	}
 	editor, err := PrepareEditor(ctx, r.source.Document, base, RemoteEditStorage{Directory: o.state, Pool: o.pool}, options)
 	if err != nil {
+		return err
+	}
+	if err = adoptBrowseView(ctx, r, editor); err != nil {
 		return err
 	}
 	r.editor = editor
@@ -220,32 +232,55 @@ func (o *desktopOwner) tabMetadata(ctx context.Context, r *desktopRecord) error 
 	if r.pendingSave.ID != 0 {
 		title += " [сохранение требует проверки]"
 	}
+	if r.filterPending != nil {
+		title += " [фильтр устарел; полный документ]"
+	}
+	if r.filter != nil {
+		if r.filter.visible.Stats().Visible == 0 {
+			title += " [нет видимых строк]"
+		} else {
+			title += " [фильтр]"
+		}
+	}
 	mode := state.Mode
 	if r.pendingProjection {
 		mode = document.Browse
 		title += " [ожидание ресурсов]"
 	}
 	readonly := r.pendingProjection || r.editor == nil || state.Mode == document.Browse || r.source.Document.IsReadOnly()
-	payload, err := (qt.TabState{Styling: r.styleStatus, Title: title, Format: state.Format, Mode: mode, Dirty: state.Dirty, ReadOnly: readonly}).Payload()
+	line, column := r.browseCoordinates()
+	payload, err := (qt.TabState{Styling: r.styleStatus, Title: title, Format: state.Format, Mode: mode, Dirty: state.Dirty, ReadOnly: readonly, Line: line, Column: column}).Payload()
 	if err != nil {
 		return err
 	}
 	req := o.request(r, qt.SetTabStateCommand)
-	for _, a := range []uint64{qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction} {
+	for _, a := range []uint64{qt.JSONTreeAction, qt.XMLTreeAction, qt.StructureCursorAction, qt.XPathAction, qt.XMLValidateAction, qt.XMLTextAction, qt.XMLAttributesAction, qt.XMLFoldAction, qt.FoldBlockAction, qt.UnfoldAllAction, qt.JSONValidateAction, qt.JSONLValidateAction, qt.JSONKeysAction, qt.JSONValuesAction, qt.OnlyAction, qt.ContextAction, qt.ExcludeAction, qt.ResetFilterAction, qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction, qt.GoToLineAction} {
 		req.Arg0 |= 1 << a
 	}
+	if r.editor == nil && r.filter == nil {
+		req.Arg0 |= 1<<qt.FollowAction | 1<<qt.AutoScrollAction | 1<<qt.PrepareEditAction | 1<<qt.BuildIndexAction
+	}
+	if r.editor == nil {
+		req.Arg0 |= 1 << qt.PrepareEditAction
+	}
 	if r.pendingProjection {
-		req.Arg0 = 1 << qt.CloseTabAction
+		req.Arg0 = 1<<qt.CloseTabAction | 1<<qt.FindAction | 1<<qt.FindNextAction | 1<<qt.GoToLineAction
 	}
 	if !readonly {
-		for _, a := range []uint64{qt.UndoAction, qt.RedoAction, qt.SaveAction, qt.SaveAsAction, qt.CutAction, qt.PasteAction, qt.ReplaceAction} {
+		for _, a := range []uint64{qt.XMLFormatAction, qt.JSONFormatAction, qt.JSONLFormatAction, qt.UndoAction, qt.RedoAction, qt.SaveAction, qt.SaveAsAction, qt.CutAction, qt.PasteAction, qt.ReplaceAction} {
 			req.Arg0 |= 1 << a
 		}
 	}
 	if _, err = o.client.Call(ctx, req, payload); err != nil {
 		return err
 	}
-	return nil
+	if err = o.navigationMetadata(ctx, r); err != nil {
+		return err
+	}
+	if err = o.browseMetadata(ctx, r); err != nil {
+		return err
+	}
+	return o.publishGutterRows(ctx, r)
 }
 
 // tabState обновляет метаданные и право нового ввода после завершённой проекции.
@@ -356,10 +391,19 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 			span = logical.Selection.Range
 			err = nil
 		}
+		if err == nil {
+			err = o.validateFilterEdit(ctx, r, span)
+		}
 		edit := &desktopEdit{sequence: f.Event.Arg0, origin: f.Event.Arg1, failure: err}
 		r.edit = edit
 		if err == nil {
-			edit.proposal, edit.failure = r.editor.BeginEdit(ctx, document.Revision(job.revision), span, f.GroupID)
+			// Native seq локален для пересоздаваемого view. Группу общей истории
+			// выбирает Go metadata, иначе первый ввод после фильтра склеится со старым.
+			group, groupErr := r.editor.History.NextGroupID(ctx)
+			edit.failure = groupErr
+			if groupErr == nil {
+				edit.proposal, edit.failure = r.editor.BeginEdit(ctx, document.Revision(job.revision), span, group)
+			}
 		}
 		return DesktopEvent{Kind: "EditPending", DocumentID: logical.DocumentID}, nil
 	}
@@ -466,7 +510,82 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 }
 
 // action выполняет действия целого root, а native служит только проекцией.
-func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent, error) {
+func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event DesktopEvent, failure error) {
+	if job.action == qt.ProfileAction {
+		return DesktopEvent{Kind: "ProfileApplied", DocumentID: document.DocumentID(job.document)}, o.profileAction(ctx)
+	}
+	if job.structureRequest != nil {
+		return o.structureRequest(ctx, *job.structureRequest)
+	}
+	if job.action == qt.JSONTreeAction || job.action == qt.XMLTreeAction || job.action == qt.StructureCursorAction || job.action == qt.XPathAction {
+		r := o.records[document.DocumentID(job.document)]
+		if r == nil {
+			return DesktopEvent{}, ErrInvalid
+		}
+		return o.structureAction(ctx, r, job.action)
+	}
+	if job.action == desktopExecuteLineCommands {
+		return o.executeLineInput(ctx, job)
+	}
+	if job.action == qt.LineCommandsAction {
+		ack, err := o.client.Call(ctx, qt.Request{Kind: qt.LineToggleCommand}, nil)
+		if err == nil {
+			o.lineGutter = ack.Arg0 == 1
+			id := o.active
+			if job.document != 0 {
+				id = document.DocumentID(job.document)
+			}
+			if r := o.records[id]; r != nil {
+				o.active = id
+				r.gutterGeneration = 0
+				err = o.publishGutterRows(ctx, r)
+			}
+		}
+		return DesktopEvent{Kind: "LineCommandsVisibility", DocumentID: document.DocumentID(job.document)}, err
+	}
+	if job.action == desktopExecuteCommand {
+		return o.executeCommandInput(ctx, job)
+	}
+	if job.action == qt.CommandAction {
+		_, err := o.client.Call(ctx, qt.Request{Kind: qt.CommandToggleCommand}, nil)
+		return DesktopEvent{Kind: "CommandVisibility", DocumentID: document.DocumentID(job.document)}, err
+	}
+
+	if job.action == desktopIndexTick {
+		return o.indexTick(ctx)
+	}
+	if job.action == desktopFollowTick {
+		return DesktopEvent{Kind: "FollowTick"}, o.followTick(ctx)
+	}
+	if job.exportFallback != nil {
+		text := "Недостаточно ресурсов для полного буфера обмена. Экспортировать те же результаты в UTF-8 файл?"
+		if job.exportFallback.conflictOffer {
+			text = "Файл назначения уже существует. Экспортировать те же результаты в другой файл? Прежний временный вывод сохранён в списке незавершённых экспортов."
+		}
+		choice, _, err := o.prompt(ctx, nil, 4, text)
+		if err == nil && choice == 1 {
+			err = o.promptResultExport(ctx, *job.exportFallback)
+		}
+		return DesktopEvent{Kind: "ExportOffered"}, err
+	}
+	if job.resultRequest != nil {
+		if job.resultRequest.Action == qt.ResultsFilterAction {
+			return DesktopEvent{Kind: "DerivedQueued", ResultSetID: job.resultRequest.ID}, o.deriveResultAction(ctx, *job.resultRequest)
+		}
+		if job.resultRequest.Action == qt.ResultsNeighboursAction {
+			return DesktopEvent{Kind: "ResultContext", ResultSetID: job.resultRequest.ID}, o.resultNeighbours(ctx, *job.resultRequest)
+		}
+		if job.resultRequest.Action == qt.ResultsRepeatAction {
+			return DesktopEvent{Kind: "SearchStarted"}, o.repeatSearch(ctx, *job.resultRequest)
+		}
+		if job.resultRequest.Action == qt.ResultsNavigateAction {
+			return o.navigateResult(ctx, *job.resultRequest)
+		}
+		if job.resultRequest.Action >= qt.ResultsExportAllAction && job.resultRequest.Action <= qt.ResultsCopyRangeAction {
+			return DesktopEvent{Kind: "ExportQueued", ResultSetID: job.resultRequest.ID}, o.resultExportAction(ctx, *job.resultRequest)
+		}
+		return DesktopEvent{}, ErrInvalid
+	}
 	if job.action == desktopStyleStatus {
 		styled := job.style
 		r := o.records[document.DocumentID(styled.binding.DocumentID)]
@@ -506,6 +625,9 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 	if job.action == desktopInitialize {
 		return o.initializeSession(ctx)
 	}
+	if job.action == qt.ExportRecoveryAction {
+		return DesktopEvent{Kind: "ExportRecovery"}, o.offerExportRecovery(ctx)
+	}
 	if job.action == qt.OpenEncodingAction {
 		choice, _, err := o.prompt(ctx, nil, 5, "Выберите кодировку открываемых файлов")
 		if err != nil {
@@ -526,6 +648,16 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 	if job.action == qt.CloseAction {
 		return o.closeAll(ctx)
 	}
+	if job.action == qt.FindFilesAction {
+		r := o.records[document.DocumentID(job.document)]
+		if r != nil {
+			if r.handle != job.view || r.revision != job.revision || r.generation != job.generation {
+				return DesktopEvent{}, document.ErrStale
+			}
+			o.active = document.DocumentID(job.document)
+		}
+		return DesktopEvent{Kind: "SearchStarted"}, o.fullSearchAction(ctx, r, job.action)
+	}
 	if job.action == qt.CancelAction && job.document == 0 {
 		job.document = uint64(o.active)
 		if active := o.records[o.active]; active != nil {
@@ -540,6 +672,9 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 	}
 	if job.action == qt.CancelAction {
 		if r.editor == nil || r.pendingProjection {
+			if err := o.stopIndex(ctx, r); err != nil {
+				return DesktopEvent{}, err
+			}
 			return DesktopEvent{Kind: "Cancelled"}, nil
 		}
 		sequence := r.seq + 1
@@ -572,20 +707,88 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 	if job.action != qt.SaveAction && job.action != qt.SaveAsAction && (job.revision != r.revision || job.generation != r.generation) {
 		return DesktopEvent{}, document.ErrStale
 	}
+	if job.action >= qt.XMLValidateAction && job.action <= qt.XMLFoldAction {
+		return o.xmlAction(ctx, r, job.action)
+	}
+	if job.action >= qt.JSONValidateAction && job.action <= qt.UnfoldAllAction {
+		return o.jsonAction(ctx, r, job.action)
+	}
+	if job.action >= qt.OnlyAction && job.action <= qt.ResetFilterAction {
+		err := o.filterAction(ctx, r, job.action)
+		event := DesktopEvent{Kind: "FilterApplied", DocumentID: r.source.Document.Snapshot().ID}
+		if r.filter != nil {
+			event.SearchRows = r.filter.visible.Stats().Visible
+		}
+		return event, err
+	}
+	if r.filter != nil && (job.action == qt.NavigateAction || job.action == qt.NextPageAction || job.action == qt.PreviousPageAction || job.action == qt.SeekAction || job.action == qt.GoToLineAction) {
+		err := o.filterNavigation(ctx, r, job)
+		return DesktopEvent{Kind: "Action", DocumentID: r.source.Document.Snapshot().ID}, err
+	}
 	if job.action == qt.CloseTabAction {
 		return o.closeDocument(ctx, job)
 	}
+	if r.filter != nil && r.editor == nil && job.action == qt.PrepareEditAction {
+		return o.filterPrepareEdit(ctx, r, job)
+	}
+	if job.action == qt.FollowAction || job.action == qt.AutoScrollAction || job.action == qt.PrepareEditAction || job.action == qt.BuildIndexAction {
+		return o.browseAction(ctx, r, job)
+	}
 	if r.editor == nil || r.pendingProjection {
-		if job.action == qt.NextPageAction || job.action == qt.PreviousPageAction {
+		if r.filter != nil && job.action == qt.SelectAllAction {
+			state := r.source.View.Snapshot()
+			preamble, err := source.Preamble(r.source.Document.Snapshot().Format)
+			if err != nil {
+				return DesktopEvent{}, err
+			}
+			size := r.source.Source.Version.Size - uint64(len(preamble))
+			if r.source.ReadableBytes.Known {
+				size = r.source.ReadableBytes.Value
+			}
+			state.Selection = view.Selection{Active: size != 0, Range: document.DocRange{Start: document.DocPosition{RootID: r.root, PieceID: 1}, End: document.DocPosition{RootID: r.root, PieceID: 1, Offset: size}}}
+			state.Cursor = state.Selection.Range.End
+			if err = r.source.View.Apply(state.Revision, state); err != nil {
+				return DesktopEvent{}, err
+			}
+			return DesktopEvent{Kind: "Action", DocumentID: state.DocumentID}, o.restoreBrowseSelection(ctx, r)
+		}
+		if job.action == qt.SelectPositionAction {
+			err := o.selectBrowse(ctx, r, job)
+			return DesktopEvent{Kind: "Action", DocumentID: r.source.Document.Snapshot().ID}, err
+		}
+		if job.action == qt.CopyAction {
+			err := o.copySelection(ctx, r)
+			var native *qt.Error
+			if errors.Is(err, worker.ErrNoMemory) || errors.As(err, &native) && native.Status == qt.Resource {
+				err = o.exportSelection(ctx, r)
+			}
+			if errors.Is(err, errClipboardExported) {
+				err = nil
+			}
+			return DesktopEvent{Kind: "Action", DocumentID: r.source.Document.Snapshot().ID}, err
+		}
+		if job.action == qt.HighlightAction {
+			o.tryStyling(ctx, r, true)
+			return DesktopEvent{Kind: "Action", DocumentID: r.source.Document.Snapshot().ID}, o.tabMetadata(ctx, r)
+		}
+		if job.action == qt.FindAction || job.action == qt.FindNextAction {
+			o.active = r.source.Document.Snapshot().ID
+			return DesktopEvent{Kind: "SearchStarted"}, o.fullSearchAction(ctx, r, job.action)
+		}
+		if job.action == qt.NextPageAction || job.action == qt.PreviousPageAction || job.action == qt.NavigateAction || job.action == qt.SeekAction || job.action == qt.GoToLineAction || job.action == qt.SelectAllAction {
 			file, err := o.pool.OpenSource(ctx, worker.ViewportRole, r.source.Source.CanonicalPath, []worker.ResourceKey{{Generation: 1}})
 			if file != nil {
-				defer file.Close(ctx)
+				defer func() { failure = errors.Join(failure, o.closeSource(ctx, file)) }()
 			}
 			if err != nil {
 				return DesktopEvent{}, err
 			}
 			err = o.browsePage(ctx, r, file, job)
-			return DesktopEvent{Kind: "Browsed", DocumentID: r.source.Document.Snapshot().ID}, err
+			kind := "Browsed"
+			if job.action == qt.SelectAllAction {
+				kind = "Action"
+			}
+			return DesktopEvent{Kind: kind, DocumentID: r.source.Document.Snapshot().ID}, err
 		}
 		return DesktopEvent{}, document.ErrReadOnly
 	}
@@ -593,13 +796,31 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 	if job.action == qt.NavigateAction && r.editor.View.Snapshot().Selection.Active && job.snapshot != nil && job.snapshot.Serial <= r.serial+1 {
 		r.serial = job.snapshot.Serial
 		job.snapshot = nil
+	} else if job.action == qt.SeekAction && !r.full && r.page != nil {
+		if _, visible := pageLocal(r.page, r.editor.View.Snapshot().Cursor); visible {
+			if err := o.capture(ctx, r, job.snapshot); err != nil {
+				return DesktopEvent{}, err
+			}
+		}
 	} else if job.action != qt.SaveAction && job.action != qt.SaveAsAction {
 		if err := o.capture(ctx, r, job.snapshot); err != nil {
 			return DesktopEvent{}, err
 		}
 	}
+	if r.filter != nil && (job.action == qt.PasteAction || job.action == qt.CutAction) {
+		logical := r.editor.View.Snapshot()
+		span := document.DocRange{Start: logical.Cursor, End: logical.Cursor}
+		if logical.Selection.Active {
+			span = logical.Selection.Range
+		}
+		if err := o.validateFilterEdit(ctx, r, span); err != nil {
+			return DesktopEvent{}, err
+		}
+	}
 	var err error
 	switch job.action {
+	case qt.GoToLineAction, qt.SeekAction:
+		err = o.editorSeek(ctx, r, job)
 	case qt.SelectAllAction:
 		_, err = r.editor.SelectAll(ctx)
 		if err == nil {
@@ -607,7 +828,8 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 		}
 	case qt.CopyAction, qt.CutAction:
 		err = o.copySelection(ctx, r)
-		if errors.Is(err, worker.ErrNoMemory) {
+		var native *qt.Error
+		if errors.Is(err, worker.ErrNoMemory) || errors.As(err, &native) && native.Status == qt.Resource {
 			err = o.exportSelection(ctx, r)
 		}
 		if errors.Is(err, errClipboardExported) {
@@ -617,7 +839,11 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 		if err == nil && job.action == qt.CutAction {
 			state := r.editor.View.Snapshot()
 			if state.Selection.Active {
-				err = r.editor.Replace(ctx, state.Revision, state.Selection.Range, o.operation, nil)
+				var group uint64
+				group, err = r.editor.History.NextGroupID(ctx)
+				if err == nil {
+					err = r.editor.Replace(ctx, state.Revision, state.Selection.Range, group, nil)
+				}
 				if err == nil {
 					err = o.project(ctx, r)
 				}
@@ -674,8 +900,10 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 		// Навигация не меняет dirty/capabilities. Finish уже атомарно вернул
 		// разрешение ввода после допуска нового окна.
 		return DesktopEvent{Kind: "Action", DocumentID: after.ID, Mode: after.Mode}, err
-	case qt.FindAction, qt.FindNextAction, qt.ReplaceAction:
-		err = o.findAction(ctx, r, job.action)
+	case qt.FindAction, qt.FindNextAction:
+		err = o.fullSearchAction(ctx, r, job.action)
+	case qt.ReplaceAction:
+		err = o.replaceQueryAction(ctx, r)
 	default:
 		err = ErrInvalid
 	}
@@ -691,17 +919,12 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (DesktopEvent
 
 // copySelection допускает полный clipboard только после оценки UTF-16 draft и его peak.
 func (o *desktopOwner) copySelection(ctx context.Context, r *desktopRecord) (failure error) {
-	state := r.editor.View.Snapshot()
-	if !state.Selection.Active {
-		return nil
-	}
-	span := state.Selection.Range
-	var length uint64
-	if err := r.editor.StreamUTF8(ctx, span, func(data []byte) error {
-		var err error
-		length, err = document.Add64(length, uint64(len(data)))
+	stream, selected, err := o.selectionStream(r)
+	if err != nil || !selected {
 		return err
-	}); err != nil {
+	}
+	length, err := view.MeasureCopy(ctx, stream)
+	if err != nil {
 		return err
 	}
 	if length > math.MaxInt64/4 {
@@ -735,7 +958,7 @@ func (o *desktopOwner) copySelection(ctx context.Context, r *desktopRecord) (fai
 		}
 	}()
 	var offset uint64
-	if err = r.editor.StreamUTF8(ctx, span, func(data []byte) error {
+	if err = stream(ctx, func(data []byte) error {
 		req := o.request(r, qt.ClipboardChunkCommand)
 		req.Arg0 = offset
 		req.Arg1 = o.operation

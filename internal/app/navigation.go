@@ -35,10 +35,9 @@ func (e *Editor) rawRunes(ctx context.Context, start, end uint64, emit func(line
 		return err
 	}
 	return source.ReadRootRunes(ctx, p, document.DocRange{Start: a, End: b}, e.Resolver(), func(r source.RootRune) error {
-		count, err := source.EncodedRuneBytes(e.Root.Format().Encoding, r.Value)
-		if err != nil {
-			return err
-		}
+		// Каждый piece может иметь собственную кодировку (например UTF-8 add
+		// рядом с UTF-16 base); формат сохранения root не определяет raw длину.
+		count := r.Range.End.Offset - r.Range.Start.Offset
 		point := lineRune{value: r.Value, start: raw, end: raw + count}
 		raw += count
 		return emit(point)

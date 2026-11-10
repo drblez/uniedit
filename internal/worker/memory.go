@@ -10,10 +10,17 @@ import (
 	"time"
 )
 
+// RequestMemory запрашивает измерение GUI и четырёх физических worker PID.
+// ctx задаёт отмену, operationID должен быть ненулевым. Возвращает State ticket
+// для приёма измерения либо ошибку готовности/протокола/очереди; сам не резервирует
+// память. До запроса снимает кредиты owners с подтверждённым поздним Wait.
 func (p *Pool) RequestMemory(ctx context.Context, operationID uint64) (PoolTicket, error) {
 	if operationID == 0 {
 		return PoolTicket{}, ErrProtocol
 	}
+	// Поздний Wait мог подтвердить выход quarantined owner между измерениями.
+	// Его прежний кредит снимается до следующего решения governor о RAM.
+	p.CollectExitedAdmissions()
 	snapshots := p.Snapshots()
 	pids := []int{os.Getpid()}
 	for _, snapshot := range snapshots {
@@ -29,6 +36,10 @@ func (p *Pool) RequestMemory(ctx context.Context, operationID uint64) (PoolTicke
 	return p.Submit(ctx, StateRole, []ResourceKey{{Known: true, Generation: 1, SystemMetadata: true}}, Frame{Header: Header{Kind: StartMessage, OperationID: operationID, Command: string(platform.MemoryCommand)}, Payload: payload})
 }
 
+// AcceptMeasurement проверяет result завершённого MemoryCommand относительно
+// текущего времени now и MaxSnapshotAge. Возвращает ошибку транспорта/протокола/
+// устаревшего снимка, иначе nil после обновления governor. Снимок обязан включать
+// ровно пять процессов; время измеряется от StartedAt, а не от получения ответа.
 func (g *MemoryGovernor) AcceptMeasurement(result CallResult, now time.Time) error {
 	if result.Err != nil {
 		return result.Err

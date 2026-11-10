@@ -5,23 +5,33 @@ import (
 	"errors"
 	"fmt"
 	"git.drblez.ru/drblez/uniedit/internal/diagnostics"
+	"git.drblez.ru/drblez/uniedit/internal/platform"
 	"io"
 	"sync"
 	"time"
 )
 
+// ErrIOStalled — выход владельца I/O не подтверждён.
 var ErrIOStalled = errors.New("выход владельца I/O не подтверждён")
 
+// RemoteError содержит allowlist Code и числовые OperationID/RequestID.
+// Error проверяет Code перед выводом; native/user строки сюда не копируются.
 type RemoteError struct {
 	Code                   string
 	OperationID, RequestID uint64
 }
 
+// ProcessError скрывает исходную cause запуска/pipe, сохраняя errors.Is через Unwrap.
 type ProcessError struct{ cause error }
 
+// Error возвращает фиксированное безопасное сообщение запуска/транспорта.
+// Исходная причина и её потенциальные пути в строку не включаются.
 func (e *ProcessError) Error() string {
 	return "ошибка транспорта или запуска worker"
 }
+
+// Unwrap возвращает сохранённую исходную причину для errors.Is/As.
+// Полученную ошибку нельзя сериализовать в журнал без фильтрации чувствительных данных.
 func (e *ProcessError) Unwrap() error {
 	if e == nil {
 		return nil
@@ -29,6 +39,9 @@ func (e *ProcessError) Unwrap() error {
 	return e.cause
 }
 
+// Error возвращает allowlist Code и числовые operation/request IDs;
+// неизвестный/пустой Code заменяется InternalFailure, nil receiver — фиксированной
+// ошибкой. Исходный текст child/путь/поисковый запрос не сериализуется.
 func (e *RemoteError) Error() string {
 	if e == nil {
 		return "ошибка worker"
@@ -40,26 +53,45 @@ func (e *RemoteError) Error() string {
 	return fmt.Sprintf("worker %s (operation=%d request=%d)", code, e.OperationID, e.RequestID)
 }
 
+// CallResult содержит owned terminal Frame, Err и отдельное IO evidence.
+// Nil Err подтверждает RPC, не закрытие physical owner; публикация может быть
+// подтверждена даже вместе с ошибкой и учитывается по IO/Frame совместно.
 type CallResult struct {
 	Frame Frame
 	Err   error
 	IO    IOSnapshot
 }
+
+// Future владеет bounded events/result каналами одного запроса; complete
+// публикует terminal ровно один раз и закрывает каналы. Caller drain-ит
+// events и получает один result, не создавая неограниченный массив результата.
 type Future struct {
 	complete sync.Once
 	events   chan Frame
 	result   chan CallResult
 }
 
-func (f *Future) Events() <-chan Frame      { return f.events }
+// Events возвращает заимствованный receive-only bounded канал Frame событий.
+// Caller потребляет его для backpressure до закрытия; payload каждой порции
+// принадлежит получателю. Закрытие не заменяет проверку Result/physical Wait.
+func (f *Future) Events() <-chan Frame { return f.events }
+
+// Result возвращает receive-only канал ровно одного CallResult с последующим
+// закрытием. Caller проверяет Frame/Err/IO совместно; повторное чтение закрытого
+// канала не является новым успешным результатом. События нужно drain-ить отдельно.
 func (f *Future) Result() <-chan CallResult { return f.result }
 
+// pendingCall сохраняет ctx, owned frame/payload, future и копию resources
+// принятого запроса до исполнения либо подтверждённого отказа очереди.
 type pendingCall struct {
 	ctx       context.Context
 	frame     Frame
 	future    *Future
 	resources []ResourceKey
 }
+
+// processEvent передаёт reader/writer успешного Start, terminal err Wait
+// либо unconfirmed panic. started и unconfirmed не являются доказательством Exit.
 type processEvent struct {
 	reader      io.ReadCloser
 	writer      io.WriteCloser
@@ -67,6 +99,11 @@ type processEvent struct {
 	started     bool
 	unconfirmed bool
 }
+
+// SupervisorSnapshot содержит Role/PID, Ready handshake, Alive ownership и
+// Stalled неподтверждённого выхода. Queue — pending count, IO — evidence,
+// WaitConfirmed — физическое завершение, Resources — отдельная копия удержанных
+// keys. Ни сигнал Kill, ни отсутствие ответа не подменяют WaitConfirmed.
 type SupervisorSnapshot struct {
 	Role                  Role
 	PID                   int
@@ -93,9 +130,16 @@ type Supervisor struct {
 	admit    func([]ResourceKey) error
 }
 
+// NewSupervisor принимает role, заимствованную factory нового ChildProcess
+// и checked policy. Возвращает owned Supervisor либо ErrInvalidBudget/ErrBusy.
+// Успех запускает actor и startup/Hello асинхронно; caller обязан Stop/Wait.
+// Глобальный role slot удерживается до фактического выхода и завершения pipe owners.
 func NewSupervisor(role Role, factory ProcessFactory, policy IOPolicy) (*Supervisor, error) {
 	return newSupervisor(role, factory, policy, nil)
 }
+
+// newSupervisor резервирует global role slot, создаёт bounded request queue
+// и actor с необязательной повторной проверкой resources через admit.
 func newSupervisor(role Role, factory ProcessFactory, policy IOPolicy, admit func([]ResourceKey) error) (*Supervisor, error) {
 	if !validRole(role) || factory == nil || policy.Validate() != nil {
 		return nil, ErrInvalidBudget
@@ -107,9 +151,17 @@ func newSupervisor(role Role, factory ProcessFactory, policy IOPolicy, admit fun
 	go s.run()
 	return s, nil
 }
+
+// Submit принимает ctx и валидный Start/ReadViewport frame точной роли,
+// с ненулевыми operation/request IDs и payload≤256 КиБ. Возвращает owned Future
+// либо protocol/cancel/queue/stalled ошибку. Payload копируется до enqueue;
+// принятый запрос требует drain и терминального исхода, срок общего поиска не вводится.
 func (s *Supervisor) Submit(ctx context.Context, frame Frame) (*Future, error) {
 	return s.submit(ctx, frame, []ResourceKey{{Generation: 1}})
 }
+
+// submit валидирует запрос, копирует payload/resources и неблокирующе
+// принимает его в bounded queue, сохраняя единственный физический owner.
 func (s *Supervisor) submit(ctx context.Context, frame Frame, resources []ResourceKey) (*Future, error) {
 	if ctx == nil || frame.Header.Validate() != nil || frame.Header.Role != s.role || (frame.Header.Kind != StartMessage && frame.Header.Kind != ReadViewportMessage) || len(frame.Payload) > MaxPayloadBytes {
 		return nil, ErrProtocol
@@ -136,6 +188,10 @@ func (s *Supervisor) submit(ctx context.Context, frame Frame, resources []Resour
 		return nil, ErrBusy
 	}
 }
+
+// Snapshot возвращает копию состояния и отдельный slice Resources под mutex.
+// Queue измеряется в принятых запросах, PID/Ready/Alive/WaitConfirmed независимы;
+// получение снимка не ждёт файл/процесс и не освобождает ресурс.
 func (s *Supervisor) Snapshot() SupervisorSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -144,7 +200,16 @@ func (s *Supervisor) Snapshot() SupervisorSnapshot {
 	snapshot.Queue = len(s.requests)
 	return snapshot
 }
+
+// Stop однократно закрывает управляющий stop канал и запрещает новые запросы.
+// Не возвращает результата и не выполняет Wait синхронно; actor сам соблюдает
+// Cancel/Kill grace и держит done открытым, пока физический выход не подтверждён.
 func (s *Supervisor) Stop() { s.stopOnce.Do(func() { close(s.stop) }) }
+
+// Wait принимает обязательный ctx ожидания и возвращает nil после закрытия
+// done, ошибку контекста либо ErrIOStalled при неподтверждённом зависшем owner.
+// Wait не запрашивает Stop сам и не утверждает успех пользовательского задания.
+// До фактического завершения нельзя освобождать physical slot/закреплённые файлы.
 func (s *Supervisor) Wait(ctx context.Context) error {
 	if ctx == nil {
 		return ErrProtocol
@@ -164,11 +229,15 @@ func (s *Supervisor) Wait(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
+
+// setState выполняет короткое обновление snapshot под mu без файловых вызовов.
 func (s *Supervisor) setState(change func(*SupervisorSnapshot)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change(&s.snapshot)
 }
+
+// finishCall однократно публикует терминальный result и закрывает оба канала Future.
 func finishCall(call *pendingCall, result CallResult) {
 	if call == nil {
 		return
@@ -176,6 +245,10 @@ func finishCall(call *pendingCall, result CallResult) {
 	call.future.complete.Do(func() { call.future.result <- result; close(call.future.result); close(call.future.events) })
 }
 
+// run владеет actor состоянием, отдельными Start/Wait и pipe goroutines.
+// Watchdog остаётся работоспособным при output backpressure и блокирующем I/O.
+// Cancel/Kill не закрывают done до physical Wait и завершения pipe owners;
+// panic также сохраняет global slot и спорные resource/publication evidence.
 func (s *Supervisor) run() {
 	var process ChildProcess
 	var processEvents chan processEvent
@@ -292,6 +365,9 @@ func (s *Supervisor) run() {
 	// только проверенное permit/EndIO evidence одной capability, без RAM журнала.
 	var saveHandle, saveOperation uint64
 	var saveEvidence IOSnapshot
+	// Экспорт имеет отдельный operation/capability scope в Bulk процессе.
+	var exportHandle, exportOperation uint64
+	var exportEvidence IOSnapshot
 	fileResources := make(map[uint64][]ResourceKey)
 	updateResources := func() {
 		set := make(map[ResourceKey]bool)
@@ -402,7 +478,13 @@ func (s *Supervisor) run() {
 			monitor, _ = NewIOMonitor(s.policy)
 			_ = monitor.Start(call.frame.Header.OperationID, call.frame.Header.RequestID, time.Now())
 			if s.role == StateRole && IsSaveCommand(call.frame.Header.Command) && call.frame.Header.Command != SaveOpenCommand && call.frame.Header.Handle == saveHandle && call.frame.Header.OperationID == saveOperation && saveHandle != 0 {
-				if err := monitor.carrySavePublication(saveEvidence); err != nil {
+				if err := monitor.carryOwnedPublication(saveEvidence); err != nil {
+					finishActive(CallResult{Err: err})
+					continue
+				}
+			}
+			if s.role == BulkRole && IsExportCommand(call.frame.Header.Command) && call.frame.Header.Command != ExportOpenCommand && call.frame.Header.Handle == exportHandle && call.frame.Header.OperationID == exportOperation && exportHandle != 0 {
+				if err := monitor.carryOwnedPublication(exportEvidence); err != nil {
 					finishActive(CallResult{Err: err})
 					continue
 				}
@@ -622,7 +704,7 @@ func (s *Supervisor) run() {
 				if frame.Header.Kind == BeginIOMessage {
 					err = monitor.Begin(frame.Header.OperationID, frame.Header.RequestID, frame.Header.StepID, frame.Header.IOKind, frame.Header.Publishing, now)
 				} else {
-					err = monitor.BeginRegexp(frame.Header.OperationID, frame.Header.RequestID, frame.Header.StepID, now)
+					err = monitor.BeginRegexpBudget(frame.Header.OperationID, frame.Header.RequestID, frame.Header.StepID, now, time.Duration(active.frame.Header.RegexpBudgetNanos))
 				}
 				if err != nil {
 					stopping = true
@@ -653,6 +735,8 @@ func (s *Supervisor) run() {
 					requestCancel(now)
 				} else if s.role == StateRole && IsSaveCommand(active.frame.Header.Command) && active.frame.Header.Handle == saveHandle && frame.Header.OperationID == saveOperation && saveHandle != 0 {
 					saveEvidence = monitor.Snapshot()
+				} else if s.role == BulkRole && IsExportCommand(active.frame.Header.Command) && active.frame.Header.Handle == exportHandle && frame.Header.OperationID == exportOperation && exportHandle != 0 {
+					exportEvidence = monitor.Snapshot()
 				}
 				if frame.Header.Kind == EndIOMessage && frame.Header.IOKind == "Close" && frame.Header.Code != "" {
 					abortCause = &RemoteError{Code: "IOFailure", OperationID: frame.Header.OperationID, RequestID: frame.Header.RequestID}
@@ -682,9 +766,49 @@ func (s *Supervisor) run() {
 					}
 				}
 				// Completed здесь завершает RPC, а не всю многошаговую Save.
+				if s.role == BulkRole && frame.Header.Kind == CompletedMessage && IsExportCommand(active.frame.Header.Command) {
+					switch active.frame.Header.Command {
+					case ExportOpenCommand:
+						if frame.Header.Handle != 0 {
+							exportHandle, exportOperation, exportEvidence = frame.Header.Handle, frame.Header.OperationID, monitor.Snapshot()
+						}
+					case ExportPublishedCommand:
+						if active.frame.Header.Handle == exportHandle && frame.Header.OperationID == exportOperation && exportHandle != 0 {
+							var requested platform.ExportTargetEvidence
+							reply, err := decodeExportStep(CallResult{Frame: frame}, exportHandle, exportOperation)
+							if err == nil && reply.Published {
+								if decodeReply(active.frame.Payload, &requested) != nil || !validExportEvidence(requested) || requested.SHA256 == [32]byte{} || reply.Evidence != requested {
+									stopping = true
+									abortCause = ErrProtocol
+									requestCancel(now)
+									continue
+								}
+								if err = monitor.confirmInspectedExportPublication(exportOperation, frame.Header.RequestID); err != nil {
+									stopping = true
+									abortCause = err
+									requestCancel(now)
+									continue
+								}
+								exportEvidence = monitor.Snapshot()
+							}
+						}
+					case ExportCloseCommand:
+						if active.frame.Header.Handle == exportHandle && frame.Header.OperationID == exportOperation {
+							exportHandle, exportOperation, exportEvidence = 0, 0, IOSnapshot{}
+						}
+					}
+				}
 				// У зарегистрированного живого owner остаётся право следующего шага;
 				// иначе случайный tick между Arm и Publish создавал ложный quarantine.
 				if s.role == StateRole && frame.Header.Kind == CompletedMessage && IsSaveCommand(active.frame.Header.Command) && saveHandle != 0 && active.frame.Header.Handle == saveHandle && frame.Header.OperationID == saveOperation {
+					if err := monitor.continueOwnedSave(frame.Header.OperationID, frame.Header.RequestID); err != nil {
+						stopping = true
+						abortCause = err
+						requestCancel(now)
+						continue
+					}
+				}
+				if s.role == BulkRole && frame.Header.Kind == CompletedMessage && IsExportCommand(active.frame.Header.Command) && exportHandle != 0 && active.frame.Header.Handle == exportHandle && frame.Header.OperationID == exportOperation {
 					if err := monitor.continueOwnedSave(frame.Header.OperationID, frame.Header.RequestID); err != nil {
 						stopping = true
 						abortCause = err
@@ -752,6 +876,7 @@ func (s *Supervisor) run() {
 	}
 }
 
+// safeKill переводит panic Kill в безопасный WorkerPanic, не объявляя Exit.
 func safeKill(process ChildProcess) (err error) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -762,6 +887,7 @@ func safeKill(process ChildProcess) (err error) {
 	return process.Kill()
 }
 
+// safeFactory перехватывает panic фабрики и отвергает nil process без ошибки.
 func safeFactory(factory ProcessFactory) (process ChildProcess, err error) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -775,6 +901,8 @@ func safeFactory(factory ProcessFactory) (process ChildProcess, err error) {
 	}
 	return process, err
 }
+
+// rejectPending завершает все уже принятые queue requests заданной причиной без запуска.
 func (s *Supervisor) rejectPending(err error) {
 	for {
 		select {

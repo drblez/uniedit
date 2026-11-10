@@ -12,8 +12,17 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
+// SaveOutcome — фактический итог сохранения. SaveSucceeded подтверждает Sync
+// и публикацию; SaveCancelledBeforePublish — отмена без публикации; SaveConflict —
+// изменение назначения; SaveFailedBeforePublish — отказ до публикации;
+// SaveDurabilityUncertain — файл опубликован, Sync не подтверждён;
+// SaveNeedsRecovery — исход нужно обследовать, слепой повтор недопустим.
 type SaveOutcome string
 
+// SaveSucceeded подтверждает полный Save; SaveCancelledBeforePublish — отмена
+// без эффекта; SaveConflict — иной источник/назначение; SaveFailedBeforePublish
+// — отказ до замены имени; SaveDurabilityUncertain — имя опубликовано без Sync;
+// SaveNeedsRecovery — требуется обследовать участников, не повторять запись.
 const (
 	SaveSucceeded              SaveOutcome = "Saved"
 	SaveCancelledBeforePublish SaveOutcome = "CancelledBeforePublish"
@@ -23,8 +32,12 @@ const (
 	SaveNeedsRecovery          SaveOutcome = "RecoveryRequired"
 )
 
+// SaveStage — устойчивая стадия platform.SaveStage: Prepared, VersionChecked,
+// Published и Durable. Стадия не заменяет проверку фактического исхода публикации.
 type SaveStage = platform.SaveStage
 
+// SavePrepared фиксирует temp/backup, SaveVersionChecked проверку назначения,
+// SavePublishedStage физическую публикацию, SaveDurable подтверждённый Sync.
 const (
 	SavePrepared       = platform.SavePrepared
 	SaveVersionChecked = platform.SaveVersionChecked
@@ -32,8 +45,12 @@ const (
 	SaveDurable        = platform.SaveDurable
 )
 
+// SavePublication — platform.SavePublication; Unknown сохраняет неопределённость,
+// NotPublished доказывает отсутствие эффекта, Published подтверждает замену имени.
 type SavePublication = platform.SavePublication
 
+// SavePublicationUnknown не доказывает исход; SaveNotPublished исключает
+// эффект, SavePublished подтверждает замену имени отдельно от ошибки RPC.
 const (
 	// Zero value не утверждает, что неудавшаяся замена оставила имена прежними.
 	SavePublicationUnknown = platform.SavePublicationUnknown
@@ -41,31 +58,48 @@ const (
 	SavePublished          = platform.SavePublished
 )
 
+// ErrSaveConflict означает несовпадение назначения с ожидаемой версией перед записью.
 var ErrSaveConflict = platform.ErrSaveConflict
 
+// SaveOptions — platform.SaveOptions: Existing задаёт замену существующего
+// назначения, Expected — его ожидаемую SourceVersion; false использует no-clobber.
 type SaveOptions = platform.SaveOptions
+
+// SaveImage закрепляет Snapshot логического документа и callback Stream всего
+// root этой версии. Snapshot не меняется во время Save, новые правки остаются dirty.
 type SaveImage struct {
 	Snapshot document.DocumentSnapshot
 	// Stream читает закреплённый целый root. Каждая заимствованная порция ≤256 КиБ.
 	Stream func(context.Context, func([]byte) error) error
 }
+
+// SaveResult содержит фактические Outcome/Stage, сохранённый Snapshot и
+// ModelUpdated — отметку обновления модели. Текущая более новая ревизия не
+// объявляется сохранённой по успеху старого Snapshot.
 type SaveResult struct {
 	ModelUpdated bool
 	Outcome      SaveOutcome
 	Stage        SaveStage
 	Snapshot     document.DocumentSnapshot
 }
+
+// saveError связывает operationID и outcome с исходной скрытой cause без её вывода.
 type saveError struct {
 	operationID uint64
 	outcome     SaveOutcome
 	cause       error
 }
 
+// Error возвращает безопасный enum исхода и ID операции, скрывая cause.
 func (e *saveError) Error() string {
 	return fmt.Sprintf("сохранение: %s (ID %d)", e.outcome, e.operationID)
 }
+
+// Unwrap возвращает исходную cause для errors.Is/As.
 func (e *saveError) Unwrap() error { return e.cause }
 
+// SaveTemp — capability platform.SaveTemp подготовленного файла; Write/Sync/Close
+// не публикуют назначение сами по себе и не разрешают удалять recovery участников.
 type SaveTemp = platform.SaveTemp
 
 // SaveBackend — capability одной операции State owner. Каждый файловый syscall
@@ -86,6 +120,12 @@ type SaveBackend interface {
 
 // RunSave выполняется вне Qt-потока. Вызвавший код удерживает snapshot/worker
 // capability и отмечает именно result.Snapshot сохранённым только при Saved.
+// RunSave принимает ctx, ненулевой operationID, immutable image с полным Stream,
+// options политики назначения и backend одной операции. Возвращает result
+// с фактическим Outcome/Stage/Snapshot и failure; только SaveSucceeded означает
+// подтверждённую публикацию/Sync. ctx не отменяет уже совершившийся внешний эффект.
+// Caller удерживает image/backend owners до завершения и обследует неизвестный
+// исход; RunSave не удаляет recovery участников и не обновляет Document сам.
 func RunSave(ctx context.Context, operationID uint64, image SaveImage, options SaveOptions, backend SaveBackend) (result SaveResult, failure error) {
 	result.Snapshot = image.Snapshot
 	publicationAttempted, published := false, false

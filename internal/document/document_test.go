@@ -134,3 +134,26 @@ func TestReadOnlyToggleDoesNotAllowReplacingExistingHistory(t *testing.T) {
 		t.Fatalf("можно заменить существующую историю при read-only: %v", err)
 	}
 }
+
+// TestObserveSourceAdvancesOnlyUneditedBrowse проверяет, что внешнее наблюдение
+// не превращается в пользовательскую правку и не обходит защиту Edit/history.
+func TestObserveSourceAdvancesOnlyUneditedBrowse(t *testing.T) {
+	doc, err := NewDocument(DocumentOptions{ID: 1, RootID: 1, SourceID: 1, Mode: Browse, Format: Format{Encoding: UTF8, InsertionEOL: LF}, Recovery: NoRecovery})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = doc.ObserveSource(1, 2); err != nil {
+		t.Fatal(err)
+	}
+	state := doc.Snapshot()
+	if state.RootID != 2 || state.Revision != 2 || state.Dirty || state.HistoryID != 0 || state.SaveRevision != 2 {
+		t.Fatal(state)
+	}
+	if err = doc.ObserveSource(1, 3); err != ErrStale {
+		t.Fatal(err)
+	}
+	edit := editDocument(t)
+	if err = edit.ObserveSource(edit.Snapshot().Revision, 99); err != ErrReadOnly {
+		t.Fatal(err)
+	}
+}

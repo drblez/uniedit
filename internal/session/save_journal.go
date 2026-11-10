@@ -16,13 +16,24 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
+// ErrSaveJournalCorrupt — повреждён manifest сохранения.
 var ErrSaveJournalCorrupt = errors.New("повреждён manifest сохранения")
+
+// ErrSaveJournalTruncated — неполный хвост manifest сохранения.
 var ErrSaveJournalTruncated = errors.New("неполный хвост manifest сохранения")
+
+// ErrSaveJournalSchema — неподдерживаемая схема manifest сохранения.
 var ErrSaveJournalSchema = errors.New("неподдерживаемая схема manifest сохранения")
 
+// saveEnvelopeBytes — фиксированная длина заголовка append-only UESR записи.
 const saveEnvelopeBytes = 96
+
+// saveMetadataBytes ограничивает только фиксированную metadata schema 1, не потоковые пути/текст.
 const saveMetadataBytes = 8192 // Верхняя граница фиксированных schema-1 struct, не путей/текста.
 
+// SaveBinding удерживает Document и Root/History/Catalogue одного
+// RecoveryGeneration для Save. NewSourceID связывает новый источник после
+// успеха; Options содержит ожидаемую версию/режим публикации.
 type SaveBinding struct {
 	Document                 document.DocumentSnapshot
 	Root, History, Catalogue document.PageRef
@@ -31,6 +42,8 @@ type SaveBinding struct {
 	Options                  platform.SaveOptions
 }
 
+// Validate проверяет версии/refs b, ожидаемый hash существующего источника
+// и NewSourceID нового binding. Возвращает ErrInvalid либо nil; файлы не открывает.
 func (b SaveBinding) Validate() error {
 	d := b.Document
 	if d.ID == 0 || d.RootID == 0 || d.HistoryID == 0 || d.Revision == 0 || d.SaveRevision == 0 || d.SaveRevision > d.Revision || !d.Mode.Valid() || !d.Recovery.Valid() || d.Format.Validate() != nil || !validRef(b.Root) || !validRef(b.History) || !validRef(b.Catalogue) || b.Root.ID != uint64(d.RootID) || b.RecoveryGeneration == 0 {
@@ -48,9 +61,13 @@ func (b SaveBinding) Validate() error {
 	}
 	return nil
 }
+
+// savePaths отделяет пять потоковых путей публикации от фиксированной metadata.
 func savePaths(e platform.SaveEvidence) [5]string {
 	return [5]string{e.Destination, e.Temp, e.Backup, e.PhysicalDirectory, e.ReplacementBackup}
 }
+
+// saveCore очищает все пути для безопасного фиксированного кодирования evidence.
 func saveCore(e platform.SaveEvidence) platform.SaveEvidence {
 	e.Destination = ""
 	e.Temp = ""
@@ -59,6 +76,8 @@ func saveCore(e platform.SaveEvidence) platform.SaveEvidence {
 	e.ReplacementBackup = ""
 	return e
 }
+
+// validSaveTransition проверяет неизменные identity/hash и допустимый следующий этап, включая arming.
 func validSaveTransition(before, after platform.SaveEvidence) bool {
 	if before.OperationID == 0 {
 		return after.Stage == platform.SavePrepared && !after.Armed
@@ -85,6 +104,8 @@ func validSaveTransition(before, after platform.SaveEvidence) bool {
 	}
 	return false
 }
+
+// validSaveCore сверяет evidence с binding, identity и обязательными Windows метаданными.
 func validSaveCore(e platform.SaveEvidence, binding SaveBinding) bool {
 	if e != saveCore(e) || e.OperationID == 0 || e.Options != binding.Options || e.TempIdentity.Validate() != nil || e.TempBytes > math.MaxInt64 || e.TempSHA256 == ([32]byte{}) {
 		return false
@@ -146,6 +167,8 @@ func CreateSaveJournal(ctx context.Context, backend document.PageBackend, operat
 	}
 	return &SaveJournal{backend: backend, operation: operation, binding: binding}, nil
 }
+
+// saveEnvelope кодирует operation/sequence/length, hash прежней записи и SHA-256 заголовка.
 func saveEnvelope(operation, sequence, length uint64, previous [32]byte) [saveEnvelopeBytes]byte {
 	var out [saveEnvelopeBytes]byte
 	copy(out[:4], "UESR")
@@ -159,11 +182,14 @@ func saveEnvelope(operation, sequence, length uint64, previous [32]byte) [saveEn
 	return out
 }
 
+// saveSection представляет bounded view записи manifest внутри append-only SaveJournal.
 type saveSection struct {
 	backend     document.PageBackend
 	base, limit uint64
 }
 
+// Size возвращает доступные байты s под ctx, ограниченные limit.
+// Возвращает ошибку backend либо ErrSaveJournalCorrupt, если base вне файла.
 func (s saveSection) Size(ctx context.Context) (uint64, error) {
 	size, err := s.backend.Size(ctx)
 	if err != nil {
@@ -174,7 +200,14 @@ func (s saveSection) Size(ctx context.Context) (uint64, error) {
 	}
 	return min(size-s.base, s.limit), nil
 }
+
+// Sync передаёт barrier всему backend s под ctx и возвращает его ошибку.
+// Частичный view не ослабляет гарантию устойчивости физического файла.
 func (s saveSection) Sync(ctx context.Context) error { return s.backend.Sync(ctx) }
+
+// ReadAt читает под ctx из s в data по относительному byte offset.
+// Возвращает число байтов и ошибку backend/io.EOF либо ErrInvalid для
+// недопустимой координаты; граница limit не пересекается.
 func (s saveSection) ReadAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	if offset < 0 || uint64(offset) > s.limit || s.base > math.MaxInt64-uint64(offset) {
 		return 0, document.ErrInvalid
@@ -186,12 +219,20 @@ func (s saveSection) ReadAt(ctx context.Context, data []byte, offset int64) (int
 	}
 	return n, err
 }
+
+// WriteAt пишет data под ctx в s по относительному byte offset.
+// Возвращает число байтов и ошибку backend; диапазон вне limit/MaxInt64
+// отклоняется с ErrInvalid до записи.
 func (s saveSection) WriteAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	if offset < 0 || uint64(offset) > s.limit || uint64(len(data)) > s.limit-uint64(offset) || s.base > math.MaxInt64-uint64(offset) {
 		return 0, document.ErrInvalid
 	}
 	return s.backend.WriteAt(ctx, data, int64(s.base+uint64(offset)))
 }
+
+// RecordSave добавляет этап e в j под ctx с неизменными путями и binding.
+// Возвращает ошибку проверки перехода/пути/I/O/Sync; частичная попытка
+// отравляет writer. Только полный подтверждённый record меняет last/sequence.
 func (j *SaveJournal) RecordSave(ctx context.Context, e platform.SaveEvidence) (failure error) {
 	if j == nil || ctx == nil || j.failed {
 		return document.ErrInvalid
@@ -327,6 +368,7 @@ func (j *SaveJournal) RecordSave(ctx context.Context, e platform.SaveEvidence) (
 	return nil
 }
 
+// savePathSHA считает SHA-256 пути без сохранения неограниченной строки в metadata.
 func savePathSHA(path string) [32]byte {
 	digest := sha256.New()
 	for offset := 0; offset < len(path); {

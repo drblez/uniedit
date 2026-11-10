@@ -15,6 +15,8 @@ import (
 	"unsafe"
 )
 
+// callbackState удерживает ctx/io синхронного Run, первую cause и безопасный
+// trace panic; cgo.Handle действителен лишь до возврата native lex.
 type callbackState struct {
 	ctx   context.Context
 	io    IO
@@ -22,6 +24,7 @@ type callbackState struct {
 	trace diagnostics.Trace
 }
 
+// check сохраняет прежнюю cause, проверяет ctx и immutable версию через IO.Check.
 func (s *callbackState) check() error {
 	if s.cause != nil {
 		return s.cause
@@ -31,12 +34,17 @@ func (s *callbackState) check() error {
 	}
 	return s.io.Check(s.ctx)
 }
+
+// failed сохраняет первую cause и переводит её в закрытый native lex status.
 func (s *callbackState) failed(err error) C.uint32_t {
 	if s.cause == nil {
 		s.cause = err
 	}
 	return C.uint32_t(StatusOf(err))
 }
+
+// boundary ловит panic callback до пересечения C ABI, сохраняет безопасный
+// Trace при известном state и выставляет Failure без вывода значения panic.
 func boundary(state **callbackState, status *C.uint32_t) {
 	if recover() != nil {
 		if *state != nil {

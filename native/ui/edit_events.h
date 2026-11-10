@@ -10,12 +10,27 @@ namespace uniedit {
 // Каждый native event имеет собственные seq/revision/generation. Total не лимит.
 class EditEvents final : public QObject {
   public:
+/** Создаёт producer одного proposal.
+ * @param editor Заимствованный виджет, становится QObject parent.
+ * @param document Живая привязка root/revision/window на GUI-потоке.
+ * @param channel Ограниченная очередь и кредиты одного ввода. */
     EditEvents(ScintillaEditBase *editor, NativeDocument &document, NativeEventChannel channel);
+/** Останавливает таймер и освобождает owned payload/кредиты; I/O не выполняет. */
     ~EditEvents() override;
+/** Резервирует события до предварительной Scintilla мутации.
+ * @return true при допуске; false оставляет ввод запрещённым без нового proposal. */
     bool beginCapture();
+/** Закрывает захват и отправляет Begin/Data/End.
+ * @param outcome Безопасный результат native мутации; ошибка требует восстановления проекции. */
     void finishCapture(ue_status outcome = UE_OK) noexcept;
+/** Готовит потоковую вставку без полной UTF-8 копии.
+ * @param text Owned/implicit-shared UTF-16 ввод, lifetime переносится в producer.
+ * @param origin Закрытый источник Keyboard/IME/Paste/Delete.
+ * @return true при приёме/no-op; false при отсутствии кредита/ресурса. */
     bool proposeText(QString text, uint32_t origin);
+/** @return Разрешён ли новый ввод при текущих binding/проекции/кредитах. */
     bool ready() const;
+/** Отменяет только native producer, освобождая draft/кредиты; не выдаёт Cancel за WAL rollback. */
     void abortProduction() noexcept;
     /**
      * Возвращает единственный кредит streaming Data после записи Go.
@@ -26,6 +41,9 @@ class EditEvents final : public QObject {
     ue_status dataDone(uint64_t seq, uint64_t offset);
 
   private:
+/** document_/editor_/channel_ заимствуют привязку/виджет и владеют очередью callback.
+ * Остальные поля хранят таймер, кредиты, диапазон/seq, исход, owned metadata,
+ * ограниченный insertion и потоковый UTF-16 source с текущим offset. */
     NativeDocument &document_;
     ScintillaEditBase *editor_;
     NativeEventChannel channel_;
@@ -43,14 +61,22 @@ class EditEvents final : public QObject {
     QByteArray insertion_;
     QString source_;
     qsizetype sourceOffset_ = 0;
+/** Собирает только пользовательские Scintilla сигналы в предварительный bounded delta. */
     void modified(Scintilla::ModificationFlags type, Scintilla::Position position,
                   Scintilla::Position length, const QByteArray &text) noexcept;
+/** Резервирует общий edit credit и необходимое число numeric событий до мутации. */
     bool acquire(size_t count);
+/** Формирует numeric событие с текущим document/revision/generation/selection intent. */
     ue_event makeEvent(uint32_t kind) const;
+/** Потребляет один reserved credit, передавая ownership payload лишь успешной очереди. */
     bool publish(ue_event event);
+/** Создаёт owned LE start/end/group payload до публикации Begin. */
     bool makeMetadata();
+/** Отправляет одну порцию UTF-8, не разрывая surrogate pair, и ждёт DataDone. */
     void pump() noexcept;
+/** Отправляет End и запрещает ввод до подтверждения либо восстановления Go. */
     void complete(ue_status status) noexcept;
+/** Возвращает только ранее зарезервированные numeric кредиты. */
     void release(size_t count) noexcept;
 };
 } // namespace uniedit

@@ -15,12 +15,19 @@ import (
 // не обходится заново на каждый Commit.
 // Любая ошибка poison-ит verifier; прежний проверенный prefix остаётся у caller.
 type GraphVerifier struct {
-	pages                   *PageStore
-	marks, queue            PageBackend
+	// pages — проверяемые metadata, marks/queue — отдельные owned scratch backends.
+	pages        *PageStore
+	marks, queue PageBackend
+	// read/written — позиции очереди в records, verified — число подтверждённых pages.
 	read, written, verified uint64
-	failed                  bool
+	// failed запрещает продолжение после любого неполного/ошибочного Validate.
+	failed bool
 }
 
+// NewGraphVerifier принимает ctx, проверяемый pages и пустые отдельные scratch
+// backends marks/queue. Возвращает verifier либо ErrInvalid/ошибку Size.
+// Backends заимствуются на весь последовательный replay; caller отвечает за
+// credit, место, физический lifecycle и отсутствие посторонней записи.
 func NewGraphVerifier(ctx context.Context, pages *PageStore, marks, queue PageBackend) (*GraphVerifier, error) {
 	if ctx == nil || pages == nil || marks == nil || queue == nil {
 		return nil, ErrInvalid
@@ -36,7 +43,12 @@ func NewGraphVerifier(ctx context.Context, pages *PageStore, marks, queue PageBa
 	}
 	return &GraphVerifier{pages: pages, marks: marks, queue: queue}, nil
 }
+
+// VerifiedPages возвращает число уникальных успешно проверенных страниц
+// за lifetime verifier. При отказе доступен только прежний подтверждённый префикс.
 func (v *GraphVerifier) VerifiedPages() uint64 { return v.verified }
+
+// graphRecord кодирует Ref/kind retained page в фиксированные 48 байтов очереди.
 func graphRecord(item RetainedPage) [48]byte {
 	var out [48]byte
 	binary.LittleEndian.PutUint64(out[:8], item.Ref.ID)
@@ -44,11 +56,15 @@ func graphRecord(item RetainedPage) [48]byte {
 	copy(out[16:], item.Ref.Checksum[:])
 	return out
 }
+
+// graphItem декодирует scratch record; зарезервированные байты проверяет Validate.
 func graphItem(data [48]byte) RetainedPage {
 	ref := PageRef{ID: binary.LittleEndian.Uint64(data[:8])}
 	copy(ref.Checksum[:], data[16:])
 	return RetainedPage{Ref: ref, Kind: PageKind(data[8])}
 }
+
+// graphWrite пишет полный scratch record по checked offset; short write — ошибка.
 func graphWrite(ctx context.Context, backend PageBackend, data []byte, offset uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -62,6 +78,9 @@ func graphWrite(ctx context.Context, backend PageBackend, data []byte, offset ui
 	}
 	return nil
 }
+
+// push проверяет highWater/тип/checksum, отличает повтор того же ref от
+// подмены и помещает только новый ID в дисковые marks/queue, без RAM set всех ID.
 func (v *GraphVerifier) push(ctx context.Context, item RetainedPage, highWater uint64) error {
 	if !item.Kind.valid() || item.Ref.ID == 0 || item.Ref.ID > highWater || item.Ref.ID > math.MaxInt64/48 || item.Ref.Checksum == ([32]byte{}) {
 		return ErrCorruptPage
@@ -94,6 +113,13 @@ func (v *GraphVerifier) push(ctx context.Context, item RetainedPage, highWater u
 	v.written++
 	return nil
 }
+
+// Validate под ctx принимает retained поток сильных ссылок и resolver stores.
+// retained синхронно вызывает visitor для каждой seed; stores проверяет seals
+// при раскрытии ссылок. Возвращает ошибку пустого/невалидного seed, схемы/hash/
+// ссылок/контекста/I/O либо nil после полного обхода. Любая ошибка блокирует
+// дальнейший Validate этого verifier; успешные marks переиспользуются при новом
+// replay. Данные pages/stores не меняются, пишутся только marks и queue.
 func (v *GraphVerifier) Validate(ctx context.Context, retained func(context.Context, func(RetainedPage) error) error, stores StoreSealResolver) (failure error) {
 	if v == nil || ctx == nil || retained == nil || stores == nil {
 		return ErrInvalid

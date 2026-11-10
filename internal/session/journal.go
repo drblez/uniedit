@@ -14,6 +14,10 @@ type Journal struct {
 	NewStores func(context.Context) (WALStore, bool, error)
 }
 
+// RecordCommit сверяет публикацию p с WAL j и пишет полную транзакцию под
+// ctx, потоково получая NewStores. Возвращает ошибку аргументов, версии, I/O
+// или ErrCommitUncertain при неоднозначном Commit. Отдельный flusher Sync
+// подтверждает durable sequence; успешный Append сам не обещает Sync.
 func (j *Journal) RecordCommit(ctx context.Context, p document.CommitPublication) error {
 	if j == nil || j.Log == nil || ctx == nil {
 		return document.ErrInvalid

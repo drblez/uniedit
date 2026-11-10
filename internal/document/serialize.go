@@ -10,6 +10,10 @@ type SerializationCodec interface {
 	WriteRange(context.Context, RawRange, Format, func([]byte) error) error
 }
 
+// Serialize пишет полный защищённый снимок s под ctx через codec в emit.
+// Callback заимствует порции байтов только до возврата; Close ждёт сериализацию.
+// Возвращает ошибку аргументов, закрытого снимка, codec, emit или I/O;
+// при ошибке потребитель мог получить только префикс и обязан отвергнуть draft.
 func (s *RootSnapshot) Serialize(ctx context.Context, codec SerializationCodec, emit func([]byte) error) error {
 	if ctx == nil || codec == nil || emit == nil {
 		return ErrInvalid

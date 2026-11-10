@@ -11,6 +11,7 @@ import (
 	"unsafe"
 )
 
+// openUserFile открывает дочерний NT handle без reparse, резервируя permit; writable нужен только для явной проверки прав.
 func openUserFile(ctx context.Context, gate IOGate, parent windows.Handle, name string, writable bool) (*nativeFile, error) {
 	unicode, err := windows.NewNTUnicodeString(name)
 	if err != nil {
@@ -37,6 +38,7 @@ func openUserFile(ctx context.Context, gate IOGate, parent windows.Handle, name 
 	return file, err
 }
 
+// refreshLocalMetadata наблюдает размер, mtime, права и число ссылок того же открытого readonly handle.
 func refreshLocalMetadata(ctx context.Context, file *LocalFile) (source.Metadata, error) {
 	var info windows.ByHandleFileInformation
 	err := file.data.gate.Do(ctx, IOCall{Kind: StatCall, Handle: file.data.file.token}, func() error { return windows.GetFileInformationByHandle(file.data.file.handle, &info) })
@@ -55,6 +57,10 @@ func refreshLocalMetadata(ctx context.Context, file *LocalFile) (source.Metadata
 	return metadata, nil
 }
 
+// OpenLocalSource открывает обычный readonly файл absolute под ctx через
+// gate без обхода symlink/reparse points. Возвращает LocalFile и наблюдаемую
+// metadata внутри него либо ошибку пути/прав/типа/I/O; ненулевой file даже
+// при ошибке требует Close либо физического Wait владельца.
 func OpenLocalSource(ctx context.Context, gate IOGate, absolute string) (*LocalFile, error) {
 	if ctx == nil || gate == nil {
 		return nil, ErrInvalid

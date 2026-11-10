@@ -9,9 +9,16 @@ import (
 	"syscall"
 )
 
+// ConfigureWorkerCommand задаёт command отдельную процессную группу
+// worker (на Windows также скрывает консоль). Не запускает процесс; вызывающий
+// обязан затем Start/Wait, физическое владение не передаётся.
 func ConfigureWorkerCommand(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
+
+// InitializeWorkerRole принимает закрытую role State/Viewport/Bulk.
+// Для Bulk снижает приоритет только собственной группы/процесса; возвращает
+// ошибку ОС либо ErrInvalid для неизвестной роли/небезопасной группы.
 func InitializeWorkerRole(role string) error {
 	switch role {
 	case "State", "Viewport":

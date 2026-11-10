@@ -10,15 +10,25 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
+// BaseInput предоставляет readonly поток и наблюдаемую SourceMetadata(ctx).
+// Метод возвращает метаданные того же открытого источника либо ошибку I/O/отмены.
 type BaseInput interface {
 	source.ReadAtBackend
 	SourceMetadata(context.Context) (source.Metadata, error)
 }
+
+// EOLSummary хранит точные количества окончаний LF, CRLF и CR исходного текста.
 type EOLSummary struct{ LF, CRLF, CR uint64 }
+
+// BaseProgress сообщает Phase копирования/проверки и Processed/Total raw байтов.
 type BaseProgress struct {
 	Phase            string
 	Processed, Total uint64
 }
+
+// PreparedBase связывает sealed Store, immutable Root и проверенную Version
+// источника. UTF8Bytes/LineBreaks — точные агрегаты текста, EOL — счётчики
+// исходных окончаний. WAL/manifest ещё не опубликованы.
 type PreparedBase struct {
 	Store                 *document.ImmutableStore
 	Root                  *document.Root
@@ -27,6 +37,7 @@ type PreparedBase struct {
 	EOL                   EOLSummary
 }
 
+// inspectBase сверяет readonly regular source с ожидаемой наблюдаемой версией без следования ссылкам.
 func inspectBase(ctx context.Context, input BaseInput, expected source.SourceVersion) error {
 	metadata, err := input.SourceMetadata(ctx)
 	if err != nil {
@@ -50,6 +61,8 @@ func inspectBase(ctx context.Context, input BaseInput, expected source.SourceVer
 	}
 	return nil
 }
+
+// readBaseExact читает всю ограниченную порцию; короткое чтение означает изменение источника.
 func readBaseExact(ctx context.Context, input source.ReadAtBackend, buffer []byte, offset uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -173,6 +186,7 @@ func PrepareBase(ctx context.Context, input BaseInput, expected source.SourceVer
 	return finishBase(ctx, builder, revision, format, uint64(len(preamble)), version, decoder.Checkpoint().UTF8Offset.Value, lines.State().Line-1, eol, copiedHash)
 }
 
+// equalHash сравнивает полный SHA-256 с ровно 32 входными байтами.
 func equalHash(expected [sha256.Size]byte, data []byte) bool {
 	if len(data) != sha256.Size {
 		return false
@@ -182,6 +196,7 @@ func equalHash(expected [sha256.Size]byte, data []byte) bool {
 	return expected == actual
 }
 
+// finishBase запечатывает проверенный store и строит root с точными агрегатами без BOM в тексте.
 func finishBase(ctx context.Context, builder *document.StoreBuilder, revision document.Revision, format document.Format, preamble uint64, version source.SourceVersion, utf8Bytes, lineBreaks uint64, eol EOLSummary, expectedHash [sha256.Size]byte) (*PreparedBase, error) {
 	store, err := builder.Seal(ctx)
 	if err != nil {
@@ -206,6 +221,9 @@ func finishBase(ctx context.Context, builder *document.StoreBuilder, revision do
 	return &PreparedBase{Store: store, Root: root, Version: version, UTF8Bytes: utf8Bytes, LineBreaks: lineBreaks, EOL: eol}, nil
 }
 
+// PrepareEmptyBase создаёт пустую автономную базу под ctx через пустой
+// builder вида BasePiece для revision/format. Возвращает PreparedBase либо
+// ошибку аргументов, кодировки или I/O; до WAL/manifest документ не меняется.
 func PrepareEmptyBase(ctx context.Context, builder *document.StoreBuilder, revision document.Revision, format document.Format) (prepared *PreparedBase, failure error) {
 	if ctx == nil || builder == nil || revision == 0 || format.Validate() != nil || builder.Kind() != document.BasePiece || builder.Encoding() != format.Encoding || builder.WrittenBytes() != 0 {
 		return nil, document.ErrInvalid

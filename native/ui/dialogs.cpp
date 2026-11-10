@@ -1,4 +1,5 @@
 #include "dialogs.h"
+#include "profile_settings.h"
 #include "bridge_internal.h"
 #include "file_dialog.h"
 #include <QAbstractButton>
@@ -25,7 +26,7 @@ Dialogs::Dialogs(QWidget *parent, NativeEventSink sink)
 ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
     if (dialog_ || pending_)
         return UE_BUSY;
-    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 9 || request.arg1 ||
+    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 11 || request.arg1 ||
         request.flags)
         return UE_INVALID;
     QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
@@ -33,13 +34,17 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
     if (decoder.hasError() || text.contains(QChar(0)))
         return UE_INVALID;
     binding_ = request;
-    if (request.arg0 == 1) {
+    if (request.arg0==11) {
+        const auto input=QJsonDocument::fromJson(payload);
+        if(!input.isObject()) return UE_INVALID;
+        dialog_=profileDialog(parent_,input.object(),[this](QByteArray value){complete(value.isEmpty()?0:1,QString::fromUtf8(value));});
+    } else if (request.arg0 == 1) {
         auto *picker = new QFileDialog(parent_, QStringLiteral("Сохранить как"));
         picker->setObjectName(QStringLiteral("uniedit-save-dialog"));
         picker->setAcceptMode(QFileDialog::AcceptSave);
         picker->setFileMode(QFileDialog::AnyFile);
         picker->setSupportedSchemes({QStringLiteral("file")});
-        picker->setOptions(QFileDialog::DontResolveSymlinks | QFileDialog::DontConfirmOverwrite |
+        picker->setOptions(QFileDialog::DontUseNativeDialog | QFileDialog::DontResolveSymlinks | QFileDialog::DontConfirmOverwrite |
                            QFileDialog::DontUseCustomDirectoryIcons);
         if (!text.isEmpty())
             picker->selectFile(text);
@@ -51,7 +56,7 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
             else
                 complete(0);
         });
-    } else if (request.arg0 == 2 || request.arg0 == 3 || request.arg0 == 4 || request.arg0 == 9) {
+    } else if (request.arg0 == 2 || request.arg0 == 3 || request.arg0 == 4 || request.arg0 == 9 || request.arg0 == 10) {
         auto *box = new QMessageBox(parent_);
         box->setObjectName(QStringLiteral("uniedit-choice-dialog"));
         box->setWindowTitle(QStringLiteral("UniEdit"));
@@ -59,7 +64,15 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
         box->setText(text);
         box->setIcon(QMessageBox::Warning);
         dialog_ = box;
-        if (request.arg0 == 9) {
+        if (request.arg0 == 10) {
+            auto *resume = box->addButton(QStringLiteral("Продолжить"), QMessageBox::AcceptRole);
+            auto *discard = box->addButton(QStringLiteral("Отбросить экспорт"), QMessageBox::DestructiveRole);
+            auto *later = box->addButton(QStringLiteral("Позже"), QMessageBox::RejectRole);
+            box->setDefaultButton(later);
+            connect(box, &QDialog::finished, this, [this, box, resume, discard](int) {
+                complete(box->clickedButton() == resume ? 1 : box->clickedButton() == discard ? 2 : 0);
+            });
+        } else if (request.arg0 == 9) {
             box->setStandardButtons(QMessageBox::Yes | QMessageBox::Cancel);
             box->setDefaultButton(QMessageBox::Cancel);
             connect(box, &QDialog::finished, this,

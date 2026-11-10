@@ -86,3 +86,43 @@ func TestClientAbandonedACKFreesOwnedPayload(t *testing.T) {
 		}
 	}
 }
+
+// TestClientRetainsAcceptedACKAfterPayloadCleanupFailure моделирует отказ
+// cleanup уже принятого Submit реальным stale native payload handle. ACK view
+// и его owned payload должны дойти до caller вместе с ошибкой, без retry/утечки.
+func TestClientRetainsAcceptedACKAfterPayloadCleanupFailure(t *testing.T) {
+	var client *Client
+	calls := 0
+	var ackPayload Handle
+	client = NewClient(submitFunc(func(request Request) error {
+		calls++
+		// Fake transport принял запрос и завершил жизнь исходной копии раньше
+		// обычного deferred cleanup, что даёт проверяемый FreePayload отказ.
+		if err := FreePayload(request.Payload); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		ackPayload, err = NewPayload([]byte("ack-owned"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !client.Deliver(Event{Kind: Acknowledged, RequestID: request.ID, View: 77, Payload: ackPayload}) {
+			t.Fatal("ACK")
+		}
+		return nil
+	}))
+	event, err := client.Call(t.Context(), Request{Kind: CreateEditorCommand}, []byte("request"))
+	if calls != 1 || event.View != 77 || event.Payload != ackPayload || !IsStatus(err, StaleHandle) || client.Pending() != 0 {
+		t.Fatal(calls, event, err, client.Pending())
+	}
+	data, readErr := ReadPayload(event.Payload, 0, 32)
+	if readErr != nil || string(data) != "ack-owned" {
+		t.Fatal(readErr, string(data))
+	}
+	if err := FreePayload(event.Payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := FreePayload(event.Payload); !IsStatus(err, StaleHandle) {
+		t.Fatal("не подтверждено освобождение", err)
+	}
+}

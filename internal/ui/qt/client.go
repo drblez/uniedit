@@ -3,6 +3,7 @@ package qt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -12,6 +13,10 @@ import (
 // Pending ограничен C ABI queue capacity; ни Call, ни ожидание ACK не создаёт
 // горутины. Владелец продолжает Poll/Deliver, пока рабочий контур закрывает views.
 type Submitter interface{ Submit(Request) error }
+
+// Client под mu маршрутизирует ACK: native заимствован, next назначает ID,
+// pending хранит до четырёх reply каналов, abandoned удерживает неизвестный
+// исход до позднего ACK. Poll/Deliver принадлежат отдельному controller.
 type Client struct {
 	mu      sync.Mutex
 	native  Submitter
@@ -20,19 +25,55 @@ type Client struct {
 	// abandoned помечает только pending ACK после таймаута Call (не более4).
 	abandoned map[uint64]bool
 }
+
+// Receipt содержит принятый ID и внутренний reply канал одного ACK.
+// Ненулевой ID сохраняет ownership даже при последующей ошибке cleanup;
+// timeout освобождает поздний payload через Client.abandon, без retry Submit.
 type Receipt struct {
 	ID    uint64
 	reply <-chan Event
 }
 
+// CallTimeoutError адресует native ACK, не полученный в установленный срок.
+// Command — только enum C ABI, без текста/пути; Cause сохраняет context причины.
+type CallTimeoutError struct {
+	Command uint32
+	Cause   error
+}
+
+// Error возвращает безопасный номер команды и фиксированную причину без payload.
+func (e *CallTimeoutError) Error() string {
+	return fmt.Sprintf("истёк срок native ACK команды %d", e.Command)
+}
+
+// Unwrap возвращает context причину для errors.Is, не объявляя Submit отменённым.
+func (e *CallTimeoutError) Unwrap() error { return e.Cause }
+
+// NewClient принимает заимствованный native Submitter и возвращает ACK router
+// без goroutines. Nil transport обнаруживается Start как Invalid; caller
+// единолично Poll/Deliver-ит native события до закрытия pending/view owners.
 func NewClient(native Submitter) *Client {
 	return &Client{native: native, pending: map[uint64]chan Event{}, abandoned: map[uint64]bool{}}
 }
+
+// IsStatus принимает err и искомый status, возвращает true при совпавшем
+// ненулевом Error в цепочке errors.As. Nil/typed-nil/другая ошибка дают false;
+// исходную ошибку не меняет и её текст не вызывает.
 func IsStatus(err error, status Status) bool {
 	var fault *Error
-	return errors.As(err, &fault) && fault.Status == status
+	return errors.As(err, &fault) && fault != nil && fault.Status == status
 }
+
+// Pending возвращает число принятых запросов, ещё ожидающих ACK, до четырёх.
+// Таймаут Call сохраняет pending до позднего ACK, не создавая право retry.
 func (c *Client) Pending() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.pending) }
+
+// Start принимает request с Payload=0 и заимствованные payload bytes.
+// Назначает ID, копирует данные в C++ payload и вызывает Submit без ожидания.
+// Возвращает Receipt либо native/resource/Busy ошибку. Временный payload handle
+// освобождает после Submit, принятый native snapshot остаётся до исполнения.
+// Ненулевой Receipt даже с ошибкой последующей очистки означает принятое действие
+// и требует Deliver/Call обработки фактического ACK.
 func (c *Client) Start(request Request, payload []byte) (receipt Receipt, failure error) {
 	if c == nil || c.native == nil {
 		return Receipt{}, &Error{Status: Invalid}
@@ -76,6 +117,11 @@ func (c *Client) Start(request Request, payload []byte) (receipt Receipt, failur
 	accepted = true
 	return Receipt{ID: request.ID, reply: reply}, nil
 }
+
+// Deliver принимает event и возвращает, найден ли его ACK RequestID среди
+// pending (включая abandoned). Подходящий ACK передаёт ownership payload Receipt;
+// неизвестный/abandoned ACK payload освобождается здесь. Не-ACK возвращает false
+// без потребления payload: его обрабатывает caller. Новых goroutines не создаёт.
 func (c *Client) Deliver(event Event) bool {
 	if c == nil || event.Kind != Acknowledged {
 		return false
@@ -126,6 +172,12 @@ func (c *Client) abandon(receipt Receipt) {
 // После принятого Submit Cancel не уничтожает ACK: caller получает view handle
 // и может закрыть уже созданный объект. Если GUI не ответил за 3 с, outcome
 // неизвестен: pending остаётся до позднего ACK, автоматического retry нет.
+// Call принимает обязательный ctx, request с Payload=0 и заимствованные payload.
+// Пробует bounded Start до 3 с, затем отдельно ждёт ACK до 3 с, сохраняя реальный
+// исход даже при Cancel ctx. Возвращает owned Event и native/context ошибку
+// либо CallTimeoutError неизвестного исхода. Caller освобождает event.Payload;
+// при таймауте client сохраняет pending и сам освобождает payload позднего ACK.
+// Принятый Submit автоматически не повторяется и не отменяется задним числом.
 func (c *Client) Call(ctx context.Context, request Request, payload []byte) (Event, error) {
 	if ctx == nil {
 		return Event{}, &Error{Status: Invalid}
@@ -135,13 +187,18 @@ func (c *Client) Call(ctx context.Context, request Request, payload []byte) (Eve
 	ticker := time.NewTicker(8 * time.Millisecond)
 	defer ticker.Stop()
 	var receipt Receipt
+	var submitCleanupError error
 	for {
 		if err := submitCtx.Err(); err != nil {
 			return Event{}, err
 		}
 		var err error
 		receipt, err = c.Start(request, payload)
-		if err == nil {
+		if err == nil || receipt.ID != 0 {
+			// Ненулевой receipt доказывает accepted Submit даже при ошибке
+			// последующего FreePayload. ACK и созданный view нельзя потерять
+			// или заменить повторной отправкой того же логического действия.
+			submitCleanupError = err
 			break
 		}
 		if !IsStatus(err, Busy) {
@@ -159,11 +216,11 @@ func (c *Client) Call(ctx context.Context, request Request, payload []byte) (Eve
 	select {
 	case event := <-receipt.reply:
 		if event.Status != OK {
-			return event, errors.Join(&Error{Status: event.Status}, ctx.Err())
+			return event, errors.Join(&Error{Status: event.Status}, submitCleanupError, ctx.Err())
 		}
-		return event, ctx.Err()
+		return event, errors.Join(submitCleanupError, ctx.Err())
 	case <-timeout.C:
 		c.abandon(receipt)
-		return Event{}, errors.Join(context.DeadlineExceeded, ctx.Err())
+		return Event{}, &CallTimeoutError{Command: request.Kind, Cause: errors.Join(context.DeadlineExceeded, submitCleanupError, ctx.Err())}
 	}
 }

@@ -23,6 +23,10 @@ type WALSink interface {
 	Commit(context.Context, WALRecord) error
 	Abort(context.Context) error
 }
+
+// ReplayResult хранит Base, последний проверенный Last, CommittedBytes
+// и Commits полного префикса. CommitUncertain означает неизвестный исход
+// публикации sink, требующий обследования без слепого повтора.
 type ReplayResult struct {
 	Base                    WALBase
 	Last                    WALRecord
@@ -30,6 +34,7 @@ type ReplayResult struct {
 	CommitUncertain         bool
 }
 
+// readWALExact читает всю запрошенную порцию; короткое чтение возвращает ErrWALTruncated.
 func readWALExact(ctx context.Context, backend document.PageBackend, data []byte, offset uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err

@@ -9,18 +9,30 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
 
+// ErrProtectionIncomplete — защита изменений не подтверждена.
 var ErrProtectionIncomplete = errors.New("защита изменений не подтверждена")
 
+// protectionError связывает безопасный статус неполной защиты, исходную причину и обезличенный стек.
 type protectionError struct {
 	cause error
 	trace diagnostics.Trace
 }
 
-func (e protectionError) Error() string                      { return ErrProtectionIncomplete.Error() }
-func (e protectionError) Unwrap() error                      { return e.cause }
-func (e protectionError) Is(target error) bool               { return target == ErrProtectionIncomplete }
+// Error возвращает безопасный текст неполной защиты без содержимого cause.
+func (e protectionError) Error() string { return ErrProtectionIncomplete.Error() }
+
+// Unwrap возвращает сохранённую исходную причину для errors.Is/As.
+// Полученную ошибку нельзя сериализовать в журнал без фильтрации чувствительных данных.
+func (e protectionError) Unwrap() error { return e.cause }
+
+// Is возвращает результат сравнения target с ErrProtectionIncomplete.
+func (e protectionError) Is(target error) bool { return target == ErrProtectionIncomplete }
+
+// DiagnosticTrace возвращает сохранённый обезличенный стек сбоя защиты.
 func (e protectionError) DiagnosticTrace() diagnostics.Trace { return e.trace }
 
+// ProtectionStatus показывает Recovery, BlockInput при просрочке/отказе,
+// Lag возраста неподтверждённых изменений и CommittedSequence/DurableSequence.
 type ProtectionStatus struct {
 	Recovery                           document.RecoveryState
 	BlockInput                         bool
@@ -49,6 +61,8 @@ func ObserveProtection(status WALStatus, now time.Time) ProtectionStatus {
 	return result
 }
 
+// ProtectionLog предоставляет Snapshot без I/O и Sync(ctx), возвращающий
+// ошибку при неподтверждённой записи. Физический Wait владельца выполняется отдельно.
 type ProtectionLog interface {
 	Snapshot() WALStatus
 	Sync(context.Context) error

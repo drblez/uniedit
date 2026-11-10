@@ -26,6 +26,9 @@ type WAL struct {
 	status   WALStatus
 }
 
+// CreateWAL пишет заголовок base в пустой backend под ctx и подтверждает
+// Sync. clock=nil выбирает системное время. Возвращает WAL с одним writer
+// либо ошибку аргументов, I/O/short write/Sync/отмены; файлом владеет caller.
 func CreateWAL(ctx context.Context, backend document.PageBackend, base WALBase, clock WALClock) (*WAL, error) {
 	if ctx == nil || backend == nil || !base.validate() {
 		return nil, document.ErrInvalid
@@ -56,9 +59,19 @@ func CreateWAL(ctx context.Context, backend document.PageBackend, base WALBase, 
 	}
 	return &WAL{backend: backend, clock: clock, base: base, offset: walHeaderBytes, last: WALRecord{Sequence: base.Sequence, Revision: base.Revision, BeforeRoot: base.Root, AfterRoot: base.Root, History: base.History}, status: WALStatus{CommittedSequence: base.Sequence, DurableSequence: base.Sequence, CommittedBytes: walHeaderBytes}}, nil
 }
+
+// Snapshot возвращает согласованную копию статуса l без ожидания файлового
+// I/O и writer mutex; операция подходит для таймера защиты GUI.
 func (l *WAL) Snapshot() WALStatus { l.statusMu.RLock(); defer l.statusMu.RUnlock(); return l.status }
-func (l *WAL) Base() WALBase       { return l.base }
-func (l *WAL) poison()             { l.statusMu.Lock(); l.status.Failed = true; l.statusMu.Unlock() }
+
+// Base возвращает копию исходного checkpoint l; последний Commit
+// и durable sequence следует читать отдельно через Snapshot.
+func (l *WAL) Base() WALBase { return l.base }
+
+// poison запрещает дальнейшую запись после частичного либо неоднозначного I/O.
+func (l *WAL) poison() { l.statusMu.Lock(); l.status.Failed = true; l.statusMu.Unlock() }
+
+// write пишет порциями до 256 КиБ и отвергает короткую запись без слепого повтора.
 func (l *WAL) write(ctx context.Context, data []byte) error {
 	if uint64(len(data)) > math.MaxInt64-l.offset {
 		return document.ErrOverflow
@@ -87,6 +100,8 @@ func (l *WAL) write(ctx context.Context, data []byte) error {
 func (l *WAL) Append(ctx context.Context, record WALRecord, next func(context.Context) (WALStore, bool, error)) error {
 	return l.append(ctx, record, next, document.PageRef{})
 }
+
+// append сериализует Begin/stores/Commit; частичный исход запрещает запись, отдельный Sync продвигает защиту.
 func (l *WAL) append(ctx context.Context, record WALRecord, next func(context.Context) (WALStore, bool, error), beforeHistory document.PageRef) error {
 	if l == nil || ctx == nil {
 		return document.ErrInvalid
@@ -166,6 +181,11 @@ func (l *WAL) append(ctx context.Context, record WALRecord, next func(context.Co
 	complete = true
 	return nil
 }
+
+// Sync подтверждает все принятые транзакции l под ctx и продвигает
+// DurableSequence только после успешного backend.Sync. Возвращает ошибку
+// аргументов, отмены, ErrWALFailed или Sync; ошибка попытки запрещает запись
+// и не выдаёт неподтверждённый исход за защищённый.
 func (l *WAL) Sync(ctx context.Context) error {
 	if l == nil || ctx == nil {
 		return document.ErrInvalid

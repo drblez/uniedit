@@ -350,3 +350,35 @@ module/function docstrings через `python3 -m pydoc` и фактически
 Детерминированная приёмка смены проекций задаёт 16 МиБ дополнительного RAM peak:
 текст с большим числом строк требует Windowed из-за индексов/layout, а маленький
 результат той же истории возвращается в Full. Гистерезис возврата — запас 25%.
+
+
+### Уточнение реализации фильтров (T092)
+
+Для редактируемого NativeDocument фильтр использует отдельную Scintilla Windowed
+проекцию: это сохраняет общий механизм IME, keyboard/clipboard proposals и Go
+history. Source Browse использует отдельную BigFileView проекцию. Прежний native
+widget/Document удерживается до RESET; новый bounded view публикуется после
+готовности маски и текста. WindowMap содержит исходные диапазоны, margin —
+исходные uint64 line IDs. Изменение диапазона со скрытыми строками отклоняется
+до BeginEdit. При правке маска получает Stale и перестраивается по новой revision;
+manual IDs вне однозначной правки переносятся с учётом изменения числа строк.
+Неоднозначная массовая смена строк оставляет полный текст и явное Stale состояние
+ручных исключений до RESET, без приписывания old line IDs новой версии.
+
+## Оформление 3270 (2026-11-10)
+
+Визуальная тема приложения задаётся native/ui/terminal_theme.cpp на GUI-потоке:
+Fusion, единый QPalette/stylesheet, расширенная палитра 3270 (green/cyan/blue/
+white/yellow/red/magenta) и встроенный IBM 3270 Regular v3.0.1.
+Q_INIT_RESOURCE явно удерживает qrc object внутри статического архива cgo.
+QFontDatabase загружает только проверенный bundled TTF, QRawFont проверяет
+все 66 русских букв без fallback. Файл, BSD-3-Clause и provenance/SHA-256
+включены в source quality digest/лицензии поставки; сеть и установка системных
+шрифтов во время запуска не нужны. Qt контролирует lifetime application font.
+Scintilla получает font, фон, caret/selection до загрузки проекции; Go Theme
+меняет только semantic foreground/начертание, LexKey/root/history не меняются.
+Browse использует тот же font/QPalette, панели и Qt dialogs наследуют тему.
+Оконные диалоги Qt, создаваемые приложением, следуют палитре; оформление
+системной оконной декорации определяется ОС. Проверки: русский glyph coverage,
+равная ширина Latin/Cyrillic, реальные Full/Windowed/Browse screenshots,
+существующая регрессия навигации/выделения/clipboard/Undo и новый quality gate.

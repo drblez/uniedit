@@ -16,6 +16,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
+// lexicalIO адаптирует пять закрытых stream handles к ограниченному I/O Lexilla; processed считает прогресс чтения.
 type lexicalIO struct {
 	service   *platform.IOService
 	gate      platform.IOGate
@@ -24,7 +25,10 @@ type lexicalIO struct {
 	processed uint64
 }
 
+// Check проверяет отмену ctx между порциями Lexilla; возвращает ctx.Err либо nil.
 func (s *lexicalIO) Check(ctx context.Context) error { return ctx.Err() }
+
+// progress насыщенно прибавляет прочитанные байты и публикует heartbeat без текста.
 func (s *lexicalIO) progress(count int) error {
 	if uint64(count) > math.MaxUint64-s.processed {
 		s.processed = math.MaxUint64
@@ -33,6 +37,10 @@ func (s *lexicalIO) progress(count int) error {
 	}
 	return s.output.Progress(s.processed, 0, time.Now())
 }
+
+// Read читает stream с byte offset под ctx в out размером не более MaxPageBytes.
+// Возвращает число скопированных байтов и ошибку I/O/прогресса либо io.EOF;
+// данные не переживают вызывающий буфер, handle остаётся у service.
 func (s *lexicalIO) Read(ctx context.Context, stream lexbridge.Stream, offset uint64, out []byte) (int, error) {
 	if !stream.Valid() || len(out) > lexbridge.MaxPageBytes {
 		return 0, platform.ErrInvalid
@@ -53,6 +61,10 @@ func (s *lexicalIO) Read(ctx context.Context, stream lexbridge.Stream, offset ui
 	}
 	return count, nil
 }
+
+// Write пишет data в выходной stream с byte offset под ctx через I/O gate.
+// Возвращает фактическое число байтов либо ошибку; Source и oversized data
+// отклоняются. Владение выходным файлом не передаётся.
 func (s *lexicalIO) Write(ctx context.Context, stream lexbridge.Stream, offset uint64, data []byte) (int, error) {
 	if !stream.Valid() || stream == lexbridge.Source || len(data) > lexbridge.MaxPageBytes {
 		return 0, platform.ErrInvalid
@@ -67,6 +79,8 @@ func (s *lexicalIO) Write(ctx context.Context, stream lexbridge.Stream, offset u
 	}
 	return result.Bytes, nil
 }
+
+// size читает размер stream и отклоняет значения вне signed I/O диапазона.
 func (s *lexicalIO) size(ctx context.Context, stream lexbridge.Stream) (uint64, error) {
 	reply, err := s.service.Execute(ctx, s.gate, platform.ServiceRequest{Command: platform.SizeCommand, Handle: s.handles[stream]})
 	if err != nil {
@@ -78,6 +92,8 @@ func (s *lexicalIO) size(ctx context.Context, stream lexbridge.Stream) (uint64, 
 	}
 	return result.Bytes, nil
 }
+
+// digest подтверждает длину и потоковый SHA-256 stream до/после native обработки.
 func (s *lexicalIO) digest(ctx context.Context, stream lexbridge.Stream, length uint64) ([32]byte, error) {
 	var zero [32]byte
 	size, err := s.size(ctx, stream)
@@ -105,6 +121,7 @@ func (s *lexicalIO) digest(ctx context.Context, stream lexbridge.Stream, length 
 	return zero, nil
 }
 
+// lexBaseline проверяет capability/версии, запускает полный Lexilla pass и выдаёт manifest только после Sync/seal.
 func (h *fileHandler) lexBaseline(ctx context.Context, frame worker.Frame, gate platform.IOGate, output *worker.JobOutput) (worker.Frame, error) {
 	if frame.Header.Role != worker.BulkRole || frame.Header.DocumentID == 0 {
 		return worker.Frame{}, platform.ErrInvalid

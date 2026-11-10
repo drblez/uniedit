@@ -12,6 +12,25 @@ func validFrame() Frame {
 	return Frame{Header: Header{Kind: StartMessage, OperationID: 1, RequestID: 2, ExpectedRevision: 3, RootID: 4, Role: BulkRole}, Payload: []byte("data")}
 }
 
+// TestRegexpCallBudgetWire проверяет новое поле strict codec и отказ отрицательного
+// бюджета до передачи кадра; прежние кадры с нулём остаются допустимыми.
+func TestRegexpCallBudgetWire(t *testing.T) {
+	frame := validFrame()
+	frame.Header.RegexpBudgetNanos = 123456789
+	var buffer bytes.Buffer
+	if err := WriteFrame(&buffer, frame); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ReadFrame(&buffer)
+	if err != nil || decoded.Header != frame.Header {
+		t.Fatal(decoded, err)
+	}
+	frame.Header.RegexpBudgetNanos = -1
+	if err = WriteFrame(&buffer, frame); !errors.Is(err, ErrProtocol) {
+		t.Fatal(err)
+	}
+}
+
 func TestProtocolRoundTripAndEveryTruncatedBoundary(t *testing.T) {
 	var out bytes.Buffer
 	frame := validFrame()

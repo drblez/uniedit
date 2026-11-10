@@ -35,6 +35,7 @@ def physical_memory() -> int:
         from ctypes import wintypes
 
         class MemoryStatus(ctypes.Structure):
+            """ABI MEMORYSTATUSEX для определения реальной памяти при выборе большого fixture."""
             _fields_ = [("length", wintypes.DWORD), ("load", wintypes.DWORD)] + [
                 (name, ctypes.c_ulonglong)
                 for name in (
@@ -58,6 +59,7 @@ def physical_memory() -> int:
 
 
 def small_files() -> list[tuple[str, bytes, dict]]:
+    """Возвращает синтетические bytes/ожидаемые metadata кодировок, EOL и структурированных крайних случаев."""
     result = []
     encodings = [
         ("utf8", "utf-8", b"", "Привет café"),
@@ -102,6 +104,15 @@ def small_files() -> list[tuple[str, bytes, dict]]:
 
 
 def write_repeated(stream, digest, pattern: bytes, count: int) -> int:
+    """Пишет повторяемый шаблон ограниченными порциями.
+
+    Args:
+        stream: Уже открытый собственный binary output.
+        digest: Обновляемый hash записанных bytes.
+        pattern: Непустой синтетический блок.
+        count: Неотрицательное число повторов.
+    Returns:
+        Точное число байтов; short write и неверные аргументы дают исключение."""
     if not pattern or count < 0:
         raise ValueError("Некорректный повторяемый блок")
     batch_count = max(1, CHUNK // len(pattern))
@@ -118,6 +129,15 @@ def write_repeated(stream, digest, pattern: bytes, count: int) -> int:
 
 
 def create_file(root: Path, relative: str, parts: list[tuple[bytes, int]], metadata: dict) -> dict:
+    """Создаёт один fixture исключительным временным именем.
+
+    Args:
+        root: Собственный каталог fixtures.
+        relative: Фиксированный относительный путь.
+        parts: Пары bytes/count для потоковой записи.
+        metadata: Ожидаемые свойства синтетического текста.
+    Returns:
+        Путь/размер/SHA-256 и metadata после flush/fsync/rename; существующий файл не заменяется."""
     target = root / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".part")
@@ -136,6 +156,14 @@ def create_file(root: Path, relative: str, parts: list[tuple[bytes, int]], metad
 
 
 def generate(output: Path, profile: str, memory_bytes: int | None = None) -> dict:
+    """Создаёт воспроизводимый набор fixtures и manifest.
+
+    Args:
+        output: Пустой собственный каталог без symlink.
+        profile: small либо acceptance с большими файлами.
+        memory_bytes: Явная память хоста либо измерение ОС для acceptance.
+    Returns:
+        Manifest с фактическими хешами; нехватка диска/чужие файлы останавливают запись."""
     if profile not in {"small", "acceptance"}:
         raise ValueError("Неизвестный профиль")
     if output.is_symlink():
@@ -186,6 +214,12 @@ def generate(output: Path, profile: str, memory_bytes: int | None = None) -> dic
 
 
 def verify(root: Path) -> dict:
+    """Перечитывает файлы manifest и проверяет размеры/SHA-256.
+
+    Args:
+        root: Каталог подготовленных синтетических fixtures.
+    Returns:
+        Статистика проверенных файлов; несоответствие даёт исключение."""
     manifest_path = root / "manifest.json"
     if manifest_path.is_symlink() or manifest_path.stat().st_size > 4 * MIB:
         raise ValueError("Некорректный manifest")

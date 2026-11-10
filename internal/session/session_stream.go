@@ -10,13 +10,19 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
+// SessionPreferencesField — tag фиксированных настроек одного буфера.
 const SessionPreferencesField uint32 = 3
 
+// BufferPreferences задаёт TabWidth/IndentWidth в колонках, UseTabs,
+// WordWrap, ShowWhitespace, Highlight и пользовательский запрет ReadOnly.
+// Настройки независимы от текста, dirty и общей истории.
 type BufferPreferences struct {
 	TabWidth, IndentWidth                                  uint32
 	UseTabs, WordWrap, ShowWhitespace, Highlight, ReadOnly bool
 }
 
+// Validate проверяет положительные signed-int ширины p; возвращает
+// ErrInvalid при нуле/переполнении, иначе nil.
 func (p BufferPreferences) Validate() error {
 	// Scintilla принимает эти величины через положительный signed int.
 	if p.TabWidth == 0 || p.IndentWidth == 0 || p.TabWidth > math.MaxInt32 || p.IndentWidth > math.MaxInt32 {
@@ -24,6 +30,9 @@ func (p BufferPreferences) Validate() error {
 	}
 	return nil
 }
+
+// EncodeBufferPreferences кодирует проверенные p в 32 байта schema 1
+// с нулевым резервом. Возвращает массив либо ErrInvalid для неверной ширины.
 func EncodeBufferPreferences(p BufferPreferences) (out [32]byte, failure error) {
 	if err := p.Validate(); err != nil {
 		return out, err
@@ -38,6 +47,9 @@ func EncodeBufferPreferences(p BufferPreferences) (out [32]byte, failure error) 
 	binary.LittleEndian.PutUint32(out[8:12], p.IndentWidth)
 	return out, nil
 }
+
+// DecodeBufferPreferences проверяет длину data, схему, биты и ширины.
+// Возвращает BufferPreferences либо ErrManifestCorrupt/ErrInvalid; data не удерживает.
 func DecodeBufferPreferences(data []byte) (BufferPreferences, error) {
 	if len(data) != 32 || binary.LittleEndian.Uint16(data[:2]) != 1 || data[2]&^byte(31) != 0 || data[3] != 0 || !allZero(data[12:]) {
 		return BufferPreferences{}, ErrManifestCorrupt
@@ -56,8 +68,12 @@ type SessionSink interface {
 	CommitDocument(context.Context, SessionDocument, BufferPreferences) error
 	RejectDocument(context.Context, uint64, error) error
 }
+
+// SessionValidator проверяет SessionDocument и BufferPreferences под ctx
+// до Commit потребителя. Возвращает причину отказа либо nil; текст не изменяет.
 type SessionValidator func(context.Context, SessionDocument, BufferPreferences) error
 
+// sessionReader собирает только фиксированные state/preferences, проверяет UTF-8 путь потоково и пересылает opaque поля.
 type sessionReader struct {
 	sink                              SessionSink
 	validate                          SessionValidator
@@ -73,10 +89,14 @@ type sessionReader struct {
 	prefs                             BufferPreferences
 }
 
+// BeginDocument сбрасывает staging r для id и передаёт начало sink под ctx.
+// Возвращает ошибку sink; прежний staging не публикуется.
 func (r *sessionReader) BeginDocument(ctx context.Context, id uint64) error {
 	*r = sessionReader{sink: r.sink, validate: r.validate, id: id}
 	return r.sink.BeginDocument(ctx, id)
 }
+
+// path проверяет UTF-8/NUL на границах произвольных chunks с carry до четырёх байтов.
 func (r *sessionReader) path(data []byte, last bool) error {
 	for _, value := range data {
 		if value == 0 || r.used == len(r.tail) {
@@ -97,6 +117,9 @@ func (r *sessionReader) path(data []byte, last bool) error {
 	}
 	return nil
 }
+
+// Field проверяет tag/offset/data/last под ctx, сохраняя только фиксированные
+// поля и пересылая borrowed chunk sink. Возвращает ошибку формата/пути/sink.
 func (r *sessionReader) Field(ctx context.Context, tag uint32, offset uint64, data []byte, last bool) error {
 	switch tag {
 	case SessionStateField:
@@ -132,6 +155,9 @@ func (r *sessionReader) Field(ctx context.Context, tag uint32, offset uint64, da
 	}
 	return r.sink.Field(ctx, tag, offset, data, last)
 }
+
+// ValidateDocument сверяет id с собранными полями r под ctx и вызывает
+// внешний validator. Возвращает ошибку формата/validator, сохраняя draft.
 func (r *sessionReader) ValidateDocument(ctx context.Context, id uint64) error {
 	if id != r.id || !r.hasState || !r.hasPreferences {
 		return ErrManifestCorrupt
@@ -156,13 +182,23 @@ func (r *sessionReader) ValidateDocument(ctx context.Context, id uint64) error {
 	r.prefs = prefs
 	return nil
 }
+
+// CommitDocument передаёт ранее проверенные state/preferences r в sink
+// под ctx; id уже проверен. Возвращает исход публикации sink без повтора.
 func (r *sessionReader) CommitDocument(ctx context.Context, id uint64) error {
 	return r.sink.CommitDocument(ctx, r.decoded, r.prefs)
 }
+
+// RejectDocument передаёт id и cause в sink под ctx и возвращает его
+// ошибку; отклонённый staging нельзя публиковать.
 func (r *sessionReader) RejectDocument(ctx context.Context, id uint64, cause error) error {
 	return r.sink.RejectDocument(ctx, id, cause)
 }
 
+// ReadSession читает backend под ctx через проверенный manifest reader.
+// sink получает потоковые draft поля, validate при наличии проверяет фиксированное
+// состояние до Commit. Возвращает ManifestResult и ошибку схемы/порчи/I/O
+// либо sink/validator; Complete и Uncertain нужно учитывать даже при partial result.
 func ReadSession(ctx context.Context, backend document.PageBackend, sink SessionSink, validate SessionValidator) (ManifestResult, error) {
 	if sink == nil {
 		return ManifestResult{}, document.ErrInvalid

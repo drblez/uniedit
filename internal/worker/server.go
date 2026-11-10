@@ -12,20 +12,30 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/platform"
 )
 
+// Handler выполняет один request под ctx с ограниченным gate и JobOutput.
+// Handle возвращает Frame результата либо ошибку; request payload заимствован
+// до возврата, output синхронный, физические files принадлежат worker.
+// Команды не являются shell и не выполняются на GUI потоке.
 type Handler interface {
 	Handle(context.Context, Frame, platform.IOGate, *JobOutput) (Frame, error)
 }
+
+// frameWriter сериализует под mu кадры заимствованного writer без смешивания bytes.
 type frameWriter struct {
 	mu     sync.Mutex
 	writer io.Writer
 }
 
+// Send синхронно сериализует заимствованный frame одним WriteFrame под mutex.
+// Возвращает ошибку framing/writer; успех не подтверждает принятие кадра parent.
 func (w *frameWriter) Send(frame Frame) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return WriteFrame(w.writer, frame)
 }
 
+// JobOutput сохраняет request binding и sender результата. mu/lastProgress
+// ограничивают Progress до одного сообщения в 100 мс без накопления текста.
 type JobOutput struct {
 	request      Header
 	sender       FrameSender
@@ -33,6 +43,10 @@ type JobOutput struct {
 	lastProgress time.Time
 }
 
+// Emit принимает kind Viewport/CommitBatch и заимствованный payload≤256 КиБ,
+// сохраняет bindings исходного запроса и синхронно отправляет кадр.
+// Возвращает ErrProtocol для иных kinds либо ошибку sender; payload должен
+// оставаться неизменным до возврата. Полный документ в queue не собирается.
 func (o *JobOutput) Emit(kind MessageKind, payload []byte) error {
 	if kind != ViewportMessage && kind != CommitBatchMessage {
 		return ErrProtocol
@@ -41,6 +55,11 @@ func (o *JobOutput) Emit(kind MessageKind, payload []byte) error {
 	header.Kind = kind
 	return o.sender.Send(Frame{Header: header, Payload: payload})
 }
+
+// Progress принимает обработанные bytes/lines и текущее now. Возвращает
+// ошибку sender либо nil; обновления чаще 100 мс подавляются без отправки.
+// Передаёт только численные counters с bindings запроса, lastProgress меняется
+// лишь после успешного Send. Часы и монотонность counters обеспечивает handler.
 func (o *JobOutput) Progress(bytes, lines uint64, now time.Time) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -58,25 +77,39 @@ func (o *JobOutput) Progress(bytes, lines uint64, now time.Time) error {
 	return nil
 }
 
+// WorkerPanic хранит скрытую cause и безопасный runtime trace паники Handler/
+// transport callback. Error/DiagnosticCode не включают произвольные данные panic.
 type WorkerPanic struct {
 	trace diagnostics.Trace
 	cause error
 }
 
+// Error возвращает фиксированную строку внутреннего отказа, скрывая cause/trace.
 func (e *WorkerPanic) Error() string { return "внутренняя ошибка worker" }
+
+// Unwrap возвращает сохранённую исходную причину для errors.Is/As.
+// Полученную ошибку нельзя сериализовать в журнал без фильтрации чувствительных данных.
 func (e *WorkerPanic) Unwrap() error {
 	if e == nil {
 		return nil
 	}
 	return e.cause
 }
+
+// DiagnosticCode возвращает фиксированный allowlist код PanicFailure без исходного текста.
 func (e *WorkerPanic) DiagnosticCode() string { return "PanicFailure" }
+
+// DiagnosticTrace возвращает безопасный runtime Trace, nil receiver даёт
+// пустой Trace. Аргументы функций и пользовательская cause в него не копируются.
 func (e *WorkerPanic) DiagnosticTrace() diagnostics.Trace {
 	if e == nil {
 		return diagnostics.Trace{}
 	}
 	return e.trace
 }
+
+// runHandler ограничивает panic одного Handler безопасным WorkerPanic со стеком;
+// не отменяет задним числом совершённую публикацию и не скрывает ownership.
 func runHandler(ctx context.Context, handler Handler, request Frame, gate platform.IOGate, output *JobOutput) (reply Frame, err error) {
 	defer func() {
 		if value := recover(); value != nil {
@@ -87,11 +120,16 @@ func runHandler(ctx context.Context, handler Handler, request Frame, gate platfo
 	return handler.Handle(ctx, request, gate, output)
 }
 
+// Server связывает checked role с единственным handler, разделяя управление
+// IPC и синхронный файловый actor. Run владеет input lifecycle отдельно от output.
 type Server struct {
 	role    Role
 	handler Handler
 }
 
+// NewServer принимает поддержанную role и обязательный handler. Возвращает
+// Server либо ErrProtocol; constructor не открывает файлов/pipe и не стартует
+// фоновые задачи. Runtime lifecycle запускает один Run владельца worker.
 func NewServer(role Role, handler Handler) (*Server, error) {
 	if !validRole(role) || handler == nil {
 		return nil, ErrProtocol
@@ -99,10 +137,13 @@ func NewServer(role Role, handler Handler) (*Server, error) {
 	return &Server{role: role, handler: handler}, nil
 }
 
+// frameRead передаёт owned frame либо err одного IPC reader шага в управляющий loop.
 type frameRead struct {
 	frame Frame
 	err   error
 }
+
+// jobResult возвращает frame/err завершившегося Handler без прямой записи в IPC writer.
 type jobResult struct {
 	frame Frame
 	err   error
@@ -112,6 +153,12 @@ type jobResult struct {
 // единственная goroutine; цикл IPC остаётся доступен для permit/Cancel.
 // Ожидающие задачи принадлежат очереди parent (≤4), worker одновременно принимает
 // один Start. Cancel заканчивает процесс, его реальные файлы удерживаются до Exit.
+// Run принимает ctx жизни child, owned input и заимствованный output IPC.
+// Возвращает ошибку framing/контекста/Close либо nil штатного выхода;
+// отказ Handler отправляется безопасным Failed кадром. input закрывает и
+// ожидает reader goroutine. Handler выполняется отдельно
+// от управляющего IPC, строго один активный Start; Cancel завершает процесс,
+// не создавая ложного физического Close/Exit внутри RPC результата.
 func (s *Server) Run(ctx context.Context, input io.ReadCloser, output io.Writer) (resultError error) {
 	if ctx == nil || input == nil || output == nil {
 		return ErrProtocol

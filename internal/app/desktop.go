@@ -9,11 +9,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"git.drblez.ru/drblez/uniedit/internal/command"
 	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/highlight"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
 	"git.drblez.ru/drblez/uniedit/internal/search"
 	"git.drblez.ru/drblez/uniedit/internal/session"
 	"git.drblez.ru/drblez/uniedit/internal/source"
+	"git.drblez.ru/drblez/uniedit/internal/structured"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
 	"git.drblez.ru/drblez/uniedit/internal/view"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
@@ -27,8 +30,16 @@ type DesktopOptions struct {
 	BasePath, WorkerExecutable string
 	// StatePath задаёт изолированное служебное хранилище; пустое значение выбирает каталог ОС.
 	StatePath string
+	// IndexingPolicy допускает автоматический фон лишь после пяти реальных A/B пар;
+	// nil отключает автоматическое построение, явный --index остаётся отдельным запросом.
+	IndexingPolicy *source.IndexPolicy
 	// MaxWorkingBytes ограничивает дополнительный peak операции, ноль — политика ОС.
 	MaxWorkingBytes uint64
+	// StyleRunner подменяет только backend необязательного lex вызова.
+	// ctx — срок/отмена, pool — controlled workers, documentID/request/hash —
+	// immutable snapshot, files — пять заимствованных cache capabilities.
+	// Возвращает reply/ошибку без публикации native текста; nil — production backend.
+	StyleRunner func(context.Context, *worker.Pool, uint64, highlight.BaselineRequest, [32]byte, [5]*worker.RemoteFile) (highlight.BaselineReply, error)
 	// BudgetUpdates принимает новые RAM бюджеты от владельца конфигурации; nil отключает обновления.
 	// Последнее значение применяется к проекции активного документа без правки текста.
 	BudgetUpdates <-chan uint64
@@ -38,12 +49,14 @@ type DesktopOptions struct {
 
 // События не содержат текста или путей и пригодны для локальных метрик/приёмки.
 type DesktopEvent struct {
-	Kind       string
-	DocumentID document.DocumentID
-	ReadOnly   bool
-	Mode       document.Mode
-	Duration   time.Duration
-	Bytes      uint64
+	// StructuredLine/Column/Offset содержат только численные исходные координаты ошибки.
+	StructuredLine, StructuredColumn, StructuredOffset uint64
+	Kind                                               string
+	DocumentID                                         document.DocumentID
+	ReadOnly                                           bool
+	Mode                                               document.Mode
+	Duration                                           time.Duration
+	Bytes                                              uint64
 	// Action — номер выполненного native действия; Revision — текущая ревизия модели.
 	Action   uint64
 	Revision document.Revision
@@ -52,10 +65,32 @@ type DesktopEvent struct {
 	// View и XOffset описывают логические позиции текущей проекции без текста/путей.
 	View    view.ViewState
 	XOffset uint64
+	// ResultSetID/SearchRows/SearchMatches относятся к поиску, без query/paths.
+	ResultSetID, SearchRows, SearchMatches uint64
+	// NativeTimeoutCommand — enum неотвеченного ACK; ноль означает другой исход.
+	NativeTimeoutCommand uint32
+	// NativeFailureStatus — фиксированный ABI status, ноль для прочих ошибок.
+	NativeFailureStatus uint32
+	// FailureNotice содержит только предопределённое безопасное сообщение,
+	// то же, что status bar; исходный error/path/query сюда не копируются.
+	FailureNotice string
+	// SearchCompleteness — фиксированный enum полноты; пользовательский текст не передаётся.
+	SearchCompleteness string
+	// SearchWorkers — численный снимок supervisor после terminal поиска; paths,
+	// образцы и текст отсутствуют. Используется для диагностики Cancel/Wait/fencing.
+	SearchWorkers [4]worker.SupervisorSnapshot
 }
 
 // desktopJob — owned ограниченное задание единственного action actor.
 type desktopJob struct {
+	// commandToken/Upper/Blocks — opaque native transfer, текст в queue не хранится.
+	commandToken, commandUpper, commandBlocks uint64
+	// line передаёт проверенный LOCATE, ноль оставляет GUI запрос номера.
+	line uint64
+	// browseOnly запрашивает SourceRoot без подготовки Edit.
+	browseOnly bool
+	// position передаёт точную позицию внутреннего refresh без округления шкалой.
+	position             *document.DocPosition
 	style                *desktopStyleResult
 	format               *document.Format
 	context              context.Context
@@ -69,6 +104,11 @@ type desktopJob struct {
 	frame    *qt.EditFrame
 	snapshot *qt.ViewSnapshot
 	arg      uint64
+	// resultRequest содержит только проверенные opaque ID/ordinal результата.
+	resultRequest    *qt.ResultsRequest
+	structureRequest *qt.StructureRequest
+	// exportFallback передаёт frozen prefix после отказа clipboard по ресурсам.
+	exportFallback *desktopExportJob
 }
 
 // desktopResult возвращает terminal исход одного задания transport loop.
@@ -80,6 +120,32 @@ type desktopResult struct {
 
 // desktopRecord связывает одну Go-модель с текущей native проекцией и pending I/O.
 type desktopRecord struct {
+	// structure — optional lazy cache текущего immutable snapshot.
+	structure *desktopStructure
+
+	// gutter mapping не хранит текст/полный индекс: одна доказанная source line опора.
+	gutterView       qt.Handle
+	gutterGeneration uint64
+	gutterAnchor     gutterLineAnchor
+	// columns управляет только визуальной шкалой текущей вкладки.
+	columns bool
+	// filter удерживает только derived visibility и исходный native view для RESET.
+	filter *desktopFilter
+	// filterPending сохраняет условия после отказа rebuild уже изменённого root.
+	filterPending *filterRebuild
+	// indexInput/indexNext принадлежат idle actor, не отдельному потоку/таймеру.
+	indexInput     *worker.RemoteFile
+	indexNext      *source.SparseAnchor
+	indexRequested bool
+	// indexManual отличает явный запрос от автоматически разрешённого фона.
+	indexManual bool
+	indexStatus string
+	// follow/followFile принадлежат serial desktop owner; файл закрывается при Stop.
+	follow     *source.Follow
+	followFile *worker.RemoteFile
+	// autoScroll независим от разрешения Follow.
+	autoScroll   bool
+	followStatus string
 	// pendingProjection сохраняет Browse до ресурсного допуска и полного native swap.
 	pendingProjection bool
 	// hidden удерживает дополнительный native handle при неизвестном Dispose/swap.
@@ -101,10 +167,20 @@ type desktopRecord struct {
 	page     *view.ViewportPage
 	serial   uint64
 	xOffset  uint64
-	full     bool
-	seq      uint64
-	edit     *desktopEdit
-	find     search.Request
+	// navigationIndex хранит только ограниченные опорные точки SourceRoot.
+	navigationIndex *source.SparseIndex
+	// verticalGoal сохраняет столбец при движении через короткие строки.
+	verticalGoal document.Count
+	// keepViewport допускает независимую глобальную прокрутку без переноса cursor.
+	keepViewport bool
+	full         bool
+	seq          uint64
+	edit         *desktopEdit
+	// findQuery хранит семантику общего matcher для Find Next без повторного диалога.
+	findQuery *nativeSearchQuery
+	// findEmpty отличает уже показанный нулевой hit от нового поиска на cursor.
+	findEmpty         document.DocPosition
+	findEmptyRevision document.Revision
 	// pendingSave сохраняется до BeginSave; после аварии блокирует слепой повтор.
 	pendingSave  platform.ObjectName
 	heldSave     *worker.RemoteSave
@@ -113,6 +189,23 @@ type desktopRecord struct {
 
 // desktopOwner сериализует мутации всех документов; Poll и WAL работают независимо.
 type desktopOwner struct {
+	// lineGutter включает явную проверку номеров только для показанного поля P2.
+	lineGutter bool
+	// structureNativeMemory удерживает bounded Qt model cache до Clear ACK.
+	structureNativeMemory *worker.MemoryLease
+	heldStructureBudgets  []*structuredBudget
+	// commandHistory живёт только до закрытия текущего сеанса, без persist.
+	commandHistory *command.History
+	// profile владеет только UI preferences, отдельный State journal не содержит текста.
+	profile        session.Profile
+	profileFile    *worker.RemoteFile
+	profileJournal *session.ProfileJournal
+	profileFailure error
+	// heldInputs сохраняет admission native копии до подтверждённого Clear.
+	heldCommandInputs, heldLineInputs []*worker.MemoryLease
+	// indexActive/searchActive управляют низким приоритетом необязательных порций.
+	indexActive     atomic.Bool
+	searchActive    atomic.Int64
 	preparing       atomic.Uint64     // preparing адресует Browse, обслуживаемый progress callback.
 	cancelPreparing atomic.Bool       // cancelPreparing отменяет копию между I/O порциями.
 	browse          chan desktopJob   // browse удерживает максимум один запрос соседнего экрана.
@@ -121,16 +214,24 @@ type desktopOwner struct {
 	running      context.Context
 	styles       *desktopStyles
 	styleResults chan desktopStyleResult
-	options      DesktopOptions
-	client       *qt.Client
-	pool         *worker.Pool
-	governor     *worker.MemoryGovernor
-	index        *OpenDocuments
-	records      map[document.DocumentID]*desktopRecord
-	state        *worker.RemoteDirectory
-	namespace    uint64
-	protection   *desktopProtection
-	prompts      chan qt.Event
+	// searches принадлежит actor; pointer публикует fully initialized controller.
+	searches      *desktopSearches
+	searchesPtr   atomic.Pointer[desktopSearches]
+	searchResults chan desktopSearchResult
+	// exports работает независимо от action actor; pointer нужен только Cancel.
+	exports       *desktopExports
+	exportsPtr    atomic.Pointer[desktopExports]
+	exportResults chan desktopExportResult
+	options       DesktopOptions
+	client        *qt.Client
+	pool          *worker.Pool
+	governor      *worker.MemoryGovernor
+	index         *OpenDocuments
+	records       map[document.DocumentID]*desktopRecord
+	state         *worker.RemoteDirectory
+	namespace     uint64
+	protection    *desktopProtection
+	prompts       chan qt.Event
 
 	registry       *session.Registry
 	registryFile   *worker.RemoteFile
@@ -183,8 +284,12 @@ func awaitDesktopMeasurement(ctx context.Context, future *worker.Future) (worker
 			return result, result.Err
 		case _, ok := <-future.Events():
 			if !ok {
-				result := <-future.Result()
-				return result, result.Err
+				select {
+				case <-ctx.Done():
+					return worker.CallResult{}, ctx.Err()
+				case result := <-future.Result():
+					return result, result.Err
+				}
 			}
 		}
 	}
@@ -252,7 +357,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 		_, err = o.client.Call(ctx, o.request(record, qt.ShowViewCommand), nil)
 		o.active = decision.Existing
 		if err == nil {
-			if record.editor == nil {
+			if record.editor == nil && !job.browseOnly && record.follow == nil {
 				err = o.prepareRecord(ctx, record)
 			} else if record.pendingProjection {
 				err = o.installEditor(ctx, record)
@@ -261,6 +366,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 		return DesktopEvent{Kind: "Activated", DocumentID: decision.Existing, Mode: document.Browse, ReadOnly: record.source.ReadOnlyRequested}, err
 	}
 	ticket := decision.Ticket
+	ticket.browseOnly = job.browseOnly
 	committed := false
 	defer func() {
 		if !committed {
@@ -323,7 +429,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 		return event, err
 	}
 	request = o.request(record, qt.SetTabStateCommand)
-	request.Arg0 = uint64(1) << qt.CloseTabAction
+	request.Arg0 = uint64(1)<<qt.CloseTabAction | uint64(1)<<qt.FindAction | uint64(1)<<qt.FindNextAction | uint64(1)<<qt.GoToLineAction | uint64(1)<<qt.SelectAllAction | uint64(1)<<qt.CopyAction
 	if _, err = o.client.Call(ctx, request, payload); err != nil {
 		return event, err
 	}
@@ -336,6 +442,22 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 	committed = true
 	// Native уже владеет своей ограниченной копией; Go не хранит дубликат экрана.
 	record.page = &opened.Page
+	if err = o.navigationMetadata(ctx, record); err != nil {
+		return event, err
+	}
+	if job.browseOnly {
+		if o.options.Startup.Index || o.options.IndexingPolicy != nil && o.options.IndexingPolicy.Snapshot().Allowed {
+			r := record
+			r.indexManual = o.options.Startup.Index
+			r.indexRequested = true
+			o.indexActive.Store(true)
+		}
+		o.tryStyling(ctx, record, false)
+		if err = o.tabMetadata(ctx, record); err != nil {
+			return event, err
+		}
+		return DesktopEvent{Kind: "BrowseOpened", DocumentID: state.ID, ReadOnly: true, Mode: document.Browse, Bytes: offset}, nil
+	}
 	if err = o.prepareRecord(ctx, record); err != nil {
 		// Browse остаётся доступным; не выдаём незащищённую модель за готовый Edit.
 		return DesktopEvent{DocumentID: state.ID}, err
@@ -349,6 +471,12 @@ func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEve
 	if !ok || record.handle != job.view {
 		return DesktopEvent{}, document.ErrStale
 	}
+	if err := o.stopIndex(ctx, record); err != nil {
+		return DesktopEvent{}, err
+	}
+	if err := o.stopFollow(ctx, record); err != nil {
+		return DesktopEvent{}, err
+	}
 	request := o.request(record, qt.DisposeViewCommand)
 	if request.ExpectedRevision != job.revision || request.WindowGeneration != job.generation {
 		return DesktopEvent{}, document.ErrStale
@@ -356,6 +484,7 @@ func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEve
 	if _, err := o.client.Call(ctx, request, nil); err != nil {
 		return DesktopEvent{}, err
 	}
+	record.releaseSearchQuery()
 	delete(o.records, document.DocumentID(job.document))
 	if err := o.index.Forget(document.DocumentID(job.document)); err != nil {
 		return DesktopEvent{}, err
@@ -365,6 +494,13 @@ func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEve
 
 // shutdown выполняет ограниченный drain вне GUI и не выдаёт неизвестный Wait за успех.
 func (o *desktopOwner) shutdown() error {
+	// Только фиксированные этапы: диагностике не нужны пути или содержимое.
+	stageError := func(stage string, err error) error {
+		if err == nil {
+			return nil
+		}
+		return fmt.Errorf("завершение: %s: %w", stage, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	ctx = worker.WithOperationID(ctx, math.MaxUint64-1)
 	defer cancel()
@@ -378,13 +514,33 @@ func (o *desktopOwner) shutdown() error {
 			failure = errors.Join(failure, ctx.Err())
 		}
 	}
+	// Ранее отменённый readonly RPC мог оставить fence общего тома уже до
+	// shutdown. Снимаем его только через физический Wait/inspection читателя,
+	// прежде чем обращаться к State. Здоровые фоновые owners здесь не отменяем.
+	if o.pool != nil {
+		restarted, err := o.pool.RecoverReadOnly(ctx, o.options.WorkerExecutable)
+		failure = errors.Join(failure, stageError("отменённые читатели", err))
+		if err == nil && restarted != 0 {
+			failure = errors.Join(failure, stageError("готовность читателей", waitPoolReady(ctx, o.pool)))
+		}
+	}
 	for id, record := range o.records {
+		if record.filterPending != nil {
+			releaseFilterMoves(record.filterPending.old.moves)
+		}
+		record.releaseSearchQuery()
 		if record.edit != nil && record.edit.proposal != nil {
 			failure = errors.Join(failure, record.edit.proposal.Abort())
 		}
 		if record.editor != nil {
-			failure = errors.Join(failure, record.editor.Log.Sync(ctx))
-			failure = errors.Join(failure, o.checkpointRecord(ctx, record, false))
+			failure = errors.Join(failure, stageError("WAL", record.editor.Log.Sync(ctx)))
+			failure = errors.Join(failure, stageError("checkpoint документа", o.checkpointRecord(ctx, record, false)))
+		}
+		failure = errors.Join(failure, stageError("Follow Close", errors.Join(o.stopIndex(ctx, record), o.stopFollow(ctx, record))))
+		if record.filter != nil {
+			_, e := o.client.Call(ctx, o.request(record.filter.original, qt.DisposeViewCommand), nil)
+			failure = errors.Join(failure, e, record.filter.close(ctx))
+			releaseFilterMoves(record.filter.moves)
 		}
 		if record.hidden != nil {
 			_, err := o.client.Call(ctx, o.request(record.hidden, qt.DisposeViewCommand), nil)
@@ -393,18 +549,55 @@ func (o *desktopOwner) shutdown() error {
 			}
 		}
 		_, err := o.client.Call(ctx, o.request(record, qt.DisposeViewCommand), nil)
-		failure = errors.Join(failure, err)
+		failure = errors.Join(failure, stageError("native view", err))
 		if err == nil {
 			delete(o.records, id)
 		}
 	}
+	// Native копии очищаются до release Go admission, даже при повторном RunDesktop.
+	_, structureError := o.client.Call(ctx, qt.Request{Kind: qt.StructureClearCommand}, nil)
+	failure = errors.Join(failure, stageError("дерево", structureError))
+	if structureError == nil && o.structureNativeMemory != nil {
+		o.structureNativeMemory.Release()
+		o.structureNativeMemory = nil
+	}
+	_, lineError := o.client.Call(ctx, qt.Request{Kind: qt.LineClearCommand}, nil)
+	failure = errors.Join(failure, stageError("строковые метки", lineError))
+	if lineError == nil {
+		for _, lease := range o.heldLineInputs {
+			lease.Release()
+		}
+		o.heldLineInputs = nil
+	}
+	_, commandError := o.client.Call(ctx, qt.Request{Kind: qt.CommandClearCommand}, nil)
+	failure = errors.Join(failure, stageError("история команд", commandError))
+	if commandError == nil {
+		for _, lease := range o.heldCommandInputs {
+			lease.Release()
+		}
+		o.heldCommandInputs = nil
+		if o.commandHistory != nil {
+			o.commandHistory.Close()
+		}
+	}
+	if o.profileFile != nil {
+		failure = errors.Join(failure, stageError("настройки", o.profileFile.Close(ctx)))
+	}
 	if o.registryFile != nil {
-		failure = errors.Join(failure, o.registryFile.Close(ctx))
+		failure = errors.Join(failure, stageError("registry", o.registryFile.Close(ctx)))
 	}
 	if o.state != nil {
-		failure = errors.Join(failure, o.state.Close(ctx))
+		failure = errors.Join(failure, stageError("state directory", o.state.Close(ctx)))
 	}
-	// Только после critical State barrier допускается отмена производного цвета.
+	// Только после critical State barrier допускается отмена производных owners.
+	// Cancel readonly preview может временно fence общий том до физического Wait;
+	// это не должно опережать защиту root/WAL/registry несохранённых документов.
+	if o.exports != nil {
+		failure = errors.Join(failure, stageError("экспорт", o.exports.Close(ctx)))
+	}
+	if o.searches != nil {
+		failure = errors.Join(failure, stageError("поиск", o.searches.Close(ctx)))
+	}
 	if o.styles != nil {
 		o.styles.cancel()
 		select {
@@ -417,9 +610,18 @@ func (o *desktopOwner) shutdown() error {
 	if o.pool != nil {
 		o.pool.Stop()
 		waitErr := o.pool.Wait(ctx)
+		if waitErr == nil {
+			for _, budget := range o.heldStructureBudgets {
+				failure = errors.Join(failure, budget.close())
+			}
+			o.heldStructureBudgets = nil
+		}
 		failure = errors.Join(failure, waitErr)
 		if waitErr == nil && o.styles != nil {
 			failure = errors.Join(failure, o.styles.releaseHeld())
+		}
+		if waitErr == nil && o.searches != nil {
+			o.searches.releaseExited()
 		}
 	}
 	return failure
@@ -427,9 +629,43 @@ func (o *desktopOwner) shutdown() error {
 
 // desktopNotice переводит внутреннюю ошибку в сообщение без путей и содержимого.
 func desktopNotice(err error) string {
+	var structuredProblem *structured.SyntaxError
+	if errors.As(err, &structuredProblem) {
+		return structuredProblem.Error()
+	}
+	if errors.Is(err, view.ErrFilterStale) {
+		return "Ручные исключения устарели. Показан полный документ; сбросьте фильтры перед новой фильтрацией."
+	}
+	if errors.Is(err, view.ErrHiddenRange) {
+		return "Диапазон включает скрытые строки. Раскройте их перед изменением."
+	}
+	var filter *filterFailure
+	if errors.As(err, &filter) {
+		return filter.Error()
+	}
 	switch {
+	case errors.Is(err, structured.ErrTreeStale):
+		return "Дерево или XPath выдача устарели. Обновите структуру текущего документа."
+	case errors.Is(err, structured.ErrXPath):
+		return "Неверный XPath 1.0, namespace или неподдерживаемая функция. Внешние и пользовательские функции недоступны."
+	case errors.Is(err, ErrShortcutConflict):
+		return "Сочетание клавиш занято другой командой или операционной системой. Прежняя конфигурация сохранена."
+	case errors.Is(err, session.ErrProfile):
+		return "Настройки профиля повреждены или имеют неизвестную схему. Последняя проверенная настройка сохранена; требуется обследование файла настроек."
+	case errors.Is(err, errLineNumber):
+		return "Введите положительный номер исходной строки."
+	case errors.Is(err, errLineAbsent):
+		return "В документе нет строки с таким номером."
+	case errors.Is(err, search.ErrReplacement):
+		return "Неверный шаблон замены. Допустимы $1, ${name} и $$; проверьте, что указанные группы есть в выражении."
+	case errors.Is(err, search.ErrInvalid):
+		return "Неверный поисковый запрос или неподдерживаемое регулярное выражение. Проверьте синтаксис Go regexp; обратные ссылки и просмотр назад не поддерживаются."
+	case errors.Is(err, search.ErrResource):
+		return "Недостаточно подтверждённого ресурса для поиска. Освободите память и повторите."
 	case errors.Is(err, session.ErrGenerationUncertain):
 		return "Исход сохранения не установлен. Журнал и участники сохранены для обследования; повторная публикация заблокирована."
+	case errors.Is(err, document.ErrReadOnly):
+		return "Действие недоступно в текущем режиме просмотра или только для чтения."
 	case errors.Is(err, source.ErrInvalidEncoding), errors.Is(err, source.ErrBOM):
 		return "Не удалось открыть: неверная или неподдерживаемая кодировка."
 	case errors.Is(err, source.ErrStaleSource):
@@ -462,6 +698,8 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	defer cancel()
 	owner.running = workCtx
 	owner.styleResults = make(chan desktopStyleResult, 1)
+	owner.searchResults = make(chan desktopSearchResult, 4)
+	owner.exportResults = make(chan desktopExportResult, 1)
 	owner.protection = newDesktopProtection(workCtx)
 	jobs := make(chan desktopJob, 1)
 	results := make(chan desktopResult, 1)
@@ -482,15 +720,29 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 							var err error
 							if job.frame != nil {
 								result.event, err = owner.editFrame(jobCtx, job)
-							} else if job.action != 0 {
+							} else if job.action != 0 || job.resultRequest != nil || job.exportFallback != nil {
 								result.event, err = owner.action(jobCtx, job)
 							} else {
 								result.event, err = owner.open(jobCtx, job)
+							}
+							if err == nil {
+								err = owner.refreshResultActuality(jobCtx)
 							}
 							return err
 						})
 					}
 					result.failure = err
+					var nativeTimeout *qt.CallTimeoutError
+					if errors.As(err, &nativeTimeout) {
+						result.event.NativeTimeoutCommand = nativeTimeout.Command
+					}
+					var nativeFailure *qt.Error
+					if errors.As(err, &nativeFailure) {
+						result.event.NativeFailureStatus = uint32(nativeFailure.Status)
+					}
+					if err != nil {
+						result.event.FailureNotice = desktopNotice(err)
+					}
 					result.event.Duration = time.Since(started)
 					result.event.Action = job.action
 					if record := owner.records[result.event.DocumentID]; record != nil {
@@ -498,6 +750,8 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						if record.editor != nil {
 							result.event.View = record.editor.View.Snapshot()
 							result.event.XOffset = record.xOffset
+						} else if record.source.View != nil {
+							result.event.View = record.source.View.Snapshot()
 						}
 					}
 					select {
@@ -522,6 +776,8 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	initial := 0
 	var pending *desktopJob
 	var pendingCancel *desktopJob
+	var pendingCommand *desktopJob
+	var pendingLine *desktopJob
 	var busyFrame bool
 	var busyAction uint64
 	var controls = []desktopJob{{action: desktopInitialize}}
@@ -532,6 +788,8 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	lastFailure := ""
 	openDialog, enableOpen := false, true
 	var explicitFormat *document.Format
+	browseOpen := false
+	lastFollow := time.Now()
 	var cancelOperation context.CancelFunc
 	defer func() {
 		if cancelOperation != nil {
@@ -554,6 +812,42 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				controls = append(controls, desktopJob{action: desktopStyleStatus, style: &copy})
 			}
 			observe(DesktopEvent{Kind: styled.kind, DocumentID: document.DocumentID(styled.binding.DocumentID), Revision: document.Revision(styled.binding.ExpectedRevision)})
+		case searched := <-owner.searchResults:
+			value := DesktopEvent{Kind: "SearchFinished", ResultSetID: searched.id, SearchCompleteness: string(searched.status)}
+			value.SearchWorkers = owner.pool.Snapshots()
+			if owner.searchActive.Add(-1) == 0 && owner.options.IndexingPolicy != nil {
+				owner.options.IndexingPolicy.SetForeground(false)
+			}
+			if searches := owner.searchesPtr.Load(); searches != nil {
+				searches.mu.Lock()
+				if set := searches.sets[searched.id]; set != nil {
+					value.SearchRows = set.state.Boundary.Rows
+					value.SearchMatches = set.state.Boundary.Matches
+				}
+				searches.mu.Unlock()
+			}
+			observe(value)
+			if searched.failure != nil && !errors.Is(searched.failure, context.Canceled) {
+				notice = desktopNotice(searched.failure)
+			}
+		case exported := <-owner.exportResults:
+			observe(DesktopEvent{Kind: "ExportFinished", ResultSetID: exported.id})
+			if exported.fallback != nil {
+				if len(controls) < qt.QueueCapacity {
+					controls = append(controls, desktopJob{exportFallback: exported.fallback})
+				} else {
+					notice = "Очередь действий занята. Повторите экспорт или копирование после завершения текущего действия."
+				}
+			} else if exported.notice != "" {
+				notice = exported.notice
+			} else if exported.failure != nil {
+				notice = "Экспорт не завершён. Данные сохранены; откройте «Незавершённые экспорты» для продолжения."
+				if errors.Is(exported.failure, platform.ErrExportTargetConflict) {
+					notice = "Файл назначения уже существует. Экспорт его не перезаписал; сохранённый вывод требует решения в «Незавершённых экспортах»."
+				}
+			} else {
+				notice = "Экспорт или копирование завершены."
+			}
 		case budget, ok := <-budgetUpdates:
 			if !ok {
 				budgetUpdates = nil
@@ -665,10 +959,51 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 							cancel()
 							continue
 						}
-						pending = &desktopJob{path: path, token: event.Arg1}
+						pending = &desktopJob{path: path, token: event.Arg1, browseOnly: browseOpen}
 						continue
 					}
-					if event.Kind == qt.DialogEvent {
+					if event.Kind == qt.StructureEvent {
+						request, err := qt.DecodeStructureRequest(event)
+						if event.Payload != 0 {
+							_ = qt.FreePayload(event.Payload)
+						}
+						if err != nil {
+							notice = desktopNotice(err)
+							continue
+						}
+						if len(controls) < qt.QueueCapacity {
+							copy := request
+							controls = append(controls, desktopJob{action: desktopStructureRequest, structureRequest: &copy})
+						}
+						continue
+					}
+					if event.Kind == qt.LineCommandEvent {
+						if event.Payload != 0 || event.RequestID == 0 || pendingLine != nil {
+							if event.Payload != 0 {
+								_ = qt.FreePayload(event.Payload)
+							}
+							failure = ErrInvalid
+							closing = true
+							cancel()
+							break
+						}
+						pendingLine = &desktopJob{action: desktopExecuteLineCommands, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration, commandToken: event.RequestID, commandUpper: event.Arg0, commandBlocks: event.Arg1}
+						continue
+					}
+					if event.Kind == qt.CommandEvent {
+						if event.Payload != 0 || event.RequestID == 0 || pendingCommand != nil {
+							if event.Payload != 0 {
+								_ = qt.FreePayload(event.Payload)
+							}
+							failure = ErrInvalid
+							closing = true
+							cancel()
+							continue
+						}
+						pendingCommand = &desktopJob{action: desktopExecuteCommand, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration, commandToken: event.RequestID, commandUpper: event.Arg0, commandBlocks: event.Arg1}
+						continue
+					}
+					if event.Kind == qt.DialogEvent || event.Kind == qt.SearchQueryEvent {
 						select {
 						case owner.prompts <- event:
 						default:
@@ -682,6 +1017,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						continue
 					}
 					if event.Kind == qt.EditBeginEvent || event.Kind == qt.EditDataEvent || event.Kind == qt.EditEndEvent {
+						// Owned edit payloads продолжают использовать прежний bounded путь.
 						frame, decodeErr := qt.DecodeEditFrame(event)
 						if decodeErr != nil {
 							failure = decodeErr
@@ -696,6 +1032,31 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 							continue
 						}
 						edits = append(edits, desktopJob{document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration, frame: &frame})
+						continue
+					}
+					if event.Kind == qt.ResultsEvent {
+						request, decodeErr := qt.DecodeResultsRequest(event)
+						if decodeErr != nil {
+							notice = desktopNotice(decodeErr)
+							continue
+						}
+						searches := owner.searchesPtr.Load()
+						if searches == nil {
+							continue
+						}
+						switch request.Action {
+						case qt.ResultsPageAction:
+							_ = searches.requestPage(request)
+						case qt.ResultsCloseAction:
+							_ = searches.closeSet(request)
+						default:
+							if len(controls) < qt.QueueCapacity {
+								copy := request
+								controls = append(controls, desktopJob{resultRequest: &copy})
+							} else {
+								notice = "Очередь действий занята. Повторите действие."
+							}
+						}
 						continue
 					}
 					var snapshot *qt.ViewSnapshot
@@ -733,10 +1094,21 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						continue
 					}
 					switch event.Arg0 {
+					case qt.OpenBrowseAction:
+						browseOpen = true
+						explicitFormat = nil
+						openDialog = true
 					case qt.OpenAction:
+						browseOpen = false
 						explicitFormat = nil
 						openDialog = true
 					case qt.CancelAction:
+						if exports := owner.exportsPtr.Load(); exports != nil {
+							exports.cancelActive()
+						}
+						if searches := owner.searchesPtr.Load(); searches != nil {
+							searches.cancelActive()
+						}
 						if busy && busyAction == 0 && !busyFrame && owner.preparing.Load() != 0 {
 							owner.cancelPreparing.Store(true)
 						} else if cancelOperation != nil && !busyFrame && busyAction != qt.PasteAction {
@@ -747,9 +1119,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						if event.Arg0 == qt.CloseTabAction && event.DocumentID == owner.preparing.Load() {
 							owner.cancelPreparing.Store(true)
 						}
-						if (event.Arg0 == qt.NextPageAction || event.Arg0 == qt.PreviousPageAction) && event.DocumentID == owner.preparing.Load() {
+						if (event.Arg0 == qt.NextPageAction || event.Arg0 == qt.PreviousPageAction || event.Arg0 == qt.NavigateAction || event.Arg0 == qt.SeekAction || event.Arg0 == qt.SelectAllAction || event.Arg0 == qt.GoToLineAction || event.Arg0 == qt.SelectPositionAction) && event.DocumentID == owner.preparing.Load() {
 							select {
-							case owner.browse <- desktopJob{action: event.Arg0, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration}:
+							case owner.browse <- desktopJob{arg: event.Arg1, action: event.Arg0, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration}:
 							default:
 							}
 							continue
@@ -770,7 +1142,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			kind := 0
 			switch {
 			case enableOpen:
-				request = qt.Request{Kind: qt.GlobalActionsCommand, Arg0: uint64(1)<<qt.OpenAction | uint64(1)<<qt.NewAction | uint64(1)<<qt.OpenEncodingAction | uint64(1)<<qt.CancelAction}
+				request = qt.Request{Kind: qt.GlobalActionsCommand, Arg0: uint64(1)<<qt.ProfileAction | uint64(1)<<qt.LineCommandsAction | uint64(1)<<qt.CommandAction | uint64(1)<<qt.OpenBrowseAction | uint64(1)<<qt.OpenAction | uint64(1)<<qt.NewAction | uint64(1)<<qt.OpenEncodingAction | uint64(1)<<qt.CancelAction | uint64(1)<<qt.FindFilesAction | uint64(1)<<qt.ExportRecoveryAction}
 				kind = 1
 			case token != 0:
 				request = qt.Request{Kind: qt.OpenPathDoneCommand, Arg0: token}
@@ -812,6 +1184,12 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				case len(edits) > 0:
 					job = edits[0]
 					edits = edits[1:]
+				case pendingLine != nil:
+					job = *pendingLine
+					pendingLine = nil
+				case pendingCommand != nil:
+					job = *pendingCommand
+					pendingCommand = nil
 				case pendingBudget != nil:
 					job = desktopJob{action: desktopReproject, arg: *pendingBudget}
 					pendingBudget = nil
@@ -823,12 +1201,18 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					pending = nil
 				case initial < len(options.Startup.Paths):
 					job.path = options.Startup.Paths[initial]
+					job.browseOnly = options.Startup.Browse
 					initial++
+				case time.Since(lastFollow) >= 250*time.Millisecond:
+					job.action = desktopFollowTick
+					lastFollow = time.Now()
+				case owner.indexActive.Load() && owner.searchActive.Load() == 0:
+					job.action = desktopIndexTick
 				default:
 					ready = false
 				}
 				if ready {
-					if job.action == 0 {
+					if job.action == 0 && job.frame == nil && job.resultRequest == nil {
 						notice = "Открытие файла…"
 					}
 					if job.path != "" {

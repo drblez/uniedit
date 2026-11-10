@@ -10,25 +10,42 @@ import (
 	"sync"
 )
 
+// IPCMajor/IPCMinor — точная версия framing/полей; совместимость требует
+// совпадения обоих. MaxHeaderBytes ограничивает JSON metadata 64 КиБ,
+// wireHeaderBytes=20 задаёт prefix magic/version/длины/CRC32C, не payload.
 const (
 	IPCMajor = 1
-	// IPCMinor=2 требует paired helper с PublishedVersion и capabilities
-	// RemoveCache/SyncCacheDirectory. Точное совпадение исключает старый strict codec.
-	IPCMinor        = 2
+	// IPCMinor=5 добавляет потоковую выдачу имён captures для regexp замены.
+	// Точное совпадение исключает worker без нового протокола.
+	IPCMinor        = 5
 	MaxHeaderBytes  = 64 << 10
 	wireHeaderBytes = 20
 )
 
 var (
-	ErrProtocol        = errors.New("недопустимый кадр IPC")
+	// ErrProtocol — недопустимый кадр IPC.
+	ErrProtocol = errors.New("недопустимый кадр IPC")
+	// ErrProtocolVersion — несовместимая версия IPC.
 	ErrProtocolVersion = errors.New("несовместимая версия IPC")
-	ErrFrameSize       = errors.New("недопустимый размер кадра IPC")
-	ErrStaleReply      = errors.New("устаревший ответ worker")
-	ErrLateReply       = errors.New("ответ операции после отмены или завершения")
+	// ErrFrameSize — недопустимый размер кадра IPC.
+	ErrFrameSize = errors.New("недопустимый размер кадра IPC")
+	// ErrStaleReply — устаревший ответ worker.
+	ErrStaleReply = errors.New("устаревший ответ worker")
+	// ErrLateReply — ответ операции после отмены или завершения.
+	ErrLateReply = errors.New("ответ операции после отмены или завершения")
 )
 
+// MessageKind — закрытый enum transport/request/permit/terminal сообщений IPC.
+// Обычные ответы проверяются ReplyTracker, Hello имеет отдельные нулевые bindings.
 type MessageKind string
 
+// HelloMessage согласует процесс; AcceptedMessage подтверждает приём запроса;
+// StartMessage/ReadViewportMessage запрашивают работу. ViewportMessage,
+// ProgressMessage и CommitBatchMessage передают ограниченные результаты;
+// CancelMessage запрашивает остановку. BeginIOMessage/PermitIOMessage/EndIOMessage
+// ограничивают один syscall, BeginComputeMessage/PermitComputeMessage/
+// EndComputeMessage — одно непрерываемое вычисление. CompletedMessage,
+// IncompleteMessage, FailedMessage завершают запрос полным/неполным/ошибочным исходом.
 const (
 	HelloMessage         MessageKind = "Hello"
 	AcceptedMessage      MessageKind = "Accepted"
@@ -49,6 +66,7 @@ const (
 	FailedMessage        MessageKind = "Failed"
 )
 
+// valid проверяет закрытый набор kinds IPC до разбора переходов конкретного запроса.
 func (k MessageKind) valid() bool {
 	switch k {
 	case HelloMessage, AcceptedMessage, StartMessage, ReadViewportMessage, ViewportMessage, ProgressMessage, CommitBatchMessage, CancelMessage, BeginIOMessage, PermitIOMessage, EndIOMessage, BeginComputeMessage, PermitComputeMessage, EndComputeMessage, CompletedMessage, IncompleteMessage, FailedMessage:
@@ -56,13 +74,17 @@ func (k MessageKind) valid() bool {
 	}
 	return false
 }
+
+// validIOKind допускает лишь перечисленные файловые/системные шаги parent gate.
 func validIOKind(kind string) bool {
 	switch kind {
-	case "Open", "Stat", "Enumerate", "Permissions", "ReadAt", "WriteAt", "Sync", "Close", "Rename", "Link", "Unlink", "ReplaceFile", "Space", "Mkdir", "SystemInfo":
+	case "Open", "Stat", "Enumerate", "Permissions", "ReadAt", "WriteAt", "Shrink", "Sync", "Close", "Rename", "Link", "Unlink", "ReplaceFile", "Space", "Mkdir", "SystemInfo":
 		return true
 	}
 	return false
 }
+
+// validWorkerCode проверяет безопасный код отказа без текста error/path/query.
 func validWorkerCode(code string) bool {
 	switch code {
 	case "NoSpace", "AccessDenied", "NotFound", "UnsafeSource", "InvalidEncoding":
@@ -74,8 +96,20 @@ func validWorkerCode(code string) bool {
 	}
 	return false
 }
+
+// validRole ограничивает worker роли Bulk, Viewport и State.
 func validRole(role Role) bool { return role == BulkRole || role == ViewportRole || role == StateRole }
 
+// Header содержит только bindings/счётчики/код команды, не текст документа.
+// Kind/Role выбирают enum пути; OperationID/RequestID связывают запрос,
+// DocumentID/ExpectedRevision/RootID/WindowGeneration — снимок и проекцию.
+// StepID/IOKind/IOBytes/Handle описывают отдельный разрешаемый шаг;
+// Publishing — право публикации, Published — факт эффекта, Durable — факт Sync.
+// Code — allowlist отказа, ProcessedBytes/ProcessedLines/TotalBytes/TotalKnown —
+// прогресс с единицами bytes/строки и явной неизвестностью общего объёма.
+// Command разбирает Handler; Offset/ReadBytes/EOF относятся к порции чтения.
+// RegexpBudgetNanos — parent budget одного вызова, ноль оставляет policy.
+// Header.Validate не заменяет fences последовательности и проверки payload.
 type Header struct {
 	Durable          bool        `json:"durable,omitempty"`
 	Kind             MessageKind `json:"kind"`
@@ -98,12 +132,22 @@ type Header struct {
 	TotalBytes       uint64      `json:"totalBytes,omitempty"`
 	TotalKnown       bool        `json:"totalKnown,omitempty"`
 	Command          string      `json:"command,omitempty"`
-	Offset           uint64      `json:"offset,omitempty"`
-	ReadBytes        uint32      `json:"readBytes,omitempty"`
-	EOF              bool        `json:"eof,omitempty"`
+	// RegexpBudgetNanos задаётся parent для одного вызова; ноль использует policy.
+	RegexpBudgetNanos int64  `json:"regexpBudgetNanos,omitempty"`
+	Offset            uint64 `json:"offset,omitempty"`
+	ReadBytes         uint32 `json:"readBytes,omitempty"`
+	EOF               bool   `json:"eof,omitempty"`
 }
 
+// Validate проверяет h: enums, ненулевые operation/request вне Hello,
+// обязательные document/root/revision/window для viewport, StepID/IOKind
+// для permits, counts/порции≤256 КиБ и неотрицательный regexp budget.
+// Возвращает ErrProtocol при нарушении, иначе nil; последовательность, payload
+// и права Command проверяют ReplyTracker/Handler, а не только этот метод.
 func (h Header) Validate() error {
+	if h.RegexpBudgetNanos < 0 {
+		return ErrProtocol
+	}
 	if !h.Kind.valid() || !validRole(h.Role) || !validWorkerCode(h.Code) || h.IOBytes > MaxPayloadBytes || h.ReadBytes > MaxPayloadBytes || !h.TotalKnown && h.TotalBytes != 0 || h.TotalKnown && h.ProcessedBytes > h.TotalBytes {
 		return ErrProtocol
 	}
@@ -132,13 +176,22 @@ func (h Header) Validate() error {
 	return nil
 }
 
+// Frame связывает checked Header с owned bounded Payload. ReadFrame выдаёт
+// отдельный slice; WriteFrame заимствует его до возврата. Supervisor при принятии
+// асинхронного запроса копирует payload, его размер не определяет размер документа.
 type Frame struct {
 	Header  Header
 	Payload []byte
 }
 
+// crcTable задаёт CRC32C Castagnoli для prefix/header/payload текущего framing.
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
+// WriteFrame принимает обязательный writer и frame с checked Header и
+// заимствованным Payload≤256 КиБ. Пишет UEIP prefix, JSON header≤64 КиБ и payload
+// с CRC32C. Возвращает ошибку протокола/размера/writer либо io.ErrShortWrite;
+// частичный кадр не повторяется вслепую. Владение writer/payload не забирает,
+// успех не подтверждает, что worker принял или исполнил команду.
 func WriteFrame(writer io.Writer, frame Frame) error {
 	if writer == nil {
 		return ErrProtocol
@@ -181,6 +234,7 @@ func WriteFrame(writer io.Writer, frame Frame) error {
 	return nil
 }
 
+// strictHeader запрещает дубли/неизвестные ключи и хвост JSON до Header.Validate.
 func strictHeader(data []byte) (Header, error) {
 	var header Header
 	tokens := json.NewDecoder(bytes.NewReader(data))
@@ -219,8 +273,9 @@ func strictHeader(data []byte) (Header, error) {
 	return header, header.Validate()
 }
 
+// validHeaderKey перечисляет поля ровно текущей схемы JSON header, без расширений по умолчанию.
 func validHeaderKey(key string) bool {
-	if key == "durable" {
+	if key == "durable" || key == "regexpBudgetNanos" {
 		return true
 	}
 	switch key {
@@ -230,6 +285,11 @@ func validHeaderKey(key string) bool {
 	return false
 }
 
+// ReadFrame принимает обязательный reader и читает ровно один UEIP кадр.
+// До аллокаций проверяет magic/точные IPCMajor/IPCMinor и bounded длины;
+// проверяет строгий JSON Header и CRC32C. Возвращает owned Frame либо ошибку
+// протокола/версии/размера/чтения. Частичное чтение не выдаётся как полный кадр;
+// reader остаётся у caller, семантику последовательности проверяет ReplyTracker.
 func ReadFrame(reader io.Reader) (Frame, error) {
 	if reader == nil {
 		return Frame{}, ErrProtocol
@@ -270,6 +330,9 @@ func ReadFrame(reader io.Reader) (Frame, error) {
 	return Frame{Header: decoded, Payload: payload}, nil
 }
 
+// ReplyTracker сериализует через mu ответы одного request. lastStep/active/
+// permitted отслеживают возрастающий permit, ioKind/compute — его вид,
+// cancelled/terminal запрещают новые шаги. Поля не доказывают физический Wait.
 type ReplyTracker struct {
 	mu                  sync.Mutex
 	request             Header
@@ -281,13 +344,24 @@ type ReplyTracker struct {
 	compute             bool
 }
 
+// NewReplyTracker принимает валидный request вида Start/ReadViewport.
+// Возвращает новый tracker его bindings либо ErrProtocol. Состояние файлов
+// и физический owner не создаются; tracker проверяет лишь последовательность кадров.
 func NewReplyTracker(request Header) (*ReplyTracker, error) {
 	if request.Validate() != nil || (request.Kind != StartMessage && request.Kind != ReadViewportMessage) {
 		return nil, ErrProtocol
 	}
 	return &ReplyTracker{request: request}, nil
 }
+
+// Cancel запрещает новые Begin/permits и обычные ответы текущего запроса.
+// Параметров/результата нет; End уже разрешённого шага остаётся допустимым
+// для учёта фактической публикации. Физическую отмену выполняет Supervisor.
 func (t *ReplyTracker) Cancel() { t.mu.Lock(); defer t.mu.Unlock(); t.cancelled = true }
+
+// Permit принимает step ранее принятого Begin и однократно отмечает выдачу
+// parent разрешения. Возвращает ErrLateReply после Cancel/terminal либо
+// ErrProtocol при неверном/повторном step, иначе nil. Сам permit в pipe не пишет.
 func (t *ReplyTracker) Permit(step uint64) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -300,6 +374,12 @@ func (t *ReplyTracker) Permit(step uint64) error {
 	t.permitted = true
 	return nil
 }
+
+// Accept принимает reply Header, проверяет все request/document/root/revision/
+// window/role bindings и переходы Begin→Permit→End, затем terminal.
+// Возвращает ErrStaleReply/ErrLateReply/ErrProtocol либо nil после учёта кадра.
+// После Cancel допустим лишь End уже выданного permit; новые permits и
+// ложное завершение активного I/O запрещены. Payload проверяет его потребитель.
 func (t *ReplyTracker) Accept(reply Header) error {
 	if err := reply.Validate(); err != nil {
 		return err

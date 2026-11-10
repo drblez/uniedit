@@ -1,4 +1,5 @@
 #include "editor_styling.h"
+#include "terminal_theme.h"
 #include "ScintillaEditBase.h"
 #include <QtEndian>
 #include <limits>
@@ -29,6 +30,8 @@ ue_status applyEditorPalette(ScintillaEditBase *editor, const StylePalette &pale
         const auto rgb = palette.colors[i];
         const auto bgr = ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff);
         editor->send(SCI_STYLESETFORE, i, bgr);
+        const auto background = terminal::Background;
+        editor->send(SCI_STYLESETBACK, i, ((background & 0xff) << 16) | (background & 0xff00) | ((background >> 16) & 0xff));
         editor->send(SCI_STYLESETBOLD, i, palette.attributes[i] & 1);
         editor->send(SCI_STYLESETITALIC, i, palette.attributes[i] & 2);
         editor->send(SCI_STYLESETUNDERLINE, i, palette.attributes[i] & 4);

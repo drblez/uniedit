@@ -19,22 +19,54 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def digest(path: Path) -> str:
+    """Вычисляет SHA-256 обычного файла.
+
+    Args:
+        path: Файл для потокового чтения.
+    Returns:
+        Hex сумма; ошибки открытия/чтения передаются вызывающему."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def run(command: list[str], *, cwd: Path | None = None, env: dict | None = None, capture: bool = False) -> str:
+    """Выполняет toolchain команду без shell с ограничением harness 1800 с.
+
+    Args:
+        command: Закрытый список аргументов executable.
+        cwd: Рабочий каталог либо текущий.
+        env: Явное окружение либо наследуемое.
+        capture: Захватить stdout вместо показа.
+    Returns:
+        Обрезанный stdout при capture, иначе пустая строка.
+    Raises:
+        subprocess.SubprocessError: Ошибка/timeout команды."""
     result = subprocess.run(command, cwd=cwd, env=env, check=True, timeout=1800,
                             text=True, stdout=subprocess.PIPE if capture else None)
     return result.stdout.strip() if capture else ""
 
 
 def sdk_path(root: Path, value: str) -> Path:
+    """Разрешает путь компонента SDK.
+
+    Args:
+        root: Корень checkout.
+        value: Абсолютный либо относительно root путь.
+    Returns:
+        Path без открытия/изменения файлов."""
     path = Path(value)
     return path if path.is_absolute() else root / path
 
 
 def validate_sdk(root: Path) -> dict:
+    """Проверяет lock/patch/kit и хеши текущего SDK.
+
+    Args:
+        root: Checkout с manifest.json и qt-build.json.
+    Returns:
+        Проверенный словарь SDK.
+    Raises:
+        ValueError: Несогласованный состав, версия, происхождение или hash."""
     manifest_file = root / "third_party/manifest.json"
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     sdk = json.loads((root / "third_party/qt-build.json").read_text(encoding="utf-8"))
@@ -66,6 +98,16 @@ def validate_sdk(root: Path) -> dict:
 
 
 def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, system: str) -> None:
+    """Проверяет единый ABI компиляторов и Qt.
+
+    Args:
+        spec: QMAKE_XSPEC.
+        cc_target: Target C compiler.
+        cxx_target: Target C++ compiler.
+        version: Версия C compiler.
+        system: Linux/Windows/Darwin текущего хоста.
+    Returns:
+        None; несовместимый kit отклоняется ValueError."""
     if cc_target != cxx_target:
         raise ValueError("C и C++ компиляторы принадлежат разным kit")
     if system == "Windows":
@@ -79,6 +121,13 @@ def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, syste
 
 
 def shell_environment(values: dict[str, str], kind: str) -> str:
+    """Формирует quoted окружение только процесса.
+
+    Args:
+        values: Имена и значения переменных выбранного toolchain.
+        kind: sh либо powershell.
+    Returns:
+        Текст команд с корректным quoting и сохранением прежних search paths."""
     lines = ["# Окружение только текущего процесса; системные настройки не меняются."]
     prepend = {"PATH", "PKG_CONFIG_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"}
     for key, value in values.items():
@@ -94,10 +143,23 @@ def shell_environment(values: dict[str, str], kind: str) -> str:
 
 def pc_quote(value: Path | str) -> str:
     # pkg-config передаёт C-кавычки в cgo; пробелы не превращаются в новые флаги.
+    """Экранирует путь для pkg-config/cgo.
+
+    Args:
+        value: Строка либо Path одного флага.
+    Returns:
+        C-quoted строка, сохраняющая пробелы и обратные слеши."""
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def pkg_config_files(output: Path, sdk: dict) -> None:
+    """Пишет consumer .pc для статических мостов.
+
+    Args:
+        output: Каталог build с lib и pkgconfig.
+        sdk: Проверенное описание Qt/Core5Compat.
+    Returns:
+        None; ошибки файлов передаются вызывающему."""
     directory = output / "pkgconfig"
     directory.mkdir(parents=True, exist_ok=True)
     runtime = "-lc++" if sys.platform == "darwin" else "-lstdc++"
@@ -120,6 +182,18 @@ def pkg_config_files(output: Path, sdk: dict) -> None:
 
 
 def build_cpp_archive(sources: list[Path], includes: list[Path], target: Path, cxx: str, ar: str, jobs: int, mode: str) -> None:
+    """Собирает архив native исходников согласованным kit.
+
+    Args:
+        sources: Файлы C++ в стабильном порядке.
+        includes: Каталоги заголовков.
+        target: Итоговый архив.
+        cxx: C++ executable.
+        ar: Архиватор того же kit.
+        jobs: Число одновременно компилируемых единиц.
+        mode: release либо debug.
+    Returns:
+        None; неуспешная сборка не заменяет итоговый архив."""
     objects = target.parent.parent / "obj" / target.stem
     objects.mkdir(parents=True, exist_ok=True)
     flags = ["-std=c++17", "-O2" if mode == "release" else "-O0", "-DNDEBUG" if mode == "release" else "-g"]
@@ -127,6 +201,7 @@ def build_cpp_archive(sources: list[Path], includes: list[Path], target: Path, c
         flags += ["-fPIC", "-fvisibility=hidden"]
     flags += ["-I" + str(p) for p in includes]
     def compile_one(item: tuple[int, Path]) -> Path:
+        """Компилирует одну пару ordinal/source в отдельный object и возвращает его Path."""
         index, source = item
         obj = objects / f"{index:04d}-{source.stem}.o"
         run([cxx, *flags, "-c", str(source), "-o", str(obj)])
@@ -142,6 +217,17 @@ def build_cpp_archive(sources: list[Path], includes: list[Path], target: Path, c
 
 
 def build_qt(project: Path, output: Path, sdk: dict, jobs: int, mode: str, target: str) -> None:
+    """Собирает статический Qt bridge через проверенный qmake.
+
+    Args:
+        project: Исходный .pro.
+        output: Корень build.
+        sdk: Проверенное описание Qt.
+        jobs: Параллелизм make.
+        mode: release/debug.
+        target: Имя архива и отдельного object каталога.
+    Returns:
+        None; ошибки qmake/make прерывают сборку."""
     directory = output / "obj" / target
     directory.mkdir(parents=True, exist_ok=True)
     qmake = str(sdk_path(ROOT, sdk["qmake"]["path"]))
@@ -155,6 +241,10 @@ def build_qt(project: Path, output: Path, sdk: dict, jobs: int, mode: str, targe
 
 
 def main() -> int:
+    """Собирает CLI из argv и пишет build.json с фактическими стадиями.
+
+    Returns:
+        Код 0 для успешного выбранного объёма, 1 при отказе; секреты не записывает."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["release", "debug"], default="release")
     parser.add_argument("--output", type=Path, default=ROOT / "build")
@@ -227,7 +317,12 @@ def main() -> int:
             for binary in ["uniedit", "uniedit-worker"]:
                 suffix = ".exe" if os.name == "nt" else ""
                 # Внешние .a/.pc не участвуют в Go cache key: принудительно обновляем cgo.
-                run([go, "build", "-a", "-trimpath", "-o", str(output / "bin" / (binary + suffix)), "./cmd/" + binary], cwd=ROOT, env=environment)
+                link_flags = []
+                if sys.platform.startswith("linux"):
+                    # Worker исключает LD_LIBRARY_PATH из окружения. RPATH относительно
+                    # собственного ELF сохраняет bundled C++ runtime без передачи env/секретов.
+                    link_flags = ["-ldflags", "-extldflags=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../qt/lib"]
+                run([go, "build", "-a", "-trimpath", *link_flags, "-o", str(output / "bin" / (binary + suffix)), "./cmd/" + binary], cwd=ROOT, env=environment)
         report = {"schema": 1, "status": "PASS", "scope": "native-components" if args.native_only else "application-build",
                   "go": go_version, "qt": version, "compiler": run([cxx, "--version"], capture=True).splitlines()[0],
                   "target": cxx_target, "manifest_sha256": digest(ROOT / "third_party/manifest.json"),

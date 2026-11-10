@@ -9,6 +9,9 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
+// MaxPageBytes=4 МиБ ограничивает рабочую проекцию, MaxFragmentBytes=64 КиБ
+// горизонтальный фрагмент. fragmentOverhead=384 и pageOverhead=1024 bytes
+// заранее учитывают metadata, не ограничивая размер строки/документа.
 const (
 	MaxPageBytes     = 4 << 20
 	MaxFragmentBytes = 64 << 10
@@ -16,8 +19,12 @@ const (
 	pageOverhead     = 1024
 )
 
+// ErrPageFull — экранная страница заполнена.
 var ErrPageFull = errors.New("экранная страница заполнена")
 
+// ViewportRequest задаёт DocumentID/RootID/Revision/WindowGeneration binding,
+// исходный Start и PageBytes/FragmentBytes RAM порций. PageBytes включает
+// заранее зарезервированные metadata; Validate проверяет границы/неизвестность.
 type ViewportRequest struct {
 	DocumentID               document.DocumentID
 	RootID                   document.RootID
@@ -27,6 +34,9 @@ type ViewportRequest struct {
 	PageBytes, FragmentBytes uint32
 }
 
+// Validate проверяет request IDs/Start binding, PageBytes в допустимом
+// metadata-aware диапазоне до 4 МиБ и FragmentBytes 4..64 КиБ. Возвращает
+// document.ErrInvalid либо nil, не выполняя чтения/выделения полного файла.
 func (r ViewportRequest) Validate() error {
 	if r.DocumentID == 0 || r.RootID == 0 || r.Revision == 0 || r.WindowGeneration == 0 || r.Start.Validate() != nil || r.Start.RootID != r.RootID || r.PageBytes < pageOverhead+2*fragmentOverhead+4 || r.PageBytes > MaxPageBytes || r.FragmentBytes < 4 || r.FragmentBytes > MaxFragmentBytes {
 		return document.ErrInvalid
@@ -34,10 +44,17 @@ func (r ViewportRequest) Validate() error {
 	return nil
 }
 
+// LineReference содержит исходный Number с явным Known и logical Start строки.
+// Неизвестный номер не подменяется порядком строки в native окне.
 type LineReference struct {
 	Number document.Count
 	Start  document.DocPosition
 }
+
+// Fragment владеет UTF-8 Text одной bounded части строки. Range/Encoding
+// связывают её с raw source, OriginalLine — исходный номер/начало.
+// ContinuesBefore/After отмечают горизонтальные части, Synthetic не адресует
+// редактируемый source и проверяется WindowMap отдельно.
 type Fragment struct {
 	Text                                       []byte
 	Range                                      document.DocRange
@@ -45,6 +62,10 @@ type Fragment struct {
 	OriginalLine                               LineReference
 	ContinuesBefore, ContinuesAfter, Synthetic bool
 }
+
+// ViewportPage владеет bounded Fragments и WindowMap одного DocumentID/
+// Revision/WindowGeneration. Bytes включает учтённые text/metadata, More
+// означает продолжение за страницей, не неполноту логического документа.
 type ViewportPage struct {
 	DocumentID       document.DocumentID
 	Revision         document.Revision
@@ -55,9 +76,12 @@ type ViewportPage struct {
 	More             bool
 }
 
+// rawRuneBytes получает точную исходную byte длину Unicode scalar выбранной encoding.
 func rawRuneBytes(r rune, encoding document.Encoding) (uint64, error) {
 	return source.EncodedRuneBytes(encoding, r)
 }
+
+// rawTextBytes checked-арифметикой считает raw длину UTF-8 text в source encoding.
 func rawTextBytes(text []byte, encoding document.Encoding) (uint64, error) {
 	var size uint64
 	for len(text) > 0 {
@@ -74,6 +98,9 @@ func rawTextBytes(text []byte, encoding document.Encoding) (uint64, error) {
 	}
 	return size, nil
 }
+
+// validate проверяет UTF-8/лимит, source Range/Encoding/исходную строку и
+// полный EOL лишь в конце фрагмента; synthetic источник не выдумывается.
 func (f Fragment) validate(root document.RootID, limit uint32) error {
 	if len(f.Text) == 0 || len(f.Text) > int(limit) || !utf8.Valid(f.Text) || f.OriginalLine.Number.Validate() != nil || f.OriginalLine.Number.Known && f.OriginalLine.Number.Value == 0 {
 		return document.ErrInvalid
@@ -103,12 +130,17 @@ func (f Fragment) validate(root document.RootID, limit uint32) error {
 	return nil
 }
 
+// PageBuilder последовательно заполняет page по неизменному request; finished
+// запрещает повторный Add/Finish. Обе metadata ёмкости резервируются заранее.
 type PageBuilder struct {
 	request  ViewportRequest
 	page     ViewportPage
 	finished bool
 }
 
+// NewPageBuilder принимает checked request и возвращает builder с заранее
+// допущенными metadata ёмкостями либо ошибку границ. Caller до вызова
+// резервирует PageBytes и рабочие codec buffers; whole-root массив не создаётся.
 func NewPageBuilder(request ViewportRequest) (*PageBuilder, error) {
 	if err := request.Validate(); err != nil {
 		return nil, err
@@ -117,7 +149,15 @@ func NewPageBuilder(request ViewportRequest) (*PageBuilder, error) {
 	// Метаданные заранее зарезервированы: рост Go-срезов не увеличивает peak.
 	return &PageBuilder{request: request, page: ViewportPage{DocumentID: request.DocumentID, Revision: request.Revision, WindowGeneration: request.WindowGeneration, Bytes: pageOverhead + uint64(capacity)*fragmentOverhead, Fragments: make([]Fragment, 0, capacity), WindowMap: document.WindowMap{RootID: request.RootID, Revision: request.Revision, Generation: request.WindowGeneration, EmptyAnchor: request.Start, Segments: make([]document.WindowSegment, 0, capacity)}}}, nil
 }
+
+// Remaining возвращает оставшиеся text bytes в исходном PageBytes бюджете
+// с учётом уже зарезервированных metadata; это не число оставшихся source bytes.
 func (b *PageBuilder) Remaining() uint32 { return uint32(uint64(b.request.PageBytes) - b.page.Bytes) }
+
+// Add принимает fragment того же root и копирует его Text в owned страницу.
+// Возвращает invalid/ErrPageFull либо nil с новым WindowMap segment.
+// При заполнении caller завершает страницу с More, не усекает документ
+// и не объявляет truncated логический результат успешным.
 func (b *PageBuilder) Add(fragment Fragment) error {
 	if b.finished {
 		return document.ErrInvalid
@@ -138,6 +178,10 @@ func (b *PageBuilder) Add(fragment Fragment) error {
 	b.page.Bytes += needed
 	return nil
 }
+
+// Finish принимает more наличия продолжения и возвращает owned проверенную
+// ViewportPage либо ошибку WindowMap/повторного завершения. После успеха
+// builder закрыт, дальнейшие Add/Finish запрещены, root текст не меняется.
 func (b *PageBuilder) Finish(more bool) (ViewportPage, error) {
 	if b.finished {
 		return ViewportPage{}, document.ErrInvalid
@@ -156,6 +200,10 @@ type FragmentSource interface {
 	Next(context.Context, uint32) (Fragment, bool, error)
 }
 
+// BuildViewport принимает ctx, checked request и заимствованный source
+// последовательных fragments. Возвращает bounded owned страницу либо ошибку
+// чтения/codec/схемы/отмены. ErrPageFull завершает окно с More=true, EOF — false;
+// вся логическая область и история не ограничиваются размером окна.
 func BuildViewport(ctx context.Context, request ViewportRequest, source FragmentSource) (ViewportPage, error) {
 	if ctx == nil || source == nil {
 		return ViewportPage{}, document.ErrInvalid
@@ -248,6 +296,10 @@ func (p *ViewportPage) Range(start, end uint64, revision document.Revision, gene
 	return document.DocRange{Start: a, End: b}, nil
 }
 
+// PositionUTF16 принимает fragmentIndex с нуля, units UTF-16 от начала
+// фрагмента и точные revision/generation страницы. Возвращает logical position
+// либо stale/invalid/unmapped ошибку; середина surrogate pair и выход за
+// фрагмент запрещены. Не читает весь файл, использует bounded text/WindowMap.
 func (p *ViewportPage) PositionUTF16(fragmentIndex int, units uint64, revision document.Revision, generation uint64) (document.DocPosition, error) {
 	if revision != p.Revision || generation != p.WindowGeneration {
 		return document.DocPosition{}, document.ErrStale

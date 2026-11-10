@@ -14,6 +14,8 @@ type RawRange struct {
 	Piece Piece
 }
 
+// NewProvenance заимствует root с ненулевым ID и корректным Format.
+// Возвращает навигатор raw диапазонов либо ErrInvalid; pin не захватывается.
 func NewProvenance(root *Root) (*Provenance, error) {
 	if root == nil || root.ID() == 0 || root.Format().Validate() != nil {
 		return nil, ErrInvalid
@@ -21,9 +23,15 @@ func NewProvenance(root *Root) (*Provenance, error) {
 	return &Provenance{root: root}, nil
 }
 
+// RootID возвращает идентичность заимствованного root навигатора p.
 func (p *Provenance) RootID() RootID { return p.root.ID() }
+
+// Format возвращает копию формата заимствованного root навигатора p.
 func (p *Provenance) Format() Format { return p.root.Format() }
 
+// WholeRange вычисляет обе позиции полного raw текста root под ctx,
+// включая пустой root. Возвращает DocRange либо ошибку аргументов/I/O/отмены;
+// BOM хранится отдельно в Format и в диапазон текста не входит.
 func (p *Provenance) WholeRange(ctx context.Context) (DocRange, error) {
 	if p == nil || p.root == nil || ctx == nil {
 		return DocRange{}, ErrInvalid

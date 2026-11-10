@@ -1,0 +1,12 @@
+{
+  "project": "3270font",
+  "release": "v3.0.1",
+  "source_commit": "d916271",
+  "archive_url": "https://github.com/rbanffy/3270font/releases/download/v3.0.1/3270_fonts_d916271.zip",
+  "archive_sha256": "623fb815b16d6c4940b5014a21c5474ef6cddb02c325d03f153341b676b4cffa",
+  "font_sha256": "81aa369c1f580253d3bc082de725039d0d95c5b7ccdc98107f3dabd0c76c561f",
+  "license": "BSD-3-Clause",
+  "family": "IBM 3270",
+  "style": "Regular",
+  "russian_coverage": "U+0410..U+044F, U+0401, U+0451; verified with fontconfig, Qt glyph check before applying"
+}

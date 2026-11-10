@@ -317,3 +317,34 @@ func TestDesktopCloseCancelsPreparingBase(t *testing.T) {
 		t.Fatal("close ждал preparation", elapsed)
 	}
 }
+
+// waitKinds сохраняет независимые асинхронные события независимо от их порядка:
+// быстрый отказ необязательной подсветки может прийти раньше Opened.
+func (h *desktopHarness) waitKinds(kinds ...string) map[string]app.DesktopEvent {
+	h.t.Helper()
+	pending := make(map[string]bool, len(kinds))
+	for _, kind := range kinds {
+		pending[kind] = true
+	}
+	found := make(map[string]app.DesktopEvent, len(kinds))
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	for len(pending) > 0 {
+		select {
+		case event := <-h.events:
+			if event.Kind == "Failed" {
+				h.t.Fatal("desktop failure", event)
+			}
+			if pending[event.Kind] {
+				found[event.Kind] = event
+				delete(pending, event.Kind)
+			}
+		case err := <-h.done:
+			h.stopped = true
+			h.t.Fatal("premature drain", err)
+		case <-timer.C:
+			h.t.Fatal("нет событий", pending)
+		}
+	}
+	return found
+}

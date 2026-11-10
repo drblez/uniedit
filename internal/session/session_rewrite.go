@@ -16,6 +16,9 @@ import (
 // SessionEdit меняет фиксированную metadata до записи Commit. Путь источника
 // остаётся прежним: для его изменения caller создаёт новый элемент явно.
 type SessionEdit func(context.Context, SessionDocument, BufferPreferences) (SessionDocument, BufferPreferences, error)
+
+// RewriteResult сохраняет исходы проверки Source и Seal нового отдельного
+// manifest; при ошибке наличие Seal не разрешает автоматическую активацию.
 type RewriteResult struct {
 	Source ManifestResult
 	Seal   ManifestSeal
@@ -32,6 +35,7 @@ type SessionRewriteOptions struct {
 	Fields map[uint32][]byte
 }
 
+// sessionCopy переносит поля через дисковый spool с hash-проверкой и явными заменами tags.
 type sessionCopy struct {
 	options    SessionRewriteOptions
 	writer     *ManifestWriter
@@ -42,6 +46,8 @@ type sessionCopy struct {
 	digest     hash.Hash
 }
 
+// BeginDocument начинает spool-диапазон документа id под ctx и сбрасывает
+// hash; возвращает предыдущую ошибку staging либо отмену ctx.
 func (s *sessionCopy) BeginDocument(ctx context.Context, id uint64) error {
 	if s.failure != nil {
 		return s.failure
@@ -50,6 +56,8 @@ func (s *sessionCopy) BeginDocument(ctx context.Context, id uint64) error {
 	s.digest = sha256.New()
 	return ctx.Err()
 }
+
+// write добавляет порцию в spool с проверкой short write и signed offset.
 func (s *sessionCopy) write(ctx context.Context, data []byte) error {
 	if s.failure != nil {
 		return s.failure
@@ -74,6 +82,9 @@ func (s *sessionCopy) write(ctx context.Context, data []byte) error {
 	s.end += uint64(n)
 	return nil
 }
+
+// Field сохраняет tag/byte offset/data/last как ограниченную spool-запись
+// под ctx. Возвращает ошибку записи/отмены; payload не остаётся в RAM.
 func (s *sessionCopy) Field(ctx context.Context, tag uint32, offset uint64, data []byte, last bool) error {
 	var header [24]byte
 	binary.LittleEndian.PutUint32(header[:4], tag)
@@ -87,6 +98,8 @@ func (s *sessionCopy) Field(ctx context.Context, tag uint32, offset uint64, data
 	}
 	return s.write(ctx, data)
 }
+
+// copyDocument проверяет hash spool и сливает заменяемые/неизвестные tags в возрастающем порядке.
 func (s *sessionCopy) copyDocument(ctx context.Context, state SessionDocument, prefs BufferPreferences) error {
 	original := state
 	if s.edit != nil {
@@ -195,6 +208,9 @@ func (s *sessionCopy) copyDocument(ctx context.Context, state SessionDocument, p
 	}
 	return s.writer.CommitDocument(ctx)
 }
+
+// CommitDocument применяет edit к state/prefs и пишет проверенный документ
+// под ctx в новый manifest. Возвращает сохранённую ошибку staging/копирования.
 func (s *sessionCopy) CommitDocument(ctx context.Context, state SessionDocument, prefs BufferPreferences) error {
 	if s.failure != nil {
 		return s.failure
@@ -202,6 +218,9 @@ func (s *sessionCopy) CommitDocument(ctx context.Context, state SessionDocument,
 	s.failure = s.copyDocument(ctx, state, prefs)
 	return s.failure
 }
+
+// RejectDocument пропускает отклонённый id/cause исходного документа.
+// Возвращает собственную ошибку копирования s; исходный отказ виден в Source.
 func (s *sessionCopy) RejectDocument(ctx context.Context, id uint64, cause error) error {
 	return s.failure
 }
@@ -291,11 +310,22 @@ func RewriteSessionWithOptions(ctx context.Context, source, destination, spool d
 // Повторное чтение draft не создаёт модель документов и не удерживает fields.
 type sessionDiscard struct{}
 
+// BeginDocument принимает id при контрольном перечитывании и возвращает
+// ошибку отмены ctx; staging на диск не создаёт.
 func (sessionDiscard) BeginDocument(ctx context.Context, id uint64) error { return ctx.Err() }
+
+// Field принимает tag/offset/data/last контрольного прохода без хранения.
+// Возвращает ошибку отмены ctx; проверку формата выполняет reader.
 func (sessionDiscard) Field(ctx context.Context, tag uint32, offset uint64, data []byte, last bool) error {
 	return ctx.Err()
 }
+
+// CommitDocument принимает проверенные state/prefs без публикации.
+// Возвращает ctx.Err для остановки контрольного чтения.
 func (sessionDiscard) CommitDocument(ctx context.Context, state SessionDocument, prefs BufferPreferences) error {
 	return ctx.Err()
 }
+
+// RejectDocument возвращает cause отклонённого id без сокрытия ошибки;
+// ctx не используется, публикации при контрольном проходе нет.
 func (sessionDiscard) RejectDocument(ctx context.Context, id uint64, cause error) error { return cause }

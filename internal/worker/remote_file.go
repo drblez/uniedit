@@ -13,11 +13,17 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
+// operationContextKey изолирует числовой operation ID от сторонних context keys.
 type operationContextKey struct{}
 
+// WithOperationID возвращает дочерний от обязательного ctx контекст с числовым id.
+// Ненулевой id обязателен для последующих RPC; wrapper сам его не валидирует.
+// Отдельный cancel не создаётся, исходный контекст не изменяется.
 func WithOperationID(ctx context.Context, id uint64) context.Context {
 	return context.WithValue(ctx, operationContextKey{}, id)
 }
+
+// operationID извлекает ненулевой RPC ID, отвергая nil контекст и отсутствие binding.
 func operationID(ctx context.Context) (uint64, error) {
 	if ctx == nil {
 		return 0, ErrProtocol
@@ -29,6 +35,10 @@ func operationID(ctx context.Context) (uint64, error) {
 	return id, nil
 }
 
+// remoteReference удерживает handle одного worker/generation и его pool/resources.
+// mu сериализует RPC и close flags; closed подтверждает освобождение,
+// closeAttempted/closeError сохраняют единственный физический исход Close.
+// После неизвестного Close новый запрос запрещён до подтверждённого Wait.
 type remoteReference struct {
 	mu                     sync.Mutex
 	pool                   *Pool
@@ -38,12 +48,25 @@ type remoteReference struct {
 	closed, closeAttempted bool
 	closeError             error
 }
+
+// RemoteDirectory — заимствованная RPC capability защищённого каталога через
+// reference. Все непустые RPC требуют ctx с WithOperationID; caller удерживает
+// pool и physical generation до Close/Wait. Объект не содержит путь или os.File.
 type RemoteDirectory struct{ reference *remoteReference }
+
+// RemoteFile связывает reference одного physical generation с правом writable.
+// Все непустые RPC требуют ctx с WithOperationID; caller владеет capability
+// до подтверждённого Close/Wait. Ошибка RPC не разрешает менять worker за handle.
 type RemoteFile struct {
 	reference *remoteReference
 	writable  bool
 }
 
+// OpenSource под ctx с operation ID открывает path через worker роли role,
+// закрепляя resources до подтверждённого завершения. Возвращает RemoteFile
+// либо ошибку допуска/RPC/файла; ненулевой file даже вместе с ошибкой остаётся
+// owned и требует Close/Wait. Ошибка без ответа не доказывает отсутствие эффекта.
+// Контроллер не получает os.File, последующие запросы привязаны к тому же generation.
 func (p *Pool) OpenSource(ctx context.Context, role Role, path string, resources []ResourceKey) (*RemoteFile, error) {
 	id, err := operationID(ctx)
 	if err != nil {
@@ -68,6 +91,10 @@ func (p *Pool) OpenSource(ctx context.Context, role Role, path string, resources
 	return &RemoteFile{reference: ref}, err
 }
 
+// SourceMetadata получает проверенные identity/права/размер источника под ctx
+// с operation ID. Возвращает Metadata либо ошибку RPC/протокола; успешный ответ
+// обновляет resource key известным томом. Содержимое текста не передаётся,
+// актуальность пользовательской SourceVersion caller проверяет отдельно.
 func (f *RemoteFile) SourceMetadata(ctx context.Context) (source.Metadata, error) {
 	f.reference.mu.Lock()
 	defer f.reference.mu.Unlock()
@@ -86,12 +113,19 @@ func (f *RemoteFile) SourceMetadata(ctx context.Context) (source.Metadata, error
 	return metadata, nil
 }
 
+// RemoteInspector реализует source.Inspector через заимствованный Pool, Role
+// и Resources ограниченных worker запросов. Inspect открывает/закрывает
+// собственный RemoteFile, не создавая второго владельца текста документа.
 type RemoteInspector struct {
 	Pool      *Pool
 	Role      Role
 	Resources []ResourceKey
 }
 
+// Inspect под ctx проверяет path через Pool/Role/Resources инспектора.
+// Возвращает Metadata или ошибку открытия/metadata/Close, объединяя причины.
+// Открытый RemoteFile закрывается даже при ошибке; неизвестный физический Close
+// caller разрешает через контролируемый Wait владельца, не слепой повтор.
 func (i RemoteInspector) Inspect(ctx context.Context, path string) (source.Metadata, error) {
 	if i.Pool == nil {
 		return source.Metadata{}, ErrProtocol
@@ -111,6 +145,8 @@ func (i RemoteInspector) Inspect(ctx context.Context, path string) (source.Metad
 	return metadata, nil
 }
 
+// awaitCall ожидает один терминальный result либо ctx; отмена ожидания не
+// равна физическому выходу owner и не передаёт право освободить его ресурсы.
 func awaitCall(ctx context.Context, future *Future) (CallResult, error) {
 	select {
 	case result := <-future.result:
@@ -119,6 +155,8 @@ func awaitCall(ctx context.Context, future *Future) (CallResult, error) {
 		return CallResult{}, ctx.Err()
 	}
 }
+
+// ownerExited проверяет generation и фактический Wait, не считая Kill подтверждением выхода.
 func (p *Pool) ownerExited(worker uint8, generation uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -135,10 +173,19 @@ func (p *Pool) ownerExited(worker uint8, generation uint64) bool {
 	snapshot := slot.supervisor.Snapshot()
 	return !snapshot.Alive && snapshot.WaitConfirmed
 }
+
+// OpenStateRoot открывает защищённый абсолютный path в StateRole под ctx
+// с operation ID и resources. Возвращает RemoteDirectory либо ошибку;
+// ненулевая directory сохраняет владение даже вместе с ошибкой и требует Close/Wait.
+// Файлы состояния открываются отдельными OpenObject, не абсолютными путями.
 func (p *Pool) OpenStateRoot(ctx context.Context, path string, resources []ResourceKey) (*RemoteDirectory, error) {
 	return p.OpenRootForRole(ctx, StateRole, path, resources)
 }
 
+// OpenRootForRole открывает защищённый path в указанной role под ctx
+// с operation ID и resources; права конкретной роли проверяет worker policy.
+// Возвращает RemoteDirectory, привязанную к физическим worker/generation,
+// либо ошибку. Ненулевой результат с ошибкой также требует Close/Wait.
 func (p *Pool) OpenRootForRole(ctx context.Context, role Role, path string, resources []ResourceKey) (*RemoteDirectory, error) {
 	id, err := operationID(ctx)
 	if err != nil {
@@ -163,6 +210,7 @@ func (p *Pool) OpenRootForRole(ctx context.Context, role Role, path string, reso
 	return &RemoteDirectory{reference: ref}, err
 }
 
+// call запрещает обращение после Close/попытки Close/выхода generation до send.
 func (ref *remoteReference) call(ctx context.Context, command platform.Command, payload []byte, offset uint64, length uint32) (CallResult, error) {
 	if ref.closed || ref.closeAttempted {
 		return CallResult{}, platform.ErrClosed
@@ -172,6 +220,9 @@ func (ref *remoteReference) call(ctx context.Context, command platform.Command, 
 	}
 	return ref.send(ctx, command, payload, offset, length)
 }
+
+// send выдаёт один RPC тому же worker/generation с operation ID и проверяет
+// команду терминального ответа; ожидание ctx не заменяет физическое обследование.
 func (ref *remoteReference) send(ctx context.Context, command platform.Command, payload []byte, offset uint64, length uint32) (CallResult, error) {
 	id, err := operationID(ctx)
 	if err != nil {
@@ -190,6 +241,9 @@ func (ref *remoteReference) send(ctx context.Context, command platform.Command, 
 	}
 	return result, nil
 }
+
+// close сериализует единственную попытку физического Close; повтор после
+// неизвестного исхода возвращает сохранённую ошибку, до подтверждённого Wait.
 func (ref *remoteReference) close(ctx context.Context, command platform.Command) error {
 	if ctx == nil {
 		return ErrProtocol
@@ -221,6 +275,11 @@ func (ref *remoteReference) close(ctx context.Context, command platform.Command)
 	}
 	return err
 }
+
+// OpenObject под ctx с operation ID открывает private name в режиме mode
+// ReadOnly/ReadWrite/CreateNew/OpenOrCreate той же directory capability.
+// Возвращает RemoteFile либо ошибку; ненулевой результат даже при ошибке
+// остаётся owned. Имя/режим проверяются до RPC, файловый backend не передаётся в Go.
 func (d *RemoteDirectory) OpenObject(ctx context.Context, name platform.ObjectName, mode platform.OpenMode) (*RemoteFile, error) {
 	d.reference.mu.Lock()
 	defer d.reference.mu.Unlock()
@@ -243,15 +302,26 @@ func (d *RemoteDirectory) OpenObject(ctx context.Context, name platform.ObjectNa
 }
 
 // Sync закрепляет имена созданных объектов до использования их как durable journal.
+// Sync под ctx с operation ID подтверждает directory barrier имён через State.
+// Возвращает ошибку прав/протокола/I/O/отмены либо nil; это не Sync содержимого
+// каждого объекта, который caller выполняет отдельно до записи durable ссылки.
 func (d *RemoteDirectory) Sync(ctx context.Context) error {
 	d.reference.mu.Lock()
 	defer d.reference.mu.Unlock()
 	_, err := d.reference.call(ctx, platform.SyncDirectoryCommand, nil, 0, 0)
 	return err
 }
+
+// Close под ctx с operation ID закрывает directory capability, не удаляя объекты.
+// Возвращает исход единственной попытки либо nil при уже подтверждённом выходе
+// owner. Ошибка сохраняет владение до Wait; повтор не выдаёт новый Close syscall.
 func (d *RemoteDirectory) Close(ctx context.Context) error {
 	return d.reference.close(ctx, platform.CloseDirectoryCommand)
 }
+
+// Space под ctx с operation ID возвращает DiskSpace с bytes и временем измерения
+// либо ошибку RPC/схемы. Проверяются AvailableBytes≤CapacityBytes и ненулевое
+// ObservedAt; свежесть снимка и резерв свободного места проверяет DiskGovernor.
 func (d *RemoteDirectory) Space(ctx context.Context) (platform.DiskSpace, error) {
 	d.reference.mu.Lock()
 	defer d.reference.mu.Unlock()
@@ -269,6 +339,8 @@ func (d *RemoteDirectory) Space(ctx context.Context) (platform.DiskSpace, error)
 	return space, nil
 }
 
+// decodeReply декодирует ровно один JSON без неизвестных полей/хвоста;
+// внешний текст ошибки parser заменяется безопасным ErrProtocol.
 func decodeReply(payload []byte, target any) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -281,6 +353,11 @@ func decodeReply(payload []byte, target any) error {
 	}
 	return nil
 }
+
+// ReadAt под ctx с operation ID заполняет заимствованный data≤256 КиБ с
+// неотрицательного byte offset. Возвращает bytes и ошибку/EOF; payload проверяется
+// до копирования, короткий ответ без EOF — ErrProtocol. Пустой data даёт 0,nil;
+// физический owner и поколение остаются прежними.
 func (f *RemoteFile) ReadAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	if offset < 0 || len(data) > MaxPayloadBytes || uint64(len(data)) > uint64(math.MaxInt64-offset) {
 		return 0, ErrProtocol
@@ -303,6 +380,11 @@ func (f *RemoteFile) ReadAt(ctx context.Context, data []byte, offset int64) (int
 	}
 	return n, nil
 }
+
+// WriteAt под ctx с operation ID пишет заимствованный data≤256 КиБ по byte
+// offset≥0 только writable capability. Возвращает полный размер либо ошибку;
+// неподтверждённый/неполный count не является успешной записью и не разрешает retry.
+// Пустой data даёт 0,nil. Транспорт удерживает собственную копию до терминального исхода.
 func (f *RemoteFile) WriteAt(ctx context.Context, data []byte, offset int64) (int, error) {
 	if offset < 0 || len(data) > MaxPayloadBytes || uint64(len(data)) > uint64(math.MaxInt64-offset) {
 		return 0, ErrProtocol
@@ -325,12 +407,33 @@ func (f *RemoteFile) WriteAt(ctx context.Context, data []byte, offset int64) (in
 	}
 	return count.Bytes, nil
 }
+
+// Sync под ctx с operation ID подтверждает содержимое одного файла либо
+// возвращает ошибку RPC/I/O/отмены. Не публикует имя и не заменяет directory Sync
+// или WAL commit; при неизвестном исходе caller сохраняет owner до Wait.
 func (f *RemoteFile) Sync(ctx context.Context) error {
 	f.reference.mu.Lock()
 	defer f.reference.mu.Unlock()
 	_, err := f.reference.call(ctx, platform.SyncCommand, nil, 0, 0)
 	return err
 }
+
+// Shrink усекает собственный writable CacheObject до size, не увеличивая файл.
+// ctx задаёт отмену/deadline. Caller предварительно подтверждает выход прежних
+// owners и отсутствие pins за size; service дополнительно проверяет capability.
+// Возвращает ошибку прав/границ/I/O, после отказа нужен осмотр нового owner.
+func (f *RemoteFile) Shrink(ctx context.Context, size uint64) error {
+	if size > math.MaxInt64 || !f.writable {
+		return ErrProtocol
+	}
+	f.reference.mu.Lock()
+	defer f.reference.mu.Unlock()
+	_, err := f.reference.call(ctx, platform.ShrinkCacheCommand, nil, size, 0)
+	return err
+}
+
+// Size под ctx с operation ID возвращает длину bytes≤MaxInt64 либо ошибку
+// RPC/контекста/схемы. Не читает содержимое, не подтверждает неизменность версии.
 func (f *RemoteFile) Size(ctx context.Context) (uint64, error) {
 	f.reference.mu.Lock()
 	defer f.reference.mu.Unlock()
@@ -344,6 +447,10 @@ func (f *RemoteFile) Size(ctx context.Context) (uint64, error) {
 	}
 	return count.Bytes, nil
 }
+
+// Close под ctx с operation ID закрывает file capability, не удаляя данные.
+// Возвращает результат единственной попытки; ошибка остаётся до подтверждённого
+// выхода generation. Повтор Close после неизвестного исхода не повторяет syscall.
 func (f *RemoteFile) Close(ctx context.Context) error {
 	return f.reference.close(ctx, platform.CloseFileCommand)
 }
@@ -384,4 +491,16 @@ func (d *RemoteDirectory) SyncCache(ctx context.Context) error {
 	defer d.reference.mu.Unlock()
 	_, err := d.reference.call(ctx, platform.SyncCacheDirectoryCommand, nil, 0, 0)
 	return err
+}
+
+// WorkerBinding возвращает opaque owner ID и его поколение для Close/Wait проверки.
+// Метод не выполняет I/O и не переносит handle на новый процесс. Для nil file
+// возвращает (0,0); caller может отвергнуть такой binding как недопустимый.
+func (f *RemoteFile) WorkerBinding() (uint8, uint64) {
+	if f == nil || f.reference == nil {
+		return 0, 0
+	}
+	f.reference.mu.Lock()
+	defer f.reference.mu.Unlock()
+	return f.reference.worker, f.reference.generation
 }

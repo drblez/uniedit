@@ -38,6 +38,8 @@ func readKernelMetadata(ctx context.Context, gate IOGate, path string) ([]byte, 
 	}
 	return data[:n], nil
 }
+
+// meminfoValue читает точный ключ kB из proc meminfo и проверяет перевод в байты.
 func meminfoValue(data []byte, key string) (uint64, error) {
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
@@ -51,6 +53,8 @@ func meminfoValue(data []byte, key string) (uint64, error) {
 	}
 	return 0, ErrMemoryUnknown
 }
+
+// cgroupRemaining берёт минимум свободного memory.max всех предков cgroup v2, без обхода за корень.
 func cgroupRemaining(ctx context.Context, gate IOGate) (uint64, bool, error) {
 	data, err := readKernelMetadata(ctx, gate, fmt.Sprintf("/proc/%d/cgroup", unix.Getpid()))
 	if err != nil {
@@ -111,6 +115,11 @@ func cgroupRemaining(ctx context.Context, gate IOGate) (uint64, bool, error) {
 	}
 	return remaining, bounded, nil
 }
+
+// CollectMemory измеряет доступную память и суммарный RSS списка pids
+// GUI/контролируемых workers под ctx через gate. Возвращает MemoryInfo
+// с интервалом наблюдения либо ошибку аргументов/ОС/ErrMemoryUnknown;
+// неподтверждённые данные нельзя использовать для допуска операции.
 func CollectMemory(ctx context.Context, gate IOGate, pids []int) (MemoryInfo, error) {
 	if ctx == nil || gate == nil || validatePIDs(pids) != nil {
 		return MemoryInfo{}, ErrInvalid

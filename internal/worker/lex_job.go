@@ -8,6 +8,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/highlight"
 )
 
+// LexBaselineCommand запрашивает один worker-owned Lex/Fold pass с frozen key.
 const LexBaselineCommand = "LexBaseline"
 
 // RunLexBaseline вызывается владельцем фоновой операции. Все пять descriptors

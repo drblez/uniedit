@@ -10,14 +10,20 @@ import (
 // Его буфер ограничен 64 КиБ, общий объём вставки не ограничивается размером кадра.
 // Backend builder принадлежит state worker; метод не вызывается на Qt-потоке.
 type EditPayload struct {
-	builder  *document.StoreBuilder
-	encoder  *Encoder
-	buffer   [64 << 10]byte
-	used     int
+	// builder/encoder заимствуются одним State заданием; buffer/used — bounded output.
+	builder *document.StoreBuilder
+	encoder *Encoder
+	buffer  [64 << 10]byte
+	used    int
+	// received — полный UTF-8 offset принятого ввода, closed запрещает повторный lifecycle.
 	received uint64
 	closed   bool
 }
 
+// NewEditPayload принимает обязательный заимствованный builder add store.
+// Возвращает последовательный потребитель UTF-8 native порций либо ошибку
+// параметров/кодировки builder. Общий объём не ограничен его 64-КиБ буфером;
+// caller удерживает State owner и RAM credit до Seal/Abort/Wait.
 func NewEditPayload(builder *document.StoreBuilder) (*EditPayload, error) {
 	if builder == nil {
 		return nil, document.ErrInvalid
@@ -28,6 +34,10 @@ func NewEditPayload(builder *document.StoreBuilder) (*EditPayload, error) {
 	}
 	return &EditPayload{builder: builder, encoder: encoder}, nil
 }
+
+// Abort запрещает дальнейший Append/Seal и помечает builder failed, сбрасывая
+// только buffered bytes. Параметров/результата нет, nil receiver допустим.
+// Raw файл и его physical owner не удаляются и не освобождаются автоматически.
 func (p *EditPayload) Abort() {
 	if p == nil {
 		return
@@ -36,6 +46,8 @@ func (p *EditPayload) Abort() {
 	p.builder.Abort()
 	p.used = 0
 }
+
+// flush дописывает заполненный prefix буфера в builder, обнуляя used лишь после успеха.
 func (p *EditPayload) flush(ctx context.Context) error {
 	if p.used == 0 {
 		return nil
@@ -46,6 +58,8 @@ func (p *EditPayload) flush(ctx context.Context) error {
 	}
 	return err
 }
+
+// emit собирает целевую кодировку в фиксированные 64-КиБ порции без полного текста RAM.
 func (p *EditPayload) emit(ctx context.Context, data []byte) error {
 	for len(data) > 0 {
 		count := copy(p.buffer[p.used:], data)
@@ -59,6 +73,11 @@ func (p *EditPayload) emit(ctx context.Context, data []byte) error {
 	}
 	return nil
 }
+
+// Append под ctx принимает непустой UTF-8 data≤256 КиБ по точному ожидаемому
+// offset=received. Возвращает ошибку параметров/последовательности/кодировки/
+// I/O либо nil после принятия; неверный offset/обработка вызывают Abort.
+// Data заимствуется до возврата и кодируется в целевой encoding без BOM каждого piece.
 func (p *EditPayload) Append(ctx context.Context, offset uint64, data []byte) error {
 	if p == nil || ctx == nil || p.closed {
 		return document.ErrInvalid
@@ -78,6 +97,11 @@ func (p *EditPayload) Append(ctx context.Context, offset uint64, data []byte) er
 	}
 	return nil
 }
+
+// Seal под ctx проверяет expectedUTF8Bytes=received, завершает строгий codec,
+// flush и builder.Seal. Возвращает ImmutableStore либо ошибку; для пустой
+// вставки — nil,nil с отменённым пустым builder. Успех завершает потребитель,
+// но публикацию root/history выполняет caller отдельным Commit.
 func (p *EditPayload) Seal(ctx context.Context, expectedUTF8Bytes uint64) (*document.ImmutableStore, error) {
 	if p == nil || ctx == nil || p.closed {
 		return nil, document.ErrInvalid

@@ -68,7 +68,7 @@ func TestDesktopOpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors(t *tes
 		for {
 			select {
 			case event := <-observed:
-				if event.Kind == "BrowseReady" || event.Kind == "Preparing" || event.Kind == "Protected" || event.Kind == "ProtectionLagging" || event.Kind == "Browsed" {
+				if event.Kind == "BrowseReady" || event.Kind == "Preparing" || event.Kind == "Protected" || event.Kind == "ProtectionLagging" || event.Kind == "Browsed" || event.Kind == "FollowTick" {
 					continue
 				}
 				if event.Kind != kind {

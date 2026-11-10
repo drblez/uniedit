@@ -11,6 +11,7 @@ import (
 	"runtime"
 )
 
+// refreshLocalMetadata наблюдает размер, mtime, права и число ссылок того же открытого readonly handle.
 func refreshLocalMetadata(ctx context.Context, file *LocalFile) (source.Metadata, error) {
 	var stat unix.Stat_t
 	err := file.data.gate.Do(ctx, IOCall{Kind: StatCall, Handle: file.data.file.token}, func() error { return unix.Fstat(file.data.file.fd, &stat) })
@@ -28,6 +29,10 @@ func refreshLocalMetadata(ctx context.Context, file *LocalFile) (source.Metadata
 	return metadata, nil
 }
 
+// OpenLocalSource открывает обычный readonly файл absolute под ctx через
+// gate без обхода symlink/reparse points. Возвращает LocalFile и наблюдаемую
+// metadata внутри него либо ошибку пути/прав/типа/I/O; ненулевой file даже
+// при ошибке требует Close либо физического Wait владельца.
 func OpenLocalSource(ctx context.Context, gate IOGate, absolute string) (*LocalFile, error) {
 	if ctx == nil || gate == nil {
 		return nil, ErrInvalid

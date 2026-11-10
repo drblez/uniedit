@@ -5,6 +5,8 @@
 #include <QMainWindow>
 #include <QString>
 #include <unordered_map>
+#include <vector>
+#include <utility>
 class QAction;
 class QLabel;
 class QMenu;
@@ -12,6 +14,14 @@ class QTabWidget;
 namespace uniedit {
 class FileDialog;
 class Dialogs;
+class ResultsPanel;
+class SearchTransfer;
+class BrowseNavigation;
+class ColumnRuler;
+class CommandBar;
+class LineCommandGutter;
+class StructureDock;
+struct LineGutterFrame;
 /**
  * Окно вкладок, меню и статуса; текст/undo принадлежат Go-модели и проекциям.
  * Все методы вызываются на GUI-потоке. QWidget-дети принадлежат QObject-дереву.
@@ -87,15 +97,63 @@ class MainWindow final : public QMainWindow {
     ue_status dialog(const ue_request &request, const QByteArray &payload);
     /** Закрывает открытый диалог с доставкой отмены. */
     void cancelDialog();
+    /** Выполняет global results command без обращения к документу.
+     * @param kind State/Page/Close; @param arg0 ID для Close.
+     * @param arg1 Store generation для Close; @param payload Проверяемая LE metadata/page.
+     * @return UE_OK либо invalid/stale/resource; дискового I/O в GUI нет. */
+    ue_status results(uint32_t kind, uint64_t arg0, uint64_t arg1, const QByteArray &payload);
+    /** Выполняет query dialog/transfer command без файлового поиска.
+     * @param request Binding/token/credit/cursor команды; @param payload Retry reason.
+     * @param reply Получает owned metadata/query chunk после допуска.
+     * @return UE_OK либо stale/invalid/resource/busy; pattern читается порциями. */
+    ue_status searchQuery(const ue_request &request, const QByteArray &payload, ue_event &reply);
 
+    /** Обновляет только глобальную полосу текущей вкладки.
+     * @param request Проверенный binding, total/position и show flag.
+     * @param payload Нормализованная uint64 позиция LE, без текста.
+     * @return UE_OK либо invalid/stale; файлового I/O нет. */
+    ue_status navigation(const ue_request &request, const QByteArray &payload);
+    /** Обновляет Follow flags/status без чтения источника.
+     * @param request Binding и arg0 bits follow/autoscroll.
+     * @param payload Безопасный plain UTF-8 статус.
+     * @return UE_OK либо invalid/stale; text/history не меняются. */
+    ue_status browseState(const ue_request &request, const QByteArray &payload);
+    /** Переключает display-only шкалу активной вкладки.
+     * @param request Binding, arg0=show, arg1=unknown fragment origin.
+     * @return UE_OK либо invalid/stale; root/history/selection не меняются. */
+    ue_status columns(const ue_request &request);
+    /** @param request Command transfer token/credit/cursor/outcome.
+     * @param payload Безопасный статус; @param reply Owned UTF-8 chunk/ACK.
+     * @return UE_OK либо protocol/busy/resource; root/history не меняются. */
+    ue_status command(const ue_request &request,const QByteArray &payload,ue_event &reply);
+    /** Выполняет transfer/metadata строковых команд.
+     * @param request Binding/token/rows; @param payload Bounded metadata/status.
+     * @param reply Owned chunk/ACK; @return UE_OK либо invalid/stale/resource. */
+    ue_status lineCommands(const ue_request &request,const QByteArray &payload,ue_event &reply);
+    /** Проверяет/применяет UI schema 1 без текстовых операций.
+     * @param request arg0 0 проверить, 1 применить; @param payload JSON preferences.
+     * @return UE_OK либо invalid; при конфликте прежние keys/panels сохранены. */
+    ue_status profile(const ue_request &request,const QByteArray &payload);
+    /** Применяет bounded lazy page или очистку без document I/O.
+     * @param kind STRUCTURE_PAGE/CLEAR; @param payload schema 1 metadata.
+     * @return UE_OK либо invalid/stale/resource, полный DOM не создаётся. */
+    ue_status structure(uint32_t kind,const QByteArray &payload);
   protected:
+    /** Запрашивает закрытие через Go coordinator. @param event Заимствованное Qt событие GUI-потока. */
     void closeEvent(QCloseEvent *event) override;
+    /** Проверяет только локальные file URLs. @param event Заимствованное Qt событие GUI-потока. */
     void dragEnterEvent(QDragEnterEvent *event) override;
+    /** Поддерживает допустимый локальный drag. @param event Заимствованное Qt событие GUI-потока. */
     void dragMoveEvent(QDragMoveEvent *event) override;
+    /** Передаёт локальные пути общему Open dispatcher. @param event Заимствованное Qt событие GUI-потока. */
     void dropEvent(QDropEvent *event) override;
+/** @param watched Заимствованный QObject. @param event Qt событие GUI-потока.
+ * @return Поглощено ли событие; переводит только локальную позицию, не выполняет I/O. */
     bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
+/** Tab хранит bounded preview состояния: widget/binding/capabilities и строки
+ * title/encoding/eol/position/mode. Dirty/readOnly задают индикаторы, не историю. */
     struct Tab {
         QPointer<QWidget> widget;
         uint64_t document = 0, revision = 0, generation = 0, capabilities = 0;
@@ -104,21 +162,61 @@ class MainWindow final : public QMainWindow {
         uint8_t styling = 0;
         /** nativePosition допускает точные локальные координаты только полного root. */
         bool nativePosition = false;
+        /** Глобальные raw координаты независимы от int координат Qt. */
+        uint64_t total = 0, offset = 0, normalized = 0;
+        bool globalScroll = false;
+        /** browseStatus/follow/autoscroll описывают только текущий SourceRoot. */
+        QString browseStatus;
+        bool follow = false, autoscroll = false;
         bool dirty = false, readOnly = true;
+        /** columns/unknownColumns — display-only состояние вкладки. */
+        bool columns = false, unknownColumns = false;
+        /** Исходные строки только полностью подтверждённого текущего viewport. */
+        std::vector<std::pair<uint64_t,uint64_t>> sourceRows;
+        uint64_t sourceRowsGeneration=0,sourceRowsRevision=0;
     };
+    /** defaults_ сохраняет platform сочетания до любого пользовательского override. */
+    std::unordered_map<uint64_t,QKeySequence> defaults_;
+/** sink_ принимает owned события, tabs_ владеет только QWidget представлениями. */
     NativeEventSink sink_;
     QTabWidget *tabs_;
+    /** ruler_ принадлежит central widget, хранит только геометрию. */
+    ColumnRuler *ruler_;
+    /** command_ владеет только текущим сеансом ввода, не документом. */
+    CommandBar *command_;
+    /** gutter_ хранит только primary строковые метки текущего сеанса. */
+    LineCommandGutter *gutter_;
+    /** lineFrame получает source IDs из подтверждённой карты, не читая файл. */
+    LineGutterFrame lineFrame()const;
+    /** navigation_ принадлежит central widget и не хранит текст. */
+    BrowseNavigation *navigation_;
+/** format_/position_/mode_ — QObject status labels; global_ хранит глобальную маску действий, files_ — picker owner. */
     QLabel *format_, *position_, *mode_;
     uint64_t global_ = 0;
     FileDialog *files_;
     /** dialogs_ принадлежит QObject-дереву окна, сохраняет недоставленный выбор. */
     Dialogs *dialogs_;
+    /** results_ принадлежит QObject-дереву окна и не владеет дисковыми наборами. */
+    ResultsPanel *results_;
+    /** structure_ владеет только текущей bounded страницей, не XML/JSON DOM. */
+    StructureDock *structure_;
+    /** query_ удерживает единственный native query document до done/cancel Go. */
+    SearchTransfer *query_;
+/** views_ связывает только живые вкладки; actions_ — QObject menu actions, не команды ОС. */
     std::unordered_map<ue_handle, Tab> views_;
     std::unordered_map<uint64_t, QAction *> actions_;
+/** action создаёт QObject menu action и направляет его ID в общий Go dispatcher. */
     QAction *action(QMenu *menu, uint64_t id, const QString &title, const QKeySequence &key);
+/** active возвращает native handle текущей вкладки либо ноль. */
     ue_handle active() const;
+/** refresh обновляет status/actions/ruler активной вкладки без чтения документа. */
     void refresh();
-    void send(uint64_t action, ue_handle view = 0) noexcept;
+    /** Создаёт JSON действия меню; все операции идут в общий Go dispatcher. */
+    void jsonActions();
+    /** Создаёт XML actions, передающие только ID/binding в общий Go dispatcher. */
+    void xmlActions();
+/** send публикует numeric действие текущего binding; noexcept граница скрывает исключения. */
+    ue_status send(uint64_t action, ue_handle view = 0, uint64_t argument = 0) noexcept;
 };
 } // namespace uniedit
 #endif

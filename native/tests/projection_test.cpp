@@ -85,6 +85,68 @@ class ProjectionTest final : public QObject {
         view_ = 0;
         QCOMPARE(ue_app_dispose(app_), UE_OK);
     }
+    /** Пустой фильтр — отдельный view; RESET возвращает тот же Scintilla Document. */
+    void filterRetainsOriginalNativeBuffer() {
+        load("head\nhidden ERROR\nend\n", UE_FULL);
+        auto *originalWidget = editor();
+        const auto originalDocument = originalWidget->send(SCI_GETDOCPOINTER);
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 2, 7).status, uint32_t(UE_OK));
+        const auto original = view_, originalGeneration = generation_;
+        view_ = 0;
+        const auto created = call(UE_CMD_CREATE_EDITOR, 31, original, UE_WINDOWED);
+        QCOMPARE(created.status, uint32_t(UE_OK));
+        view_ = created.view_handle;
+        load({}, UE_WINDOWED);
+        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(0));
+        QCOMPARE(call(UE_CMD_FILTER_SWAP, original).status, uint32_t(UE_OK));
+        QCOMPARE(originalWidget->send(SCI_GETDOCPOINTER), originalDocument);
+        QCOMPARE(originalWidget->send(SCI_GETLENGTH), sptr_t(22));
+        QCOMPARE(originalWidget->send(SCI_GETANCHOR), sptr_t(2));
+        QCOMPARE(originalWidget->send(SCI_GETCURRENTPOS), sptr_t(7));
+        QCOMPARE(call(UE_CMD_FILTER_RESTORE, original + 9999).status, uint32_t(UE_STALE_HANDLE));
+        QCOMPARE(call(UE_CMD_FILTER_RESTORE, original).status, uint32_t(UE_OK));
+        view_ = original;
+        generation_ = originalGeneration;
+        QCOMPARE(editor(), originalWidget);
+        QCOMPARE(editor()->send(SCI_GETDOCPOINTER), originalDocument);
+        QCOMPARE(editor()->send(SCI_GETANCHOR), sptr_t(2));
+        QCOMPARE(editor()->send(SCI_GETCURRENTPOS), sptr_t(7));
+        QCOMPARE(editor()->send(SCI_CANUNDO), sptr_t(0));
+    }
+    /** Native поле показывает исходные uint64 IDs; labels не меняют text/undo. */
+    void filteredLineLabelsUseOriginalNumbers() {
+        load("one\nthree\n",UE_WINDOWED);
+        const auto document=editor()->send(SCI_GETDOCPOINTER);
+        QByteArray labels(32,0);
+        qToLittleEndian<quint64>(0,labels.data());
+        qToLittleEndian<quint64>(1,labels.data()+8);
+        qToLittleEndian<quint64>(4,labels.data()+16);
+        qToLittleEndian<quint64>(4000000000ULL,labels.data()+24);
+        QCOMPARE(call(UE_CMD_LINE_LABELS,0,0,0,labels).status,uint32_t(UE_OK));
+        char value[32]{};
+        editor()->send(SCI_MARGINGETTEXT,1,reinterpret_cast<sptr_t>(value));
+        QCOMPARE(QByteArray(value),QByteArray("4000000000"));
+        QCOMPARE(editor()->send(SCI_GETDOCPOINTER),document);
+        QCOMPARE(editor()->send(SCI_GETLENGTH),sptr_t(10));
+        QCOMPARE(editor()->send(SCI_CANUNDO),sptr_t(0));
+        labels[16]=0;
+        QCOMPARE(call(UE_CMD_LINE_LABELS,0,0,0,labels).status,uint32_t(UE_INVALID));
+    }
+    void resultSelectionRevealsHiddenLineWithoutChangingDocument() {
+        load("head\nhidden ERROR\nend\n",UE_FULL);
+        auto *widget = editor(); QVERIFY(widget);
+        const auto document = widget->send(SCI_GETDOCPOINTER);
+        widget->send(SCI_HIDELINES,1,1);
+        QCOMPARE(widget->send(SCI_GETLINEVISIBLE,1),sptr_t(0));
+        QCOMPARE(call(UE_CMD_SET_SELECTION,12,17,UE_SELECTION_REVEAL).status,uint32_t(UE_OK));
+        QCOMPARE(widget->send(SCI_GETLINEVISIBLE,1),sptr_t(1));
+        QCOMPARE(widget->send(SCI_GETANCHOR),sptr_t(12));
+        QCOMPARE(widget->send(SCI_GETCURRENTPOS),sptr_t(17));
+        QCOMPARE(widget->send(SCI_GETDOCPOINTER),document);
+        QCOMPARE(widget->send(SCI_GETLENGTH),sptr_t(22));
+        QCOMPARE(widget->send(SCI_CANUNDO),sptr_t(0));
+        QCOMPARE(call(UE_CMD_SET_SELECTION,12,17,2).status,uint32_t(UE_INVALID));
+    }
     void fullWindowedFullOwnsProjectionOnly() {
         load(QByteArray(3 * 1024 * 1024, 'x'), UE_FULL);
         auto *widget = editor();

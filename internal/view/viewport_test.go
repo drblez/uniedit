@@ -3,9 +3,122 @@ package view
 import (
 	"context"
 	"errors"
+	"fmt"
 	"git.drblez.ru/drblez/uniedit/internal/document"
+	"io"
 	"testing"
 )
+
+// virtualViewportFile генерирует требуемый диапазон без полноразмерного fixture.
+// Размеры 64 МиБ/1/4 ГиБ/100 МиБ/1 ТиБ описывают источник, а не RAM allocation.
+type virtualViewportFile struct {
+	size, readBytes uint64
+	calls, maxRead  int
+	longLine        bool
+}
+
+// ReadAt выдаёт ASCII строки длиной 1024 либо одну длинную строку по offset.
+func (r *virtualViewportFile) ReadAt(ctx context.Context, data []byte, offset int64) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if offset < 0 || uint64(offset) > r.size {
+		return 0, io.EOF
+	}
+	r.calls++
+	r.maxRead = max(r.maxRead, len(data))
+	n := min(uint64(len(data)), r.size-uint64(offset))
+	for i := uint64(0); i < n; i++ {
+		data[i] = 'A'
+		if !r.longLine && (uint64(offset)+i)%1024 == 1023 {
+			data[i] = '\n'
+		}
+	}
+	r.readBytes += n
+	if n < uint64(len(data)) {
+		return int(n), io.EOF
+	}
+	return int(n), nil
+}
+
+// TestViewportLargeVirtualSourcesNeedNoCompleteIndex проверяет дальние uint64
+// позиции и bounded чтение, в том числе за пределами всех контрольных fixtures.
+func TestViewportLargeVirtualSourcesNeedNoCompleteIndex(t *testing.T) {
+	for _, size := range []uint64{64 << 20, 1 << 30, 4 << 30, 100 << 20, 1 << 40} {
+		for _, longLine := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/long=%t", size, longLine), func(t *testing.T) {
+				reader := &virtualViewportFile{size: size, longLine: longLine}
+				request := testRequest()
+				request.Start.Offset = size - (1 << 20)
+				request.FragmentBytes = 64
+				// Неизвестный индекс не превращается в выдуманную строку 1.
+				raw := RawProjection{PieceID: 1, FileStart: request.Start.Offset, PieceOffset: request.Start.Offset, Length: size - request.Start.Offset, Encoding: document.UTF8, ContinuesBefore: true}
+				page, err := ReadProjection(t.Context(), reader, request, raw, nil)
+				if err != nil || !page.More || page.Bytes > uint64(request.PageBytes) || reader.readBytes > 64<<10 || reader.maxRead > 64<<10 {
+					t.Fatal(page.Bytes, page.More, reader, err)
+				}
+				for i, f := range page.Fragments {
+					if f.OriginalLine.Number.Known || len(f.Text) > 64 {
+						t.Fatal("invented line/full long text", f)
+					}
+					local := page.WindowMap.Segments[i].LocalStart
+					position, err := page.Position(local, request.Revision, request.WindowGeneration)
+					qtPosition, qtErr := page.PositionUTF16(i, 0, request.Revision, request.WindowGeneration)
+					if err != nil || qtErr != nil || position != f.Range.Start || qtPosition != position || position.Offset < request.Start.Offset {
+						t.Fatal(position, qtPosition, f.Range, err, qtErr)
+					}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				reader.calls = 0
+				if _, err = ReadProjection(ctx, reader, request, raw, nil); !errors.Is(err, context.Canceled) || reader.calls != 0 {
+					t.Fatal(reader.calls, err)
+				}
+			})
+		}
+	}
+}
+
+// TestSelectionSpansDifferentPiecesAndFragmentWindows сохраняет одну глобальную
+// selection при смене физических окон и Full/Windowed; map разных поколений
+// не смешивается, display-only переключение не меняет revision/root.
+func TestSelectionSpansDifferentPiecesAndFragmentWindows(t *testing.T) {
+	state := ViewState{ID: 1, DocumentID: 1, RootID: 7, Revision: 2, Mode: Edit, Projection: Full, Cursor: document.DocPosition{RootID: 7, PieceID: 2, Offset: 9}, Viewport: document.DocPosition{RootID: 7, PieceID: 1, Offset: 1}, Selection: Selection{Active: true, Range: document.DocRange{Start: document.DocPosition{RootID: 7, PieceID: 1, Offset: 1}, End: document.DocPosition{RootID: 7, PieceID: 2, Offset: 9}}}}
+	v, err := New(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []document.PieceID{1, 2} {
+		request := testRequest()
+		request.Start.PieceID = piece
+		request.WindowGeneration = uint64(piece) + 10
+		b, err := NewPageBuilder(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := fragment("A🙂я", document.UTF16BE, 0, 8)
+		f.Range.Start.PieceID = piece
+		f.Range.End.PieceID = piece
+		f.OriginalLine.Start.PieceID = piece
+		if err = b.Add(f); err != nil {
+			t.Fatal(err)
+		}
+		page, err := b.Finish(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := page.PositionUTF16(0, 3, 2, request.WindowGeneration)
+		if err != nil || got.PieceID != piece || got.Offset != 6 {
+			t.Fatal(got, err)
+		}
+		if err = v.SwitchProjection(2, Windowed); err != nil {
+			t.Fatal(err)
+		}
+		if err = v.SwitchProjection(2, Full); err != nil || v.Snapshot() != state {
+			t.Fatal(v.Snapshot(), err)
+		}
+	}
+}
 
 func testRequest() ViewportRequest {
 	return ViewportRequest{DocumentID: 1, RootID: 7, Revision: 2, WindowGeneration: 3, Start: document.DocPosition{RootID: 7, PieceID: 1}, PageBytes: 4096, FragmentBytes: 64 << 10}

@@ -12,14 +12,22 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
+// OpenedSource связывает проверенный Source с Document/View и bounded первой
+// Page. ReadOnlyRequested сохраняет право пользователя при последующей
+// подготовке Edit, ReadableBytes исключает только неполный scalar live EOF.
+// Сам объект не содержит file descriptor, physical owner остаётся в Pool.
 type OpenedSource struct {
 	Source            source.FileSource
 	Document          *document.Document
 	View              *view.View
 	Page              view.ViewportPage
 	ReadOnlyRequested bool
+	// ReadableBytes ограничивает только неполный scalar у live EOF, не файл.
+	ReadableBytes document.Count
 }
 
+// probeSourceFormat распознаёт UTF BOM только по короткому prefix; UTF-32
+// отвергается, отсутствие BOM оставляет UTF-8 без угадывания legacy кодировки.
 func probeSourceFormat(prefix []byte) (document.Format, uint64, error) {
 	format := document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}
 	if bytes.HasPrefix(prefix, []byte{0xff, 0xfe, 0, 0}) || bytes.HasPrefix(prefix, []byte{0, 0, 0xfe, 0xff}) {
@@ -40,6 +48,9 @@ func probeSourceFormat(prefix []byte) (document.Format, uint64, error) {
 	}
 	return format, 0, nil
 }
+
+// observedSource сверяет regular/readable/no-symlink metadata с ожидаемой
+// наблюдаемой версией, не выдавая сравнение за CAS с внешним писателем.
 func observedSource(expected source.FileSource, metadata source.Metadata) bool {
 	actual := source.SourceVersion{Generation: expected.Version.Generation, Identity: metadata.Identity, Size: metadata.Size, Modified: metadata.Modified, HasFullHash: metadata.HasFullHash, FullHash: metadata.FullHash}
 	return metadata.Regular && !metadata.LinksFollowed && metadata.Permissions.Readable && metadata.Volume != source.VirtualVolume && expected.Version.ObservedEqual(actual)
@@ -111,7 +122,19 @@ func readOpenedFormat(ctx context.Context, pool *worker.Pool, ticket *OpenTicket
 	if err != nil {
 		return nil, err
 	}
-	page, err := view.ReadProjection(ctx, reader, request, view.RawProjection{PieceID: 1, FileStart: bom, Length: expected.Version.Size - bom, Encoding: format.Encoding, OriginalLine: view.LineReference{Number: document.Count{Value: 1, Known: true}, Start: first}}, nil)
+	visible := document.Count{}
+	if ticket.browseOnly {
+		tail, tailErr := source.NewFollowTail(ctx, file, expected.Version, format)
+		if tailErr != nil {
+			return nil, tailErr
+		}
+		visible = document.Count{Known: true, Value: expected.Version.Size - bom - uint64(tail.Snapshot().PendingBytes)}
+	}
+	readable := expected.Version.Size - bom
+	if visible.Known {
+		readable = visible.Value
+	}
+	page, err := view.ReadProjection(ctx, reader, request, view.RawProjection{PieceID: 1, FileStart: bom, Length: readable, Encoding: format.Encoding, OriginalLine: view.LineReference{Number: document.Count{Value: 1, Known: true}, Start: first}}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +157,7 @@ func readOpenedFormat(ctx context.Context, pool *worker.Pool, ticket *OpenTicket
 	if err != nil {
 		return nil, err
 	}
-	return &OpenedSource{Source: expected, Document: doc, View: state, Page: page, ReadOnlyRequested: ticket.ReadOnly()}, nil
+	return &OpenedSource{Source: expected, Document: doc, View: state, Page: page, ReadOnlyRequested: ticket.ReadOnly(), ReadableBytes: visible}, nil
 }
 
 // Смотрим и через fragment boundary: CR/LF могут оказаться в соседних порциях.

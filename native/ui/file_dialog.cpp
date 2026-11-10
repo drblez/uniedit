@@ -7,6 +7,7 @@
 #include <QWidget>
 namespace uniedit {
 namespace {
+/** localPath проверяет абсолютный локальный UTF-8 путь без NUL/URI/удалённого namespace; диска не касается. */
 bool localPath(const QString &path) {
     if (path.isEmpty() || path.contains(QChar(0)) || !QDir::isAbsolutePath(path) ||
         path.startsWith(QStringLiteral("//")) || path.startsWith(QStringLiteral("\\\\")) ||
@@ -34,6 +35,8 @@ ue_status FileDialog::open() {
     dialog_ = dialog;
     dialog->setObjectName(QStringLiteral("open-local-files"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
+    // Qt picker наследует встроенный шрифт/палитру на всех ОС.
+    dialog->setOption(QFileDialog::DontUseNativeDialog);
     dialog->setOption(QFileDialog::DontResolveSymlinks);
     dialog->setOption(QFileDialog::ReadOnly);
     dialog->setOption(QFileDialog::DontUseCustomDirectoryIcons);

@@ -59,6 +59,15 @@ func windowPeak() worker.PeakEstimate {
 // project строит проекцию той же модели. Каждая native команда ограничена порцией;
 // ни смена вида, ни загрузка страницы не создают root или новую запись undo.
 func (o *desktopOwner) project(ctx context.Context, r *desktopRecord) error {
+	if r.filterPending != nil && r.editor != nil {
+		state := r.editor.Document.Snapshot()
+		r.filterPending.chain.RootID = state.RootID
+		r.filterPending.chain.Revision = state.Revision
+	}
+
+	if r.filter != nil && r.editor != nil && (r.filter.chain.RootID != r.editor.Root.ID() || r.filter.chain.Revision != r.editor.Document.Snapshot().Revision) {
+		return o.rebuildFilterAfterEdit(ctx, r)
+	}
 	return o.projectMode(ctx, r, false)
 }
 
@@ -107,13 +116,13 @@ func (o *desktopOwner) projectMode(ctx context.Context, r *desktopRecord, forceW
 		length, err = e.UTF8Length(ctx)
 	} else {
 		req := view.ViewportRequest{DocumentID: state.ID, RootID: state.RootID, Revision: state.Revision, WindowGeneration: r.generation + 1, Start: v.Viewport, PageBytes: 256 << 10, FragmentBytes: view.MaxFragmentBytes}
-		p, readErr := view.ReadRootProjection(ctx, e.Root, e.Resolver(), req, view.LineReference{})
+		p, readErr := view.ReadRootAround(ctx, e.Root, e.Resolver(), req, req.Start, 16<<10)
 		if readErr != nil {
 			return readErr
 		}
-		if _, visible := pageLocal(&p, v.Cursor); !visible && !v.Selection.Active {
+		if _, visible := pageLocal(&p, v.Cursor); !visible && !v.Selection.Active && !r.keepViewport {
 			req.Start = v.Cursor
-			p, readErr = view.ReadRootProjection(ctx, e.Root, e.Resolver(), req, view.LineReference{})
+			p, readErr = view.ReadRootAround(ctx, e.Root, e.Resolver(), req, req.Start, 16<<10)
 			if readErr != nil {
 				return readErr
 			}
@@ -284,6 +293,12 @@ func (r *desktopRecord) localPosition(ctx context.Context, p document.DocPositio
 
 // restoreSelection восстанавливает курсор, направление выделения и прокрутку.
 func (o *desktopOwner) restoreSelection(ctx context.Context, r *desktopRecord) error {
+	return o.restoreSelectionWithFlags(ctx, r, 0)
+}
+
+// restoreSelectionWithFlags добавляет только явно запрошенное раскрытие строк;
+// обычное восстановление cursor/scroll сохраняет пользовательское сворачивание.
+func (o *desktopOwner) restoreSelectionWithFlags(ctx context.Context, r *desktopRecord, flags uint32) error {
 	state := r.editor.View.Snapshot()
 	anchor, caret := state.Cursor, state.Cursor
 	if state.Selection.Active {
@@ -301,6 +316,7 @@ func (o *desktopOwner) restoreSelection(ctx context.Context, r *desktopRecord) e
 		return err
 	}
 	req := o.request(r, qt.SetSelectionCommand)
+	req.Flags = flags
 	req.Arg0 = a
 	req.Arg1 = b
 	if _, err = o.client.Call(ctx, req, nil); err != nil {

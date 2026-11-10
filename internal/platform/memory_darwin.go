@@ -39,6 +39,10 @@ import (
 	"time"
 )
 
+// CollectMemory измеряет доступную память и суммарный RSS списка pids
+// GUI/контролируемых workers под ctx через gate. Возвращает MemoryInfo
+// с интервалом наблюдения либо ошибку аргументов/ОС/ErrMemoryUnknown;
+// неподтверждённые данные нельзя использовать для допуска операции.
 func CollectMemory(ctx context.Context, gate IOGate, pids []int) (MemoryInfo, error) {
 	if ctx == nil || gate == nil || validatePIDs(pids) != nil {
 		return MemoryInfo{}, ErrInvalid

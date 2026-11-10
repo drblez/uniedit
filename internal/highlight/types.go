@@ -14,12 +14,20 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("недопустимые метаданные подсветки")
-	ErrStale    = errors.New("устаревшее поколение подсветки")
+	// ErrInvalid — недопустимые метаданные подсветки.
+	ErrInvalid = errors.New("недопустимые метаданные подсветки")
+	// ErrStale — устаревшее поколение подсветки.
+	ErrStale = errors.New("устаревшее поколение подсветки")
+	// ErrNotReady — окончательные стили ещё не готовы.
 	ErrNotReady = errors.New("окончательные стили ещё не готовы")
+	// ErrTerminal — поколение подсветки завершено; повтор требует нового поколения.
 	ErrTerminal = errors.New("поколение подсветки завершено; повтор требует нового поколения")
 )
 
+// LexKey связывает либо RootID/Revision, либо SourceVersion, с Language,
+// Lexer/Version и PropertiesHash/WordListsHash закрытой конфигурации.
+// Theme/viewport не меняют идентичность baseline; пользовательский текст
+// не используется как путь исполняемого lexer/plugin.
 type LexKey struct {
 	RootID                        document.RootID
 	Revision                      document.Revision
@@ -29,6 +37,10 @@ type LexKey struct {
 	PropertiesHash, WordListsHash [sha256.Size]byte
 }
 
+// Validate проверяет k: ровно root/revision либо source-version, поддержанный
+// Language и точные Lexer/Version/hash закрытых properties/wordlists.
+// Возвращает ErrInvalid/ошибку конфигурации либо nil; тему и native окно в key
+// не включает, поэтому один baseline переиспользуется между Full/Windowed.
 func (k LexKey) Validate() error {
 	if k.RootID != 0 {
 		if k.Revision == 0 || k.SourceVersion != (source.SourceVersion{}) {
@@ -47,6 +59,10 @@ func (k LexKey) Validate() error {
 	}
 	return nil
 }
+
+// RootKey принимает ненулевые root/revision и language и возвращает frozen
+// LexKey с compile-time конфигурацией либо ошибку проверки. Пользовательские
+// свойства/plugin paths не принимает, source-version в root key остаётся нулевой.
 func RootKey(root document.RootID, revision document.Revision, language Language) (LexKey, error) {
 	config, err := ConfigurationFor(language)
 	if err != nil {
@@ -56,6 +72,10 @@ func RootKey(root document.RootID, revision document.Revision, language Language
 	key := LexKey{RootID: root, Revision: revision, Language: language, Lexer: config.Lexer, Version: config.Version, PropertiesHash: properties, WordListsHash: words}
 	return key, key.Validate()
 }
+
+// SourceKey принимает checked version и language, возвращает LexKey исходника
+// с whitelist hashes либо ошибку. RootID/Revision нулевые; последующий reader
+// обязан подтвердить ту же физическую source-version до публикации стилей.
 func SourceKey(version source.SourceVersion, language Language) (LexKey, error) {
 	config, err := ConfigurationFor(language)
 	if err != nil {
@@ -66,16 +86,24 @@ func SourceKey(version source.SourceVersion, language Language) (LexKey, error) 
 	return key, key.Validate()
 }
 
+// GenerationState отражает Draft подготовку, Ready проверенный полный pass
+// либо Disabled отказ без права автоматического повтора при scroll.
 type GenerationState string
 
+// Draft не публикует окончательные стили; Ready требует verified manifest;
+// Disabled сохраняет текст и явную причину без повторного фонового цикла.
 const (
 	Draft    GenerationState = "Draft"
 	Ready    GenerationState = "Ready"
 	Disabled GenerationState = "Disabled"
 )
 
+// DisableReason — закрытая безопасная причина отключения, не текст исключения.
 type DisableReason string
 
+// MemoryPressure — RAM, SlowLexer — deadline, LexerFailure — lexer отказ,
+// Cancelled — отмена, Unsupported — возможность, StaleSource — другая версия,
+// StorageFailure — артефакт/I/O. Все причины отображаются фиксированным текстом.
 const (
 	MemoryPressure DisableReason = "MemoryPressure"
 	SlowLexer      DisableReason = "SlowLexer"
@@ -86,6 +114,7 @@ const (
 	StorageFailure DisableReason = "StorageFailure"
 )
 
+// text отображает закрытую причину отключения в безопасный русский статус, неизвестная даёт пусто.
 func (r DisableReason) text() string {
 	switch r {
 	case MemoryPressure:
@@ -113,6 +142,7 @@ type ArtifactRef struct {
 	SHA256                [sha256.Size]byte
 }
 
+// validate проверяет ненулевые ID/generation/SHA-256 и byte length≤MaxInt64 артефакта.
 func (r ArtifactRef) validate() error {
 	if r.ID == 0 || r.Generation == 0 || r.Bytes > math.MaxInt64 || r.SHA256 == ([sha256.Size]byte{}) {
 		return ErrInvalid
@@ -120,6 +150,10 @@ func (r ArtifactRef) validate() error {
 	return nil
 }
 
+// Manifest связывает ненулевую GenerationID, Key и source Length bytes с
+// независимыми Styles/LineStates/FoldLevels ArtifactRef той же generation.
+// FullPass/Folded обязательны для Ready; syntax validation не заменяет
+// полный hash/I/O verify и подтверждение текущей source/root версии.
 type Manifest struct {
 	GenerationID                   uint64
 	Key                            LexKey
@@ -128,6 +162,8 @@ type Manifest struct {
 	FullPass, Folded               bool
 }
 
+// validate проверяет full Lex/Fold, точный key/generation, независимые artifacts
+// и согласованные размеры styles/states/folds, без чтения самих файлов.
 func (m Manifest) validate() error {
 	if m.GenerationID == 0 || m.Key.Validate() != nil || !m.FullPass || !m.Folded || m.Length > math.MaxInt64 {
 		return ErrInvalid
@@ -142,16 +178,30 @@ func (m Manifest) validate() error {
 	}
 	return nil
 }
+
+// Validate проверяет schema/invariants m и возвращает ErrInvalid либо nil.
+// Полную сохранность bytes/hash и ту же source-version подтверждает VerifyManifest
+// и owner; одна синтаксическая проверка не даёт права Publish Ready.
 func (m Manifest) Validate() error { return m.validate() }
 
+// ArtifactVerifier под ctx проверяет один ArtifactRef целиком: length/hash/
+// generation и доступность immutable bytes; Verify возвращает ошибку либо nil.
+// Контроллер не получает os.File и не выполняет синхронный disk I/O на GUI.
 type ArtifactVerifier interface {
 	Verify(context.Context, ArtifactRef) error
 }
+
+// VerifiedManifest — capability проверенного manifest; private verified
+// может выставить лишь VerifyManifest после всех artifact/ctx проверок.
 type VerifiedManifest struct {
 	manifest Manifest
 	verified bool
 }
 
+// VerifyManifest принимает ctx, checked m и обязательный verifier artifacts.
+// Возвращает VerifiedManifest лишь после проверки всех трёх файлов и контекста
+// либо ошибку схемы/версии/I/O/hash/отмены. Файлы не меняет, source ownership
+// и Sync caller подтверждает до вызова; публично подделать verified flag нельзя.
 func VerifyManifest(ctx context.Context, m Manifest, verifier ArtifactVerifier) (VerifiedManifest, error) {
 	if ctx == nil || verifier == nil || m.validate() != nil {
 		return VerifiedManifest{}, ErrInvalid
@@ -170,6 +220,9 @@ func VerifyManifest(ctx context.Context, m Manifest, verifier ArtifactVerifier) 
 	return VerifiedManifest{manifest: m, verified: true}, nil
 }
 
+// StyleGeneration — копия ID/Key/State, derived Pages/LineStates/FoldLevels,
+// CommittedLength полного проверенного префикса и DisableReason при Disabled.
+// Не содержит текста, Root ownership, dirty-флага или истории документа.
 type StyleGeneration struct {
 	ID                            uint64
 	Key                           LexKey
@@ -179,6 +232,9 @@ type StyleGeneration struct {
 	DisableReason                 DisableReason
 }
 
+// StatusText возвращает фиксированный русский статус подготовки/отключения
+// по State/DisableReason либо пустую строку Ready/неизвестного состояния.
+// Не включает исходный текст лексера, пути и содержимое документа.
 func (s StyleGeneration) StatusText() string {
 	switch s.State {
 	case Draft:
@@ -190,18 +246,29 @@ func (s StyleGeneration) StatusText() string {
 	}
 }
 
+// Generation под mu хранит state одного derived поколения, не изменяя Document.
 type Generation struct {
 	mu    sync.Mutex
 	state StyleGeneration
 }
 
+// NewGeneration принимает ненулевой id и проверенный key, возвращает Draft
+// Generation либо ErrInvalid. Не запускает lexer/I/O и не получает ownership
+// текста; caller отдельно выполняет pass, Sync и VerifyManifest.
 func NewGeneration(id uint64, key LexKey) (*Generation, error) {
 	if id == 0 || key.Validate() != nil {
 		return nil, ErrInvalid
 	}
 	return &Generation{state: StyleGeneration{ID: id, Key: key, State: Draft}}, nil
 }
+
+// Snapshot возвращает согласованную копию StyleGeneration под mutex.
+// Копия не содержит полный массив styles и не меняет root/dirty/history.
 func (g *Generation) Snapshot() StyleGeneration { g.mu.Lock(); defer g.mu.Unlock(); return g.state }
+
+// ReadyFor принимает точный key запрошенного snapshot и возвращает Ready
+// metadata либо ErrStale/ErrNotReady. Другой key не подменяется ближайшей
+// версией; физическую доступность artifacts обеспечивает owner.
 func (g *Generation) ReadyFor(key LexKey) (StyleGeneration, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -213,6 +280,11 @@ func (g *Generation) ReadyFor(key LexKey) (StyleGeneration, error) {
 	}
 	return g.state, nil
 }
+
+// Publish принимает capability verified, полученную VerifyManifest.
+// Возвращает ErrInvalid/ErrTerminal/ErrStale либо nil атомарной публикации
+// Ready полного прохода. Не выполняет I/O и не меняет Document/историю;
+// частичные/непроверенные artifacts не публикуются как успешный baseline.
 func (g *Generation) Publish(verified VerifiedManifest) error {
 	if !verified.verified {
 		return ErrInvalid
@@ -233,6 +305,11 @@ func (g *Generation) Publish(verified VerifiedManifest) error {
 	g.state.State = Ready
 	return nil
 }
+
+// Disable принимает закрытую reason и переводит поколение в Disabled,
+// сбрасывая derived refs/CommittedLength без изменения текста/dirty/history.
+// Возвращает ErrInvalid для неизвестной причины, ErrTerminal при повторе
+// либо nil. Новый проход требует явного нового generation, не scroll retry.
 func (g *Generation) Disable(reason DisableReason) error {
 	if reason.text() == "" {
 		return ErrInvalid

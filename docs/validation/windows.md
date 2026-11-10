@@ -1,19 +1,52 @@
 # Windows: контракты и границы подтверждения
 
-Платформа продукта — Windows без обязательной версии ОС или матрицы архитектур.
-По конституции 3.0.0 от 2026-11-08 обязательные проверки выполняются на текущем
-Linux-хосте. Отдельный Windows-стенд/CI не требуется; отсутствие нативного запуска
-не блокирует P1. T143 остаётся открытой до проверки контрактов и полного отчёта.
+Конституция 3.1.0; платформа Windows без обязательной версии ОС и матрицы
+архитектур. Проверки выполняются на текущем Linux-хосте. Нативный Windows,
+установленный GUI, системный IME и реальная NTFS публикация: **NOT_RUN**.
+Отдельный стенд не требуется; локальный PASS не подменяет эти свойства.
 
-Go worker package cross-compiled с CGO=0 в Windows/amd64 после изменений metadata;
-это проверка компиляции, не установленного GUI/CGO и не поведения Windows.
-Модельные fault-injection тесты save-протокола описаны в [us1.md](us1.md).
-Нативные ACL/sharing/ReplaceFileW partial outcomes ими не подтверждены.
+## Проверенные контракты
 
-В T143 на текущем хосте требуется проверить доступные контракты и упаковку:
-единый Qt/CGO MinGW kit, DACL/no-clobber/ReplaceFile и backup исходы, конфликты,
-Unicode-пути, modal WAL, сочетания клавиш и offline поведение. В отчёте должны
-быть команды, результаты и границы проверки системных API, GUI и IME.
+`python3 -m unittest discover -s scripts/tests -v`: 28 PASS
+(`build/reports/quality-python.log`). Проверяются единый Qt/CGO MinGW-w64
+15.1 kit, отклонение MSVC/другой версии/несовпадающих C/C++ targets,
+полнота официального Core5Compat patch, hashes SDK, отсутствие shell expansion
+в окружении, состав package-manifest и отказ при коллизии runtime-файлов.
 
-Нативный запуск Windows: NOT_RUN. Это информационный статус, не требование
-получить отдельный стенд; локальные тесты не объявляются таким запуском.
+```sh
+. build/env.sh
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o build/cross/windows/ ./internal/platform ./internal/source ./internal/session
+```
+
+Три test binaries успешно собраны; `windows-cross.log`. Это граница компиляции
+Go/Win32 metadata, не CGO/Qt release package и не запуск тестов на Windows.
+Фактический продукт использует CGO=1, согласованный Qt/MinGW и оба бинаря.
+
+`TestWindowsReplaceDocumentedPartialOutcomesKeepUncertainty` проверяет модель
+ReplaceFileW, включая 1175/1176/1177, отсутствие ответа и неоднозначную публикацию.
+Неизвестный исход сохраняется неизвестным и не превращается в Cancelled/Saved.
+`TestWindowsStreamProfileRejectsADSAndInconsistentMetadata` запрещает молчаливую
+потерю альтернативных потоков. Save/WAL/export fault-модели покрывают Write,
+ENOSPC, Sync, Close, checkpoint и publication; реальные Btrfs исходы отделены
+от NTFS модели в `resilience.json`. Реальные DACL/ACL/sharing/ReplaceFileW
+сохраняются нативными tests с Windows build tag, на Linux они не выполнялись.
+
+## Поставка и интерфейс
+
+`packaging/windows/package.ps1 --build build --output build/packages/uniedit`
+передаёт аргументы общему `scripts/package.py`. На Windows он проверяет SDK и
+полный quality gate, собирает runtime через windeployqt того же kit, включает
+`uniedit.exe` и `uniedit-worker.exe`, проверенный Core5Compat, Qt plugins и
+лицензии. Требуется локальный подготовленный SDK/licensing inventory.
+Подпись signtool выполняется только при настроенном `UNIEDIT_SIGN_IDENTITY`.
+Без него статус NOT_CONFIGURED; ключи в Git не хранятся.
+
+Механизм deployment следует [Qt Windows Deployment](https://doc.qt.io/qt-6/windows-deployment.html).
+Контрактные проверки entrypoint/hash не подтверждают запуск windeployqt,
+поставленные Windows DLL или реальную подпись. Эти исходы пока NOT_RUN.
+
+Общая последовательность modal IME→WAL, клавиши, conflict detection shortcuts,
+Unicode FileSource и смешанные EOL проверяются Qt/Go на текущем хосте.
+Ожидаемые Windows различия видны в меню через Qt shortcuts; нативные сочетания,
+file dialogs, clipboard, drag/drop и IME Windows не проверены. Восстановление
+не зависит от успешности системного диалога и не разрешает стирать неизвестный WAL.

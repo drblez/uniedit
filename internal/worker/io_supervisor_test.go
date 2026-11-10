@@ -60,6 +60,25 @@ func TestRegexpBudgetIsSeparateFromIOAndPublicationCannotBeCancelledAway(t *test
 		t.Fatal("публикация объявлена отменённой", m.Snapshot())
 	}
 }
+
+// TestParentSelectsOneRegexpCallBudget проверяет увеличение бюджета без общего
+// cutoff и отказ отрицательного значения до изменения состояния монитора.
+func TestParentSelectsOneRegexpCallBudget(t *testing.T) {
+	m, now := startedMonitor(t)
+	if err := m.BeginRegexpBudget(1, 2, 1, now, -time.Second); !errors.Is(err, ErrProtocol) || m.Snapshot().Active {
+		t.Fatal(err, m.Snapshot())
+	}
+	if err := m.BeginRegexpBudget(1, 2, 1, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if actions := m.Tick(now.Add(40 * time.Second)); len(actions) != 0 {
+		t.Fatal(actions)
+	}
+	m.Tick(now.Add(time.Minute))
+	if m.Snapshot().Outcome != "TimeLimit" {
+		t.Fatal(m.Snapshot())
+	}
+}
 func TestCancelRejectsNewPermitsAndLateResponsesCannotExtendGrace(t *testing.T) {
 	m, now := startedMonitor(t)
 	if err := m.Begin(1, 2, 1, "ReadAt", false, now); err != nil {

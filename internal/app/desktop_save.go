@@ -196,6 +196,15 @@ func (o *desktopOwner) closeDocument(ctx context.Context, job desktopJob) (Deskt
 			}
 		}
 	}
+	if r.filterPending != nil {
+		releaseFilterMoves(r.filterPending.old.moves)
+		r.filterPending = nil
+	}
+	if r.filter != nil {
+		if err := o.resetFilter(ctx, r); err != nil {
+			return DesktopEvent{}, err
+		}
+	}
 	if r.editor != nil {
 		if err := o.checkpointRecord(ctx, r, true); err != nil {
 			return DesktopEvent{}, err
@@ -212,6 +221,7 @@ func (o *desktopOwner) closeDocument(ctx context.Context, job desktopJob) (Deskt
 		if _, err := o.client.Call(ctx, o.request(r, qt.DisposeViewCommand), nil); err != nil {
 			return DesktopEvent{}, err
 		}
+		r.releaseSearchQuery()
 		delete(o.records, document.DocumentID(job.document))
 		return DesktopEvent{Kind: "Closed", DocumentID: document.DocumentID(job.document)}, nil
 	}
@@ -283,8 +293,16 @@ func (o *desktopOwner) exportSelection(ctx context.Context, r *desktopRecord) er
 	if err != nil {
 		return err
 	}
-	original := r.editor
-	span := original.View.Snapshot().Selection.Range
+	stream, selected, err := o.selectionStream(r)
+	if err != nil {
+		return err
+	}
+	if !selected {
+		return document.ErrInvalid
+	}
+	if err = o.stateDirectory(ctx); err != nil {
+		return err
+	}
 	id, err := o.index.AllocateID()
 	if err != nil {
 		return err
@@ -311,7 +329,7 @@ func (o *desktopOwner) exportSelection(ctx context.Context, r *desktopRecord) er
 	if err != nil {
 		return err
 	}
-	if err = original.StreamUTF8(ctx, span, func(data []byte) error { return prepared.appendExact(ctx, data) }); err != nil {
+	if err = stream(ctx, func(data []byte) error { return prepared.appendExact(ctx, data) }); err != nil {
 		_ = prepared.Abort()
 		return err
 	}
@@ -374,6 +392,7 @@ func (o *desktopOwner) reloadDocument(ctx context.Context, r *desktopRecord) (De
 		return event, err
 	}
 	o.protection.remove(r.editor.Log)
+	r.releaseSearchQuery()
 	delete(o.records, id)
 	event.Kind = "Reloaded"
 	return event, nil

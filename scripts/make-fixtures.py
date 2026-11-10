@@ -10,6 +10,10 @@ from fixture_data import generate
 
 
 def main() -> int:
+    """Выполняет указанный в argv профиль и сохраняет фактический отчёт.
+
+    Returns:
+        Код 0 только при успехе; ошибки/недоступные предпосылки не выдаются за PASS."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--profile", choices=["small", "acceptance"], default="acceptance")

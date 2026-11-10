@@ -7,6 +7,9 @@ import (
 	"os"
 )
 
+// ClassifyError переводит err в безопасный закрытый код диагностики.
+// Возвращает категорию отмены, лимита, прав, источника, кодировки, памяти
+// или IOFailure; текст err и пути в результат не включаются.
 func ClassifyError(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):

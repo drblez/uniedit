@@ -12,6 +12,7 @@ func TestStartupArgumentsPreserveLiteralFilenamesAndReadOnly(t *testing.T) {
 		want      StartupOptions
 	}{
 		{nil, StartupOptions{}},
+		{[]string{"--browse", "file"}, StartupOptions{Browse: true, Paths: []string{"file"}}},
 		{[]string{"--help"}, StartupOptions{Mode: StartupHelp}},
 		{[]string{"--version"}, StartupOptions{Mode: StartupVersion}},
 		{[]string{"--check-runtime"}, StartupOptions{Mode: StartupCheckRuntime}},

@@ -1,7 +1,9 @@
 #include "application.h"
+#include "terminal_theme.h"
 #include "bridge_internal.h"
 #include "main_window.h"
 #include "scintilla_view.h"
+#include "actions.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -25,9 +27,12 @@
 #endif
 
 namespace {
+/** payloadSlots/payloadBudget ограничивают одновременно owned C++ payload, не размер документа. */
 constexpr size_t payloadSlots = 16;
 constexpr uint64_t payloadBudget = uint64_t(payloadSlots) * UE_MAX_PAYLOAD_BYTES;
+/** nextHandle выделяет монотонные IDs без повторного использования после освобождения. */
 std::atomic<uint64_t> nextHandle{1};
+/** allocateHandle использует CAS и возвращает ноль при исчерпании ID, не переполняя счётчик. */
 ue_handle allocateHandle() noexcept {
     auto value = nextHandle.load();
     while (value != std::numeric_limits<uint64_t>::max()) {
@@ -36,10 +41,16 @@ ue_handle allocateHandle() noexcept {
     }
     return 0;
 }
+/** payloadMutex защищает payloads и payloadBytes между Go вызовами и GUI dispatch. */
 std::mutex payloadMutex;
+/** payloads владеет только C++ копиями bytes по непрозрачным handles. */
 std::unordered_map<ue_handle, QByteArray> payloads;
+/** payloadBytes считает resident объём payloads под payloadMutex. */
 uint64_t payloadBytes = 0;
 
+/** ApplicationRecord владеет приложением/оболочкой/controller и bounded очередью.
+ * Qt pointers, argv и thread живут до drain; disposed/quitPending/running
+ * сериализуют lifecycle, pending/sequence/fault учитывают ACK и первый отказ. */
 struct ApplicationRecord {
     // QObject принадлежит Qt parent; QPointer защищает и внешнее уничтожение.
     int argc = 1;
@@ -49,6 +60,7 @@ struct ApplicationRecord {
     QPointer<QObject> dispatcher;
     QPointer<QWidget> shell;
     bool ownsApplication = false;
+/** Освобождает shell/controller и owned event payloads до собственного QApplication. */
     ~ApplicationRecord() {
         delete shell.data();
         controller.reset();
@@ -61,6 +73,8 @@ struct ApplicationRecord {
     }
     QThread *thread = nullptr;
     std::unique_ptr<uniedit::NativeController> controller;
+    /** Отдельный clipboard transfer результатов, не зависящий от редактора/вкладки. */
+    uniedit::ClipboardTransfer resultClipboard;
     std::atomic<bool> disposed{false};
     std::atomic<bool> quitPending{false};
     std::atomic<bool> running{false};
@@ -70,9 +84,12 @@ struct ApplicationRecord {
     uint64_t sequence = 0;
     ue_status fault = UE_OK;
 };
+/** applicationMutex защищает registry живых application handles между потоками. */
 std::mutex applicationMutex;
+/** applications удерживает record до окончания dispatch; shared ownership не передаёт Qt между потоками. */
 std::unordered_map<ue_handle, std::shared_ptr<ApplicationRecord>> applications;
 
+/** findApplication проверяет handle и живые Qt application/dispatcher под mutex. */
 std::shared_ptr<ApplicationRecord> findApplication(ue_handle handle) {
     std::lock_guard<std::mutex> lock(applicationMutex);
     const auto found = applications.find(handle);
@@ -81,6 +98,7 @@ std::shared_ptr<ApplicationRecord> findApplication(ue_handle handle) {
                : found->second;
 }
 
+/** snapshotPayload заимствует implicit-shared C++ bytes под mutex; Go pointers не сохраняются. */
 ue_status snapshotPayload(ue_handle handle, QByteArray &out) {
     if (!handle)
         return UE_OK;
@@ -93,6 +111,7 @@ ue_status snapshotPayload(ue_handle handle, QByteArray &out) {
     return UE_OK;
 }
 
+/** enqueueEvent ограничивает общую очередь/резервы и присваивает монотонную event sequence. */
 ue_status enqueueEvent(const std::shared_ptr<ApplicationRecord> &record, ue_event event) {
     std::lock_guard<std::mutex> lock(record->eventMutex);
     if (record->disposed.load())
@@ -108,6 +127,7 @@ ue_status enqueueEvent(const std::shared_ptr<ApplicationRecord> &record, ue_even
     return UE_OK;
 }
 
+/** execute на GUI-потоке выполняет закрытую команду и публикует ровно один ACK с её исходом. */
 void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request &request,
              const QByteArray &payload) noexcept {
     ue_event event{};
@@ -152,6 +172,35 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
                 return UE_OK;
             }
             return window->dialog(request, payload);
+        }
+        if(request.kind==UE_CMD_STRUCTURE_PAGE||request.kind==UE_CMD_STRUCTURE_CLEAR){
+            if(!record->shell||request.view_handle||request.document_id||request.expected_revision||request.window_generation||request.arg0||request.arg1||request.flags)return UE_INVALID;
+            return static_cast<uniedit::MainWindow *>(record->shell.data())->structure(request.kind,payload);
+        }
+        if (request.kind==UE_CMD_PROFILE) {
+            return record->shell?static_cast<uniedit::MainWindow *>(record->shell.data())->profile(request,payload):UE_BUSY;
+        }
+        if (request.kind>=UE_CMD_LINE_TOGGLE && request.kind<=UE_CMD_LINE_CLEAR) {
+            return record->shell?static_cast<uniedit::MainWindow *>(record->shell.data())->lineCommands(request,payload,event):UE_BUSY;
+        }
+        if (request.kind >= UE_CMD_COMMAND_TOGGLE && request.kind <= UE_CMD_COMMAND_CLEAR) {
+            return record->shell ? static_cast<uniedit::MainWindow *>(record->shell.data())->command(request,payload,event) : UE_BUSY;
+        }
+        if (request.kind == UE_CMD_COLUMNS) {
+            return record->shell ? static_cast<uniedit::MainWindow *>(record->shell.data())->columns(request) : UE_BUSY;
+        }
+        if (request.kind == UE_CMD_RESULT_CONTEXT || request.kind == UE_CMD_RESULTS_STATE || request.kind == UE_CMD_RESULTS_PAGE || request.kind == UE_CMD_RESULTS_CLOSE) {
+            if (request.view_handle || request.document_id || request.expected_revision ||
+                request.window_generation || !record->shell) return UE_INVALID;
+            return static_cast<uniedit::MainWindow *>(record->shell.data())->results(request.kind, request.arg0, request.arg1, payload);
+        }
+        if (request.kind >= UE_CMD_SEARCH_DIALOG && request.kind <= UE_CMD_REPLACEMENT_READ) {
+            if (!record->shell) return UE_INVALID;
+            return static_cast<uniedit::MainWindow *>(record->shell.data())->searchQuery(request, payload, event);
+        }
+        if (request.kind >= UE_CMD_CLIPBOARD_BEGIN && request.kind <= UE_CMD_CLIPBOARD_ABORT && !request.view_handle) {
+            if (request.document_id || request.expected_revision || request.window_generation) return UE_INVALID;
+            return record->resultClipboard.execute(request, payload);
         }
         const auto result = record->controller->execute(request, payload, event);
         if (result == UE_OK) {
@@ -287,6 +336,7 @@ extern "C" ue_status ue_app_create(uint32_t major, ue_handle *out) noexcept {
             instance = record->application.data();
         }
         record->application = qobject_cast<QApplication *>(instance);
+        uniedit::applyTerminalTheme(*record->application);
         record->thread = instance->thread();
         record->dispatcher = new QObject(instance);
         const std::weak_ptr<ApplicationRecord> weak = record;
@@ -465,11 +515,11 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
         if (request->major != UE_ABI_MAJOR)
             return UE_ABI_MISMATCH;
         if (!request->request_id || request->kind < UE_CMD_BARRIER ||
-            request->kind > UE_CMD_FINISH_PROJECTION_STATE)
+            request->kind > UE_CMD_STRUCTURE_CLEAR)
             return UE_INVALID;
         if (request->kind == UE_CMD_BARRIER && (request->flags || request->view_handle))
             return UE_INVALID;
-        if (request->kind != UE_CMD_CREATE_EDITOR && request->kind != UE_CMD_BEGIN_PROJECTION &&
+        if (request->kind != UE_CMD_CREATE_EDITOR && request->kind != UE_CMD_BEGIN_PROJECTION && request->kind != UE_CMD_SET_SELECTION && request->kind != UE_CMD_NAVIGATION_STATE &&
             request->flags)
             return UE_INVALID;
         if (request->kind != UE_CMD_BARRIER && request->kind != UE_CMD_APPEND_PROJECTION &&
@@ -479,6 +529,8 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
             request->kind != UE_CMD_NOTICE && request->kind != UE_CMD_CLIPBOARD_CHUNK &&
             request->kind != UE_CMD_DIALOG && request->kind != UE_CMD_STYLE_PALETTE &&
             request->kind != UE_CMD_STYLE_ROLES && request->kind != UE_CMD_STYLE_FOLDS &&
+            request->kind != UE_CMD_STRUCTURE_PAGE && request->kind != UE_CMD_RESULT_CONTEXT && request->kind != UE_CMD_PROFILE && request->kind != UE_CMD_LINE_RESOLVE && request->kind != UE_CMD_LINE_ROWS && request->kind != UE_CMD_COMMAND_RESOLVE && request->kind != UE_CMD_LINE_LABELS && request->kind != UE_CMD_RESULTS_STATE && request->kind != UE_CMD_RESULTS_PAGE &&
+            request->kind != UE_CMD_SEARCH_RESOLVE && request->kind != UE_CMD_BROWSE_STATE && request->kind != UE_CMD_NAVIGATION_STATE &&
             request->payload_handle)
             return UE_INVALID;
         const ue_request copied = *request;
