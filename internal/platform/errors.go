@@ -20,7 +20,9 @@ func ClassifyError(err error) string {
 		return "NoSpace"
 	case errors.Is(err, os.ErrPermission) || errors.Is(err, ErrPermissions) || errors.Is(err, source.ErrAccessDenied):
 		return "AccessDenied"
-	case errors.Is(err, os.ErrNotExist):
+	// Windows NtCreateFile возвращает NTSTATUS, который os.ErrNotExist не распознаёт:
+	// без notFoundError отсутствующий путь давал IOFailure, и Follow не видел Missing.
+	case errors.Is(err, os.ErrNotExist) || notFoundError(err):
 		return "NotFound"
 	case errors.Is(err, source.ErrSymlink) || errors.Is(err, source.ErrNotRegular) || errors.Is(err, source.ErrOutsideScope):
 		return "UnsafeSource"

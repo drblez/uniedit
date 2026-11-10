@@ -8,7 +8,6 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
 	"git.drblez.ru/drblez/uniedit/internal/view"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
-	"time"
 )
 
 // browsePage обслуживает ограниченный SourceRoot экран между порциями подготовки
@@ -111,9 +110,12 @@ func (o *desktopOwner) browsePage(ctx context.Context, r *desktopRecord, input *
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
-	defer cancel()
-	ctx = publishCtx
+	// Собственного срока у публикации нет: каждый Call уже ограничен ожиданием
+	// ACK. Более короткий срок превращает подтверждённую команду с поздним ACK
+	// в context.DeadlineExceeded (на платформе windows SetSelection после новой
+	// страницы Follow подтверждается через ~0,6 с), а срок, истёкший между
+	// BeginPage и FinishPage, оставил бы вид в состоянии загрузки.
+	ctx = context.WithoutCancel(ctx)
 	request := o.request(r, qt.BeginPageCommand)
 	request.WindowGeneration = req.WindowGeneration
 	request.Arg0 = uint64(state.RootID)

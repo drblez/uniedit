@@ -79,6 +79,31 @@ func TestParentSelectsOneRegexpCallBudget(t *testing.T) {
 		t.Fatal(m.Snapshot())
 	}
 }
+
+// TestCancelWithoutPermitBlocksOnlyUnconfirmedExit проверяет, что остановка
+// владельца без выполняемого вызова не запрещает чужие обращения до Stalled.
+func TestCancelWithoutPermitBlocksOnlyUnconfirmedExit(t *testing.T) {
+	m, now := startedMonitor(t)
+	if err := m.Cancel(now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if m.Snapshot().ResourceBlocked {
+		t.Fatal("простаивающий владелец блокирует ресурс", m.Snapshot())
+	}
+	m.Tick(now.Add(1001 * time.Millisecond))
+	if m.Snapshot().Phase != StalledPhase || !m.Snapshot().ResourceBlocked {
+		t.Fatal("неподтверждённый выход не блокирует ресурс", m.Snapshot())
+	}
+	m, now = startedMonitor(t)
+	if err := m.Cancel(now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	m.Exited(now.Add(2 * time.Millisecond))
+	if m.Snapshot().ResourceBlocked {
+		t.Fatal("подтверждённый выход требует обследования", m.Snapshot())
+	}
+}
+
 func TestCancelRejectsNewPermitsAndLateResponsesCannotExtendGrace(t *testing.T) {
 	m, now := startedMonitor(t)
 	if err := m.Begin(1, 2, 1, "ReadAt", false, now); err != nil {

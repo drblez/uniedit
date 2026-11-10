@@ -78,7 +78,14 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
         auto *widget = tabs_->widget(index);
         if (widget)
-            send(UE_ACTION_CLOSE_TAB, widget->property("uniedit-view").toULongLong());
+            trigger(UE_ACTION_CLOSE_TAB, widget->property("uniedit-view").toULongLong());
+    });
+    actionRetry_.setInterval(8);
+    connect(&actionRetry_, &QTimer::timeout, this, [this] {
+        if (send(heldAction_, heldView_) == UE_BUSY)
+            return;
+        actionHeld_ = false;
+        actionRetry_.stop();
     });
     auto *commandToolbar=addToolBar(QStringLiteral("Командное поле"));
     commandToolbar->setObjectName(QStringLiteral("command-toolbar"));
@@ -200,8 +207,24 @@ QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
     item->setObjectName(QStringLiteral("action-%1").arg(id));
     item->setShortcut(key);
     actions_.emplace(id, item);
-    connect(item, &QAction::triggered, this, [this, id] { send(id); });
+    connect(item, &QAction::triggered, this, [this, id] { trigger(id); });
     return item;
+}
+void MainWindow::trigger(uint64_t id, ue_handle view) {
+    // Очередь занята Go-командами (общий кредит UE_QUEUE_CAPACITY): действие
+    // ждёт кредита, как выбор Dialogs и команда CommandBar, а не теряется без
+    // сигнала. Следующее действие до доставки удержанного отклоняется сигналом,
+    // чтобы порядок действий пользователя не менялся.
+    if (actionHeld_) {
+        QApplication::beep();
+        return;
+    }
+    if (send(id, view) != UE_BUSY)
+        return;
+    heldAction_ = id;
+    heldView_ = view;
+    actionHeld_ = true;
+    actionRetry_.start();
 }
 ue_handle MainWindow::active() const {
     const auto *widget = tabs_->currentWidget();
@@ -335,7 +358,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     return QMainWindow::eventFilter(watched, event);
 }
 void MainWindow::closeEvent(QCloseEvent *event) {
-    send(UE_ACTION_CLOSE);
+    trigger(UE_ACTION_CLOSE);
     event->ignore();
 }
 ue_status MainWindow::addView(ue_handle handle, uint64_t document, uint64_t revision,

@@ -150,6 +150,11 @@ func (b *nativeExportTarget) openRead(ctx context.Context, parent *StateDir, nam
 	return &StateFile{gate: b.gate, file: file, ready: err == nil}, err
 }
 
+// openSync открывает leaf для fsync; POSIX fsync допускает fd только для чтения.
+func (b *nativeExportTarget) openSync(ctx context.Context, parent *StateDir, name string) (*StateFile, error) {
+	return b.openRead(ctx, parent, name)
+}
+
 // exportTargetNode переводит stat в общие identity/permissions без дополнительных вызовов.
 func exportTargetNode(stat unix.Stat_t) exportTargetInfo {
 	directory := stat.Mode&unix.S_IFMT == unix.S_IFDIR

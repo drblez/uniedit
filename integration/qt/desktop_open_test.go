@@ -92,7 +92,12 @@ func TestDesktopOpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors(t *tes
 	if duplicate.DocumentID != first.DocumentID {
 		t.Fatal("дубликат открыл отдельный буфер", duplicate)
 	}
-	receive("Failed")
+	// Файл с недопустимыми байтами открывается без потерь (docs/editor.md),
+	// поэтому ошибкой файла остаётся только отсутствующий путь.
+	invalid := receive("Opened")
+	if invalid.DocumentID == first.DocumentID || invalid.Bytes != 2 {
+		t.Fatal("файл с недопустимыми байтами", invalid)
+	}
 	receive("Failed")
 	waitTabs := func(want int) {
 		t.Helper()
@@ -112,7 +117,7 @@ func TestDesktopOpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors(t *tes
 	if zero.Bytes != 0 {
 		t.Fatal("пустой файл не пуст", zero)
 	}
-	waitTabs(2)
+	waitTabs(3)
 	if !dropLocal(next) {
 		t.Fatal("drop не поставлен")
 	}
@@ -120,7 +125,7 @@ func TestDesktopOpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors(t *tes
 	if second.DocumentID == first.DocumentID {
 		t.Fatal(second)
 	}
-	waitTabs(3)
+	waitTabs(4)
 	if !closeTab(0) {
 		t.Fatal("close tab не поставлен")
 	}
@@ -128,7 +133,7 @@ func TestDesktopOpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors(t *tes
 	if closed.DocumentID != first.DocumentID {
 		t.Fatal(closed)
 	}
-	waitTabs(2)
+	waitTabs(3)
 	cancel()
 	receive("Stopped")
 	select {

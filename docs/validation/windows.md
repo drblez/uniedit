@@ -25,8 +25,13 @@ Go/Win32 metadata, не CGO/Qt release package и не запуск тестов
 `TestWindowsReplaceDocumentedPartialOutcomesKeepUncertainty` проверяет модель
 ReplaceFileW, включая 1175/1176/1177, отсутствие ответа и неоднозначную публикацию.
 Неизвестный исход сохраняется неизвестным и не превращается в Cancelled/Saved.
-`TestWindowsStreamProfileRejectsADSAndInconsistentMetadata` запрещает молчаливую
-потерю альтернативных потоков. Save/WAL/export fault-модели покрывают Write,
+Альтернативные потоки данных (ADS) при сохранении игнорируются: агент безопасности
+асинхронно добавляет их в файлы тома. `TestWindowsSaveIgnoresAlternateDataStreams`
+сохраняет файл с ADS у исходного, временного и опубликованного файла и сверяет
+основной поток; ReplaceFileW переносит в результат именованные потоки замещаемого
+файла, которых нет у замещающего. `TestWindowsSaveWithAlternateDataStreamRejectsChangedContent`
+подтверждает, что при ADS изменённый исходник отклоняется как Conflict.
+Save/WAL/export fault-модели покрывают Write,
 ENOSPC, Sync, Close, checkpoint и publication; реальные Btrfs исходы отделены
 от NTFS модели в `resilience.json`. Реальные DACL/ACL/sharing/ReplaceFileW
 сохраняются нативными tests с Windows build tag, на Linux они не выполнялись.

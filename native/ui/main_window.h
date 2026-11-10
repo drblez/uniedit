@@ -4,6 +4,7 @@
 #include <QKeySequence>
 #include <QMainWindow>
 #include <QString>
+#include <QTimer>
 #include <unordered_map>
 #include <vector>
 #include <utility>
@@ -219,6 +220,14 @@ class MainWindow final : public QMainWindow {
     void xmlActions(QMenu *structure);
 /** send публикует numeric действие текущего binding; noexcept граница скрывает исключения. */
     ue_status send(uint64_t action, ue_handle view = 0, uint64_t argument = 0) noexcept;
+    /** Публикует действие пользователя; при UE_BUSY удерживает его до кредита очереди.
+     * @param action ID действия; @param view Вкладка либо ноль для активной. */
+    void trigger(uint64_t action, ue_handle view = 0);
+    /** actionRetry_ повторяет доставку одного удержанного heldAction_/heldView_. */
+    QTimer actionRetry_;
+    uint64_t heldAction_ = 0;
+    ue_handle heldView_ = 0;
+    bool actionHeld_ = false;
 };
 } // namespace uniedit
 #endif

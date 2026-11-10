@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,10 @@ type remoteMatchFixture struct {
 // newRemoteMatchFixture подготавливает чистые cache файлы и cleanup с Wait.
 func newRemoteMatchFixture(t *testing.T) remoteMatchFixture {
 	t.Helper()
+	// TempDir создаётся до регистрации остановки pool: Cleanup выполняются в
+	// обратном порядке, и каталог удаляется только после Wait worker, когда его
+	// handles закрыты. На Windows открытый handle запрещает удаление каталога.
+	state := filepath.Join(t.TempDir(), "state")
 	pool, err := worker.NewPool(os.Getenv("UNIEDIT_TEST_WORKER"), worker.DefaultIOPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -39,8 +44,14 @@ func newRemoteMatchFixture(t *testing.T) remoteMatchFixture {
 		}
 	})
 	ctx := worker.WithOperationID(t.Context(), 1)
-	state := t.TempDir()
-	if err := os.Chmod(state, 0700); err != nil {
+	// Корень состояния создаёт StateRole, как в рабочем режиме: Bulk открывает
+	// только существующий private каталог, а у t.TempDir() на Windows
+	// наследуемый DACL, который проверка владельца отвергает.
+	root, err := pool.OpenStateRoot(ctx, state, []worker.ResourceKey{{Generation: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = root.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := pool.OpenRootForRole(ctx, worker.BulkRole, state, []worker.ResourceKey{{Generation: 1}})

@@ -2,8 +2,17 @@
 
 WindowsSaveBackend работает внутри одного State owner и получает permit для каждого
 файлового вызова. Профиль: локальный NTFS с persistent ACL, обычный файл текущего
-владельца, одна ссылка и только unnamed data stream. Reparse/ADS/EFS/compression/
-sparse/readonly/чужой owner не теряют метаданные молча: требуется Save As.
+владельца, одна ссылка. Reparse/EFS/compression/sparse/readonly/чужой owner
+не теряют метаданные молча: требуется Save As.
+
+Альтернативные потоки данных (ADS) игнорируются: агент безопасности асинхронно
+добавляет их в файлы тома, поэтому по решению владельца продукта наличие ADS
+у исходного, временного или опубликованного файла не препятствует сохранению
+и не входит в сравнение metadata. Основной поток сохраняется как обычно; потоки
+специально не переносятся и не удаляются. ReplaceFileW переносит в опубликованный
+файл именованные потоки замещаемого файла, которых нет у замещающего
+([Remarks ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)).
+Новый файл, опубликованный MoveFileExW, содержит только потоки временного файла.
 
 Все ancestor directory handles открыты без FILE_SHARE_DELETE, путь API строится
 через volume GUID. В новом приватном каталоге операции того же тома находятся
@@ -29,14 +38,16 @@ IGNORE_MERGE_ERRORS не используются, WRITE_THROUGH у этого A
 EEXIST/ALREADY_EXISTS — Conflict. Неустановленный исход не считается отсутствием
 записи. [Контракт Microsoft MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
 
-После операции проверяются именно TempIdentity, полный SHA, owner/DACL, creation time
-и поддержанные атрибуты. Затем FlushFileBuffers опубликованного writable handle;
+После операции проверяются именно TempIdentity, полный SHA, owner, creation time
+и поддержанные атрибуты. DACL прежнего файла применяется к опубликованному имени
+заново, но в сравнение не входит: группа файла и флаг автонаследования DACL могут
+отличаться от исходных при тех же записях доступа. Затем FlushFileBuffers опубликованного writable handle;
 ошибка оставляет долговечность неподтверждённой. Это Windows API, не имитация Unix
 directory fsync. [Контракт Microsoft FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers).
 Архивный бит не входит в неизменяемые права: запись нового содержимого меняет его.
 Close закрывает дескрипторы, сохраняет всех участников и не выполняет retry/delete.
 
-Проверки текущего Linux-хоста: unit/race partial outcomes и FILE_STREAM_INFO profile,
+Проверки текущего Linux-хоста: unit/race partial outcomes,
 общие Go test/vet/Staticcheck/race, регрессия Unix save на Btrfs — PASS. Windows
 platform вместе с нативными Windows save tests кросс-компилируется; Windows vet и
 Staticcheck — PASS. Подготовлены нативные tests replacement/DACL/backup/new/no-clobber/

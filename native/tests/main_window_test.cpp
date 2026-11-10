@@ -224,6 +224,34 @@ class MainWindowTest final : public QObject {
         QCOMPARE(event.arg0, uint64_t(UE_ACTION_OPEN));
         QCOMPARE(event.view_handle, uint64_t(0));
     }
+    /** Действие меню при занятой очереди удерживается до кредита, а не теряется;
+     * следующее действие до его доставки отклоняется. */
+    void busyQueueHoldsMenuActionUntilCredit() {
+        Harness h;
+        QCOMPARE(ue_app_create(1, &h.app), UE_OK);
+        QCOMPARE(ue_app_show(h.app), UE_OK);
+        auto *window = shell();
+        QVERIFY(window);
+        ue_event event{};
+        ue_request global{};
+        global.kind = UE_CMD_GLOBAL_ACTIONS;
+        global.arg0 = 1ULL << UE_ACTION_OPEN;
+        QVERIFY(h.call(global, event));
+        QCOMPARE(event.status, uint32_t(UE_OK));
+        auto *open = window->findChild<QAction *>(QStringLiteral("action-%1").arg(UE_ACTION_OPEN));
+        QVERIFY(open && open->isEnabled());
+        for (int i = 0; i < UE_QUEUE_CAPACITY + 2; ++i)
+            open->trigger();
+        for (int i = 0; i < UE_QUEUE_CAPACITY + 1; ++i) {
+            QVERIFY(h.poll(event));
+            QCOMPARE(event.arg0, uint64_t(UE_ACTION_OPEN));
+        }
+        QTest::qWait(50);
+        event = {};
+        event.size = sizeof(event);
+        event.major = 1;
+        QCOMPARE(ue_poll_event(h.app, &event), UE_EMPTY);
+    }
     /** JSON, JSON Lines и XML — подменю «Структура»; каждое действие в меню один раз. */
     void structureMenuGroupsFormatsAndListsEachActionOnce() {
         Harness h;

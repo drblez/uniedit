@@ -1,10 +1,6 @@
 package platform
 
-import (
-	"encoding/binary"
-	"errors"
-	"testing"
-)
+import "testing"
 
 func TestWindowsReplaceDocumentedPartialOutcomesKeepUncertainty(t *testing.T) {
 	for _, scenario := range []struct {
@@ -26,40 +22,6 @@ func TestWindowsReplaceDocumentedPartialOutcomesKeepUncertainty(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			if got := scenario.result.Publication(); got != scenario.want {
 				t.Fatal(got, scenario.want)
-			}
-		})
-	}
-}
-
-func TestWindowsStreamProfileRejectsADSAndInconsistentMetadata(t *testing.T) {
-	data := make([]byte, 64)
-	binary.LittleEndian.PutUint32(data[4:8], 14)
-	binary.LittleEndian.PutUint64(data[8:16], 123)
-	for i, value := range []uint16{':', ':', '$', 'D', 'A', 'T', 'A'} {
-		binary.LittleEndian.PutUint16(data[24+2*i:26+2*i], value)
-	}
-	if err := windowsSingleDataStream(data, 123); err != nil {
-		t.Fatal(err)
-	}
-	for _, scenario := range []string{"short", "more-streams", "name", "length", "size"} {
-		t.Run(scenario, func(t *testing.T) {
-			bad := append([]byte(nil), data...)
-			expected := ErrSaveAsRequired
-			switch scenario {
-			case "short":
-				bad = bad[:37]
-			case "more-streams":
-				bad[0] = 48
-			case "name":
-				bad[24] = 'x'
-			case "length":
-				bad[4] = 12
-			case "size":
-				bad[8] = 124
-				expected = ErrSaveConflict
-			}
-			if err := windowsSingleDataStream(bad, 123); !errors.Is(err, expected) {
-				t.Fatal(err)
 			}
 		})
 	}

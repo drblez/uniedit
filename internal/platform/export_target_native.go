@@ -341,7 +341,9 @@ func (b *nativeExportTarget) SyncPublished(ctx context.Context) (failure error) 
 	if err := b.verifyFile(ctx, b.parent, filepath.Base(b.destination), b.evidence); err != nil {
 		return err
 	}
-	file, err := b.openRead(ctx, b.parent, filepath.Base(b.destination))
+	// Handle для Sync открывается openSync, а не openRead: Windows FlushFileBuffers
+	// отказывает с ERROR_ACCESS_DENIED на handle без права записи.
+	file, err := b.openSync(ctx, b.parent, filepath.Base(b.destination))
 	if file != nil {
 		defer func() { failure = errors.Join(failure, file.Close(ctx)) }()
 	}

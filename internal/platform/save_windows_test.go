@@ -169,6 +169,92 @@ func TestWindowsSaveRealReplacementKeepsDACLAndIndependentBackup(t *testing.T) {
 		t.Fatal("повторная публикация", err)
 	}
 }
+
+// Именованные потоки (ADS) у исходного, временного и опубликованного файла не
+// мешают сохранению; ReplaceFileW переносит потоки замещаемого файла, которых
+// нет у замещающего.
+func TestWindowsSaveIgnoresAlternateDataStreams(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	path := filepath.Join(base, "потоки.txt")
+	original, newText := []byte("старая версия\r\n"), []byte("новая версия\r\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+":uniedit-original", []byte("поток исходного"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gate := &windowsSaveGate{}
+	expected := windowsExpected(t, gate, path, original)
+	b, _ := windowsTestSave(t, path, 11, gate)
+	options := SaveOptions{Existing: true, Expected: expected}
+	prepareWindowsSave(t, b, options, newText)
+	if err := os.WriteFile(filepath.Join(base, b.evidence.Temp)+":uniedit-temp", []byte("поток временного"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	publication, err := b.Publish(ctx, options)
+	if err != nil || publication != SavePublished {
+		t.Fatal(publication, err)
+	}
+	if err = b.RecordStage(ctx, SavePublishedStage); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path+":uniedit-published", []byte("поток опубликованного"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.VerifyPublished(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.SyncPublication(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][]byte{path: newText, path + ":uniedit-original": []byte("поток исходного")} {
+		got, err := os.ReadFile(name)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatal("неверный поток", name, err)
+		}
+	}
+}
+func TestWindowsSaveWithAlternateDataStreamRejectsChangedContent(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "original.txt")
+	raw := []byte("не менять")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+":uniedit-extra", []byte("поток"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gate := &windowsSaveGate{}
+	expected := windowsExpected(t, gate, path, raw)
+	if err := os.WriteFile(path, []byte("изменено!"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := windowsTestSave(t, path, 12, gate)
+	ctx := context.Background()
+	temp, err := b.CreateTemp(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = temp.WriteAt(ctx, []byte("candidate"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = temp.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = temp.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.RecordStage(ctx, SavePrepared); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.CheckDestination(ctx, SaveOptions{Existing: true, Expected: expected}); !errors.Is(err, ErrSaveConflict) {
+		t.Fatal(err)
+	}
+	if gate.publications != 0 {
+		t.Fatal("изменённый файл был опубликован")
+	}
+}
 func TestWindowsSaveRealNoClobberAndPublicationFaults(t *testing.T) {
 	for _, scenario := range []string{"new", "conflict", "denied", "lost-answer", "temp-changed", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {

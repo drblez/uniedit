@@ -22,7 +22,8 @@ import (
 
 // WindowsSaveBackend принадлежит одному State owner. Все операции ОС получают
 // IOGate permit. Close не удаляет ни одного участника и не заменяет Wait процесса.
-// Ancestor directory handles без SHARE_DELETE удерживают путь для ReplaceFileW.
+// Handle каталога назначения без SHARE_DELETE удерживает путь для ReplaceFileW:
+// NTFS не переименовывает предков каталога, в котором открыт handle.
 type WindowsSaveBackend struct {
 	gate                                                         IOGate
 	parent                                                       *StateDir
@@ -74,7 +75,7 @@ func windowsSaveVersion(info windows.ByHandleFileInformation, generation uint64)
 
 // OpenWindowsSave открывает назначение absolute под ctx через gate для
 // operationID и recorder. Требует локальный NTFS с persistent ACL, удерживает
-// предков и private transaction directory. Возвращает backend либо ошибку
+// каталог назначения и private transaction directory. Возвращает backend либо ошибку
 // пути/профиля/прав/I/O; ненулевой partial owner требует Close/Wait.
 func OpenWindowsSave(ctx context.Context, gate IOGate, absolute string, operationID uint64, recorder SaveRecorder) (*WindowsSaveBackend, error) {
 	if ctx == nil || gate == nil || recorder == nil || operationID == 0 {
@@ -87,7 +88,7 @@ func OpenWindowsSave(ctx context.Context, gate IOGate, absolute string, operatio
 	if strings.Contains(strings.TrimPrefix(path, filepath.VolumeName(path)), ":") {
 		return nil, source.ErrInvalidPath
 	}
-	parent, err := openStateRootParents(ctx, gate, filepath.Dir(path), false, false, true)
+	parent, err := openStateRoot(ctx, gate, filepath.Dir(path), false, false)
 	if parent == nil {
 		return nil, err
 	}
@@ -220,7 +221,15 @@ func (b *WindowsSaveBackend) absent(ctx context.Context, name string) error {
 	return ErrInvalid
 }
 
-// metadata проверяет поддержанные атрибуты/потоки/security и считает hash сохраняемых metadata.
+// metadata проверяет владельца и считает hash сохраняемых metadata (атрибуты,
+// время создания). Дескриптор безопасности в hash не входит: после ReplaceFileW
+// и restoreDACL группа файла и флаг автонаследования DACL могут отличаться от
+// исходных при тех же записях доступа, и по решению владельца продукта такое
+// расхождение не считается ошибкой публикации. Именованные потоки данных (ADS) не проверяются и
+// в hash не входят: агент безопасности асинхронно добавляет ADS в файлы тома,
+// поэтому по решению владельца продукта потоки игнорируются. ReplaceFileW
+// переносит в опубликованный файл именованные потоки замещаемого файла, которых
+// нет у замещающего; одноимённый поток замещающего файла остаётся без изменений.
 func (b *WindowsSaveBackend) metadata(ctx context.Context, file *nativeFile, info windows.ByHandleFileInformation) ([32]byte, error) {
 	var sd *windows.SECURITY_DESCRIPTOR
 	err := b.call(ctx, PermissionsCall, file, func() error {
@@ -235,20 +244,7 @@ func (b *WindowsSaveBackend) metadata(ctx context.Context, file *nativeFile, inf
 	if err != nil || owner == nil || !owner.Equals(b.parent.user.User.Sid) {
 		return [32]byte{}, ErrSaveAsRequired
 	}
-	// В этом профиле нет ADS/EFS/compression/reparse: они не теряются молча, а
-	// требуют нового обычного файла. Проверка stream list bounded, не текста.
-	var streams [128]byte
-	err = b.call(ctx, StatCall, file, func() error {
-		return windows.GetFileInformationByHandleEx(file.handle, 7, &streams[0], uint32(len(streams)))
-	})
-	if err != nil {
-		return [32]byte{}, errors.Join(ErrSaveAsRequired, err)
-	}
-	if err = windowsSingleDataStream(streams[:], windowsSaveSize(info)); err != nil {
-		return [32]byte{}, err
-	}
 	digest := sha256.New()
-	_, _ = digest.Write([]byte(sd.String()))
 	var fixed [12]byte
 	binary.LittleEndian.PutUint32(fixed[:4], info.FileAttributes&windowsSavedAttributes)
 	binary.LittleEndian.PutUint32(fixed[4:8], info.CreationTime.LowDateTime)
@@ -527,7 +523,7 @@ func (b *WindowsSaveBackend) checkOriginal(ctx context.Context) error {
 	if meta != b.evidence.MetadataSHA256 {
 		return ErrSaveConflict
 	}
-	// Ancestors и открытый original без SHARE_DELETE не допускают подмену имени.
+	// Каталог назначения и открытый original без SHARE_DELETE не допускают подмену имени.
 	return nil
 }
 
@@ -701,11 +697,21 @@ func (b *WindowsSaveBackend) Publish(ctx context.Context, options SaveOptions) (
 	if err := b.verifyTempAtPublication(ctx); err != nil {
 		return SaveNotPublished, err
 	}
+	var security *windows.SECURITY_DESCRIPTOR
 	if options.Existing {
 		if err := b.checkOriginal(ctx); err != nil {
 			return SaveNotPublished, err
 		}
 		if err := b.absent(ctx, b.evidence.ReplacementBackup); err != nil {
+			return SaveNotPublished, err
+		}
+		// DACL назначения запоминается до публикации: после ReplaceFileW его
+		// нужно применить заново относительно каталога назначения (см. restoreDACL).
+		if err := b.call(ctx, PermissionsCall, b.original, func() error {
+			var err error
+			security, err = windows.GetSecurityInfo(b.original.handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+			return err
+		}); err != nil {
 			return SaveNotPublished, err
 		}
 		if err := b.original.close(ctx, b.gate); err != nil {
@@ -772,7 +778,35 @@ func (b *WindowsSaveBackend) Publish(ctx context.Context, options SaveOptions) (
 	runtime.KeepAlive(replacementBackup)
 	publication := outcome.Publication()
 	b.published = publication == SavePublished
+	if b.published && err == nil {
+		err = b.restoreDACL(ctx, destination, security)
+	}
 	return publication, safeError(err)
+}
+
+// restoreDACL заново применяет к опубликованному имени DACL прежнего файла.
+// ReplaceFileW переносит DACL замещаемого файла на candidate, пока тот лежит
+// в private каталоге транзакции, поэтому унаследованные ACE вычисляются от
+// этого каталога: файл с наследуемым DACL получает единственную ACE владельца.
+// SetNamedSecurityInfo пересчитывает наследование от каталога назначения;
+// защищённый DACL прежнего файла остаётся защищённым.
+func (b *WindowsSaveBackend) restoreDACL(ctx context.Context, destination *uint16, security *windows.SECURITY_DESCRIPTOR) error {
+	dacl, _, err := security.DACL()
+	if err != nil {
+		return err
+	}
+	control, _, err := security.Control()
+	if err != nil {
+		return err
+	}
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	name := windows.UTF16PtrToString(destination)
+	return b.gate.Do(ctx, IOCall{Kind: PermissionsCall, Handle: b.parent.current.token}, func() error {
+		return windows.SetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil)
+	})
 }
 
 // VerifyPublished перечитывает опубликованный файл b под ctx и сверяет

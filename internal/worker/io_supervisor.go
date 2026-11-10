@@ -287,14 +287,21 @@ func (m *IOMonitor) End(operation, request, step uint64, success, published, dur
 	return nil
 }
 
-// cancel запрещает новые permits, блокирует ресурс и сохраняет неопределённость
-// Write/Sync/Close или разрешённой публикации; известный эффект не стирается Cancel.
+// cancel запрещает новые permits, блокирует ресурс при выполняемом вызове или
+// разрешённой публикации и сохраняет неопределённость Write/Sync/Close или
+// публикации; известный эффект не стирается Cancel.
 func (m *IOMonitor) cancel(now time.Time, outcome string) {
 	m.state.Backpressured = false
 	m.state.CancelledAt = now
 	m.state.Phase = CancellingPhase
 	m.state.Outcome = outcome
-	m.state.ResourceBlocked = true
+	// Ресурс блокируется, только пока разрешённый вызов может выполняться или
+	// выдано разрешение публикации. Без разрешения worker файловых вызовов не делает
+	// (contracts/bridge-worker.md, BeginIO/PermitIO), а блокировка простаивающего
+	// владельца при его остановке отменяла бы параллельные readonly чтения других
+	// workers (страницы результатов во время перезапуска Bulk после Cancel поиска).
+	// Неподтверждённый выход блокирует ресурс через StalledPhase в Tick.
+	m.state.ResourceBlocked = m.state.Active || m.state.PublicationPermitted
 	m.ambiguousWrite = m.state.Active && (m.state.Kind == "WriteAt" || m.state.Kind == "Sync" || m.state.Kind == "Close")
 	if m.state.PublicationPermitted && !m.state.PublicationConfirmed {
 		m.state.Outcome = "RecoveryRequired"

@@ -246,6 +246,25 @@ class FilePanelTests final : public QObject {
         QCOMPARE(events[1].arg1, uint64_t(0));
         QVERIFY(!events[1].payload_handle);
     }
+    /** Удалённый каталог сеанса заменяется домашним: Enter сохраняет файл, а не переходит в удалённый каталог. */
+    void removedSessionDirectory() {
+        QTemporaryDir target;
+        QVERIFY(target.isValid());
+        {
+            QTemporaryDir removed;
+            QVERIFY(removed.isValid());
+            uniedit::FilePanel panel(nullptr, Mode::Save, QStringLiteral("Сохранить как"), removed.filePath(QStringLiteral("a.txt")));
+            enter(edit(panel, "file-name"));
+            QCOMPARE(panel.result(), int(QDialog::Accepted));
+        }
+        uniedit::FilePanel panel(nullptr, Mode::Save, QStringLiteral("Сохранить как"), QString());
+        QCOMPARE(edit(panel, "file-directory")->text(), native(QDir::cleanPath(QDir::homePath())));
+        QVERIFY(label(panel, "ispf-message").isEmpty());
+        edit(panel, "file-name")->setText(target.filePath(QStringLiteral("b.txt")));
+        enter(edit(panel, "file-name"));
+        QCOMPARE(panel.result(), int(QDialog::Accepted));
+        QCOMPARE(panel.selected(), QStringList{target.filePath(QStringLiteral("b.txt"))});
+    }
     /** F6 в Save создаёт каталог из поля «Имя файла» и переходит в него. */
     void f6CreatesDirectory() {
         QTemporaryDir dir;

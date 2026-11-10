@@ -6,6 +6,8 @@
 #include <QResource>
 #include <QStyleFactory>
 #include <QVariant>
+#include <QThreadPool>
+#include <QFontMetrics>
 #include <stdexcept>
 
 /** Явная ссылка удерживает qrc object в статическом архиве cgo. Макрос должен
@@ -164,6 +166,12 @@ void applyTerminalTheme(QApplication &application) {
     // очищает, и все классы получают шрифт 3270.
     application.setFont(font);
     application.setProperty("uniedit-terminal-theme", true);
+    // Первая подстановка шрифта для символа вне 3270 (эмодзи) на платформе windows
+    // занимает 1,2–1,6 с и выполнялась бы на GUI-потоке при первой отрисовке такого
+    // текста: страница Follow с U+1F642 показывалась позже срока 1 с. Состояние
+    // подстановки общее для процесса, поэтому его заранее строит фоновый поток.
+    QThreadPool::globalInstance()->start(
+        [font] { QFontMetrics(font).horizontalAdvance(QString::fromUcs4(U"\U0001F642")); });
 }
 void applyTerminalEditorStyle(ScintillaEditBase *editor) {
     if (!editor)

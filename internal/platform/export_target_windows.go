@@ -37,7 +37,7 @@ func OpenNativeExportTarget(ctx context.Context, gate IOGate, destination string
 	if expected != nil && (expected.Directory.Validate() != nil || expected.TransactionDirectory.Validate() != nil || expected.Temp.Validate() != nil || expected.Bytes > math.MaxInt64 || expected.SHA256 == [32]byte{}) {
 		return nil, ErrExportTargetConflict
 	}
-	parent, err := openStateRootParents(ctx, gate, filepath.Dir(path), false, false, true)
+	parent, err := openStateRoot(ctx, gate, filepath.Dir(path), false, false)
 	if parent == nil {
 		return nil, err
 	}
@@ -204,6 +204,20 @@ func (b *nativeExportTarget) openRead(ctx context.Context, parent *StateDir, nam
 	return &StateFile{gate: b.gate, file: file, ready: err == nil}, err
 }
 
+// openSync открывает leaf с правом записи только для FlushFileBuffers: на handle
+// только для чтения Windows отказывает в сбросе буферов с ERROR_ACCESS_DENIED.
+func (b *nativeExportTarget) openSync(ctx context.Context, parent *StateDir, name string) (*StateFile, error) {
+	if parent == nil || !parent.ready {
+		return nil, ErrClosed
+	}
+	file, err := openNative(ctx, b.gate, parent.current.handle, name, false, ReadWrite, nil)
+	if file == nil {
+		return nil, err
+	}
+	b.owned = append(b.owned, file)
+	return &StateFile{gate: b.gate, file: file, ready: err == nil}, err
+}
+
 // exportTargetNotFound различает доказанное отсутствие имени и sharing/ACL отказ.
 func exportTargetNotFound(err error) bool {
 	return ntNotFound(err) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND)
@@ -215,7 +229,8 @@ func exportTargetExists(err error) bool {
 }
 
 // linkTemp публикует hardlink без замены. Путь GUID стабилен; parent/transaction
-// и ancestors удержаны без SHARE_DELETE, private DACL защищает temp namespace.
+// удержаны без SHARE_DELETE, а открытый parent запрещает NTFS rename его предков;
+// private DACL защищает temp namespace.
 func (b *nativeExportTarget) linkTemp(ctx context.Context) (attempted, published bool, err error) {
 	destination, err := windows.UTF16PtrFromString(filepath.Join(b.physicalDirectory, filepath.Base(b.destination)))
 	if err != nil {

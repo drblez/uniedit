@@ -340,8 +340,9 @@ T051: WindowsSaveBackend использует kernel32 ReplaceFileW (flags=0), M
 Вызов ReplaceFileW через LazySystemDLL/uintptr нужен из-за отсутствия wrapper в
 закреплённом x/sys; unsafe ограничен тремя wide pointers на время syscall с KeepAlive.
 Альтернатива отдельному syscall wrapper — прямой write/rename fallback — не сохраняет
-требуемые DACL/partial outcomes. Новый ABI не вводится. Stream metadata разбирается
-bounded byte parser; файлы с неподдержанными metadata требуют Save As.
+требуемые DACL/partial outcomes. Новый ABI не вводится. Файлы с неподдержанными
+metadata требуют Save As; альтернативные потоки данных (ADS) игнорируются, так как
+агент безопасности асинхронно добавляет их в файлы тома.
 Private transaction directory и два backup устраняют зависимость проверенного
 snapshot от позднего writer старого handle. Полные hash/copy проходят за O(n),
 буфер 64 КиБ; fixed metadata/handles не зависят от размера файла. Limits дескрипторов

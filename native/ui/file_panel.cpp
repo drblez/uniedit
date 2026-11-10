@@ -202,7 +202,11 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
         name_->setText(info.fileName());
         directory = info.isAbsolute() ? info.path() : QString();
     }
-    go(lastDirectory.isEmpty() ? QDir::homePath() : lastDirectory);
+    // Каталог сеанса мог быть удалён после прошлого выбора; тогда панель открывается в домашнем
+    // каталоге. Иначе корень оставался бы пустым при несуществующем пути в поле «Каталог»,
+    // и Enter вместо выбора файла каждый раз повторял бы переход в этот каталог.
+    if (lastDirectory.isEmpty() || !go(lastDirectory))
+        go(QDir::homePath());
     // Ошибка начального каталога остаётся в строке 2 поверх каталога сеанса.
     if (!directory.isEmpty())
         go(directory);
@@ -220,8 +224,10 @@ void FilePanel::resizeEvent(QResizeEvent *event) {
 }
 
 void FilePanel::enter() {
-    // Как в ISPF, Enter сначала обрабатывает изменённое поле «Каталог».
-    if (directory_->text() != QDir::toNativeSeparators(root_)) {
+    // Как в ISPF, Enter сначала обрабатывает изменённое поле «Каталог». Скрытый список означает,
+    // что последний введённый каталог отклонён как сетевой при прежнем корне: возврат к этому
+    // корню тоже обрабатывается как переход, иначе список остался бы скрытым.
+    if (directory_->text() != QDir::toNativeSeparators(root_) || view_->isHidden()) {
         navigate(directory_->text());
         return;
     }

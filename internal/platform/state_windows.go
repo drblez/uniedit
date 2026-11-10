@@ -161,13 +161,11 @@ func OpenExistingStateRoot(ctx context.Context, gate IOGate, absolute string) (*
 }
 
 // openStateRoot обходит путь по открытым directory handles; create/protected управляют созданием и private проверкой.
+// Удерживается только последний каталог: NTFS отказывает в rename любого предка,
+// пока под ним открыт handle, поэтому этот handle без FILE_SHARE_DELETE закрепляет
+// весь путь для ReplaceFileW/MoveFileEx. Удержание каждого предка расходовало бы
+// по кредиту из 16 файловых дескрипторов worker на уровень вложенности.
 func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, protected bool) (*StateDir, error) {
-	return openStateRootParents(ctx, gate, absolute, create, protected, false)
-}
-
-// Save API ReplaceFileW разрешает имена по пути: удержание всех ancestors без
-// FILE_SHARE_DELETE не позволяет обычному внешнему rename подменить этот путь.
-func openStateRootParents(ctx context.Context, gate IOGate, absolute string, create, protected, keepParents bool) (*StateDir, error) {
 	if ctx == nil || gate == nil {
 		return nil, ErrInvalid
 	}
@@ -231,12 +229,10 @@ func openStateRootParents(ctx context.Context, gate IOGate, absolute string, cre
 				return dir, safeError(err)
 			}
 		}
-		if !keepParents {
-			if err = parent.close(ctx, gate); err != nil {
-				return dir, safeError(err)
-			}
-			dir.owned = dir.owned[1:]
+		if err = parent.close(ctx, gate); err != nil {
+			return dir, safeError(err)
 		}
+		dir.owned = dir.owned[1:]
 		parent = child
 		dir.current = child
 	}

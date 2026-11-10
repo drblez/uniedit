@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
@@ -22,12 +23,15 @@ func TestOpenIdentityReservesPendingAndActivatesExistingWithoutChangingBuffer(t 
 	inspector := openInspector(func(ctx context.Context, path string) (source.Metadata, error) {
 		return source.Metadata{Identity: identity, CanonicalPath: path, Volume: source.Btrfs, Regular: true, LinkCount: 1, Permissions: source.Permissions{Readable: true, Writable: writable}}, ctx.Err()
 	})
-	request := OpenRequest{Path: "/tmp/one"}
+	// Путь строится от t.TempDir(): OpenFileSource принимает только абсолютный
+	// локальный путь текущей ОС, а "/tmp/..." на Windows не имеет тома.
+	dir := t.TempDir()
+	request := OpenRequest{Path: filepath.Join(dir, "one")}
 	first, err := tabs.Begin(ctx, inspector, request)
 	if err != nil || first.Existing != 0 || first.Ticket == nil || first.Ticket.ReadOnly() {
 		t.Fatal(first, err)
 	}
-	request.Path = "/tmp/alias"
+	request.Path = filepath.Join(dir, "alias")
 	if _, err = tabs.Begin(ctx, inspector, request); !errors.Is(err, document.ErrBusy) {
 		t.Fatal("второй буфер на pending identity", err)
 	}
@@ -77,7 +81,9 @@ func TestOpenInspectorRunsOutsideIndexMutexAndFailureDoesNotReserve(t *testing.T
 		}
 		return source.Metadata{}, source.ErrAccessDenied
 	})
-	if _, err := tabs.Begin(ctx, inspector, OpenRequest{Path: "/tmp/test"}); !errors.Is(err, source.ErrAccessDenied) {
+	// Абсолютный путь текущей ОС: "/tmp/test" на Windows отвергается до инспекции.
+	path := filepath.Join(t.TempDir(), "test")
+	if _, err := tabs.Begin(ctx, inspector, OpenRequest{Path: path}); !errors.Is(err, source.ErrAccessDenied) {
 		t.Fatal(err)
 	}
 	if len(tabs.identities) != 0 || len(tabs.documents) != 0 {
@@ -85,7 +91,7 @@ func TestOpenInspectorRunsOutsideIndexMutexAndFailureDoesNotReserve(t *testing.T
 	}
 	cancelCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := tabs.Begin(cancelCtx, inspector, OpenRequest{Path: "/tmp/test"}); !errors.Is(err, context.Canceled) {
+	if _, err := tabs.Begin(cancelCtx, inspector, OpenRequest{Path: path}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
