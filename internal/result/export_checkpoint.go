@@ -59,7 +59,8 @@ type ExportPlan struct {
 	// Selection закрепляет набор ID и порядок без RAM массива всех выбранных строк.
 	Selection ExportSelection
 	// Format/Encoding: text-v1 сохраняет sourceID; file-text-v1 — JSON имя источника.
-	// Далее :sourceLine, TAB, весь текст, LF. Кодирование — строгий UTF-8.
+	// Далее :sourceLine, TAB, байты проекции строки без изменений (включая
+	// недопустимые в UTF-8), LF. Encoding плана — UTF-8.
 	Format   string
 	Encoding document.Encoding
 	// Destination — абсолютный путь, доступный UI/worker, не диагностическим логам.

@@ -39,8 +39,9 @@ struct WindowMapBinding {
 };
 /** NativeDocument — только GUI-проекция Go root. handle/documentID и версии
  * связывают editor; mode/windowMap задают карту, pendingSeq/lastNativeSeq — ввод,
- * references — удержание вида. staged/stagedMode/loaded и UTF-8 carry проверяют
- * полную новую проекцию; loading/programmatic/failedProjection/inputEnabled/
+ * references — удержание вида. staged/stagedMode/loaded проверяют полноту новой
+ * проекции; её байты не проверяются на UTF-8, потому что недопустимые байты Scintilla
+ * показывает блоками xHH. loading/programmatic/failedProjection/inputEnabled/
  * provisionalEdit запрещают неподтверждённые правки. Текстовой истории здесь нет. */
 struct NativeDocument {
     ue_handle handle = 0;
@@ -64,7 +65,6 @@ struct NativeDocument {
     /** selectionSerial меняется только от пользовательской навигации/мыши. */
     uint64_t selectionSerial = 0;
     uint64_t loaded = 0;
-    uint8_t utf8Remaining = 0, utf8Low = 0x80, utf8High = 0xbf;
 };
 
 /** NativeController владеет native видами на одном GUI-потоке; публикацию

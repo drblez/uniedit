@@ -134,35 +134,30 @@ func (n *FileNavigator) Align(ctx context.Context, offset uint64, backwards bool
 		if n.Format.Encoding == document.UTF16BE {
 			order = binary.BigEndian
 		}
+		// Позиция нечётного последнего байта — граница: он выдаётся отдельной
+		// единицей. Внутри единицы находится только младший суррогат сразу после
+		// старшего; одиночный суррогат — самостоятельная недопустимая единица.
 		at := offset - start
-		if at+2 > uint64(len(data)) {
-			return document.DocPosition{}, source.ErrInvalidEncoding
-		}
-		v := order.Uint16(data[at : at+2])
-		if v >= 0xdc00 && v <= 0xdfff {
-			if backwards {
-				if offset < 2 {
-					return document.DocPosition{}, source.ErrInvalidEncoding
+		if at >= 2 && at+2 <= uint64(len(data)) {
+			v, previous := order.Uint16(data[at:at+2]), order.Uint16(data[at-2:at])
+			if v >= 0xdc00 && v <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff {
+				if backwards {
+					offset -= 2
+				} else {
+					offset += 2
 				}
-				offset -= 2
-			} else {
-				offset += 2
 			}
 		}
 	} else if n.Format.Encoding == document.UTF8 {
-		if backwards {
-			for offset > start && !utf8.RuneStart(data[offset-start]) {
-				offset--
-			}
-		} else {
-			for offset < end && !utf8.RuneStart(data[offset-start]) {
-				offset++
-			}
-		}
-		if offset < end {
-			r, width := utf8.DecodeRune(data[offset-start:])
-			if r == utf8.RuneError && width == 1 {
-				return document.DocPosition{}, source.ErrInvalidEncoding
+		// Недопустимые байты — самостоятельные единицы, поэтому граница ищется
+		// UnitBoundary, а не по RuneStart. Окно содержит до 4 байтов перед offset и
+		// до 8 после; его конец совпадает с концом данных только у конца файла.
+		at := offset - start
+		if boundary := uint64(source.UnitBoundary(document.UTF8, data, int(at))); boundary != at {
+			offset = start + boundary
+			if !backwards {
+				_, width := utf8.DecodeRune(data[boundary:])
+				offset += uint64(width)
 			}
 		}
 	}
@@ -351,7 +346,8 @@ func (n *FileNavigator) LineEdge(ctx context.Context, p document.DocPosition, en
 	if n.Format.Encoding == document.UTF16LE || n.Format.Encoding == document.UTF16BE {
 		unit = 2
 	}
-	if p.Offset%unit != 0 {
+	// Конец данных после нечётного последнего байта UTF-16 — тоже граница.
+	if p.Offset%unit != 0 && p.Offset != size {
 		return document.DocPosition{}, document.ErrInvalid
 	}
 	buffer := make([]byte, 64<<10)
@@ -361,6 +357,10 @@ func (n *FileNavigator) LineEdge(ctx context.Context, p document.DocPosition, en
 		if !end {
 			count = min(uint64(len(buffer)), position)
 			start = position - count
+			// От нечётного конца UTF-16 начало порции выравнивается на чётное,
+			// чтобы единицы читались с их начала; нечётный байт не бывает EOL.
+			start += start % unit
+			count = position - start
 		}
 		if err = n.read(ctx, buffer[:count], bom+start); err != nil {
 			return document.DocPosition{}, err

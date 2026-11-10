@@ -34,7 +34,9 @@ func (p Piece) validate() error {
 		(p.Kind != BasePiece && p.Kind != AddPiece) || encodingByte(p.Encoding) == 0 || p.UTF8Bytes.Validate() != nil || p.LineBreaks.Validate() != nil {
 		return ErrInvalid
 	}
-	if (p.Encoding == UTF16LE || p.Encoding == UTF16BE) && (p.Start%2 != 0 || p.Length%2 != 0) {
+	// Нечётный последний байт UTF-16 бывает только в конце данных, поэтому
+	// нечётная длина допустима лишь у куска, доходящего до конца хранилища.
+	if (p.Encoding == UTF16LE || p.Encoding == UTF16BE) && (p.Start%2 != 0 || p.Length%2 != 0 && p.Start+p.Length != p.StoreBytes) {
 		return ErrInvalid
 	}
 	return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/source"
@@ -78,7 +77,9 @@ func ReadProjection(ctx context.Context, reader source.ReadAtBackend, request Vi
 			}
 			pendingCR = false
 		}
-		width := utf8.RuneLen(value.Value)
+		// Ширина и байты — проекции единицы: недопустимая единица выдаётся своими
+		// байтами (1 или 3), а не U+FFFD.
+		width := value.Len()
 		available := min(uint64(request.FragmentBytes), uint64(builder.Remaining()))
 		if uint64(len(text)+width) > available {
 			if err := flush(true); err != nil {
@@ -94,7 +95,7 @@ func ReadProjection(ctx context.Context, reader source.ReadAtBackend, request Vi
 		if len(text) == 0 {
 			start = document.DocPosition{RootID: request.RootID, PieceID: raw.PieceID, Offset: rawStart}
 		}
-		text = utf8.AppendRune(text, value.Value)
+		text = value.AppendUTF8(text)
 		end = document.DocPosition{RootID: request.RootID, PieceID: raw.PieceID, Offset: rawEnd}
 		if value.Value == '\n' {
 			if err := flush(false); err != nil {

@@ -18,6 +18,11 @@ func TestLocalStreamingBoundaries(t *testing.T) {
 		{"я яя _я я!", "я", true, true, []Match{{0, 2}, {12, 14}}},
 		{"ababa", "aba", true, false, []Match{{0, 3}, {2, 5}}},
 		{"Σςσ", "σ", false, false, []Match{{0, 2}, {2, 4}, {4, 6}}},
+		// Недопустимый байт не совпадает с U+FFFD образца и не входит в слово;
+		// незавершённая последовательность в конце потока — такие же байты.
+		{"\xff�\xed\xa0\x80�\xe2\x82", "�", true, false, []Match{{1, 4}, {7, 10}}},
+		{"\xffя\xe2я\xe2\x82", "я", true, true, []Match{{1, 3}, {4, 6}}},
+		{"a\x80b\xf0\x9f\x98", "b", true, false, []Match{{2, 3}}},
 	} {
 		for size := 1; size <= len(tt.text)+1; size++ {
 			var got []Match

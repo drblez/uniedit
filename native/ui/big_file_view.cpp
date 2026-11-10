@@ -1,4 +1,5 @@
 #include "big_file_view.h"
+#include "byte_display.h"
 #include "terminal_theme.h"
 #include "bridge_internal.h"
 #include <QApplication>
@@ -7,7 +8,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollBar>
-#include <QStringDecoder>
 #include <QTextCharFormat>
 #include <QTextLayout>
 #include <cstring>
@@ -18,11 +18,12 @@ namespace {
 /** pageBudget/fragmentBudget ограничивают resident страницу/фрагмент, fragmentCost/pageCost учитывают overhead. */
 constexpr uint64_t pageBudget = 4 * 1024 * 1024, fragmentBudget = 64 * 1024, fragmentCost = 512,
                    pageCost = 1024;
-/** validUTF8 строго проверяет bounded фрагмент перед публикацией, без replacement символов. */
-bool validUTF8(const QByteArray &text) {
-    QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
-    const QString checked = decoder.decode(text);
-    return !decoder.hasError();
+/** shownBytes — длина фрагмента без завершающих CR/LF: конец строки не рисуется мнемоникой. */
+qsizetype shownBytes(const QByteArray &text) {
+    auto size = text.size();
+    while (size && (text[size - 1] == '\n' || text[size - 1] == '\r'))
+        --size;
+    return size;
 }
 } // namespace
 BigFileView::BigFileView(NativeEventSink sink) : sink_(std::move(sink)) {
@@ -58,8 +59,9 @@ ue_status BigFileView::appendFragment(uint64_t line, uint64_t offset, uint64_t f
                                       const QByteArray &text) {
     if (!loading_)
         return UE_BUSY;
+    // Фрагмент — любые байты проекции: недопустимые paintEvent рисует блоками xHH.
     if (text.isEmpty() || uint64_t(text.size()) > fragmentBudget || offset != draftBytes_ ||
-        (flags & ~uint64_t(7)) || !validUTF8(text))
+        (flags & ~uint64_t(7)))
         return UE_INVALID;
     if ((flags & 4) && line)
         return UE_INVALID;
@@ -108,11 +110,12 @@ ue_status BigFileView::setSelection(uint64_t start, uint64_t end) {
         return UE_BUSY;
     if (start > end || end > textBytes_)
         return UE_INVALID;
+    // Граница определяется правилами Go: каждый недопустимый байт — отдельная единица,
+    // включая байты продолжения вне корректной последовательности.
     const auto boundary = [&](uint64_t offset) {
         for (const auto &fragment : fragments_) {
             if (offset <= uint64_t(fragment.text.size()))
-                return offset == uint64_t(fragment.text.size()) ||
-                       (uint8_t(fragment.text[qsizetype(offset)]) & 0xc0) != 0x80;
+                return unitStart(fragment.text, int(offset)) == int(offset);
             offset -= uint64_t(fragment.text.size());
         }
         return offset == 0;
@@ -169,9 +172,12 @@ void BigFileView::paintEvent(QPaintEvent *) {
                 number += QStringLiteral(" ↪");
             painter.drawText(0, baseline - fontMetrics().ascent(), gutter - 8, height,
                              Qt::AlignRight | Qt::AlignTop, number);
-            QString text = QString::fromUtf8(fragment.text);
-            while (text.endsWith(QChar('\n')) || text.endsWith(QChar('\r')))
-                text.chop(1);
+            // Экранный текст строит byte_display: управляющие символы — мнемоники,
+            // недопустимые байты — блоки xHH; карта utf16 переводит байтовые границы.
+            const auto visible = shownBytes(fragment.text);
+            const auto shown =
+                displayBytes(QByteArray::fromRawData(fragment.text.constData(), visible));
+            const QString &text = shown.text;
             const int width = fontMetrics().horizontalAdvance(text);
             horizontalScrollBar()->setRange(
                 0, std::max(horizontalScrollBar()->maximum(),
@@ -180,13 +186,12 @@ void BigFileView::paintEvent(QPaintEvent *) {
             painter.setClipRect(gutter, 0, std::max(0, viewport()->width() - gutter),
                                 viewport()->height());
             painter.setPen(palette().text().color());
-            if ((themeReady_ && !fragment.roles.isEmpty()) || selected) {
+            if ((themeReady_ && !fragment.roles.isEmpty()) || selected || !shown.blobs.isEmpty()) {
                 QTextLayout layout(text, font());
                 QList<QTextLayout::FormatRange> formats;
-                // Проход UTF-8→UTF-16 линейный: подсчёт QString(prefix) для каждого
+                // Проход по карте utf16 линейный: подсчёт QString(prefix) для каждого
                 // run дал бы O(n²) на чередующихся стилях длинной строки.
-                int utf16 = 0, runStart = 0;
-                qsizetype byte = 0;
+                int runStart = 0;
                 uint8_t role = 0;
                 const auto addFormat = [&](int end) {
                     if (end <= runStart)
@@ -200,23 +205,34 @@ void BigFileView::paintEvent(QPaintEvent *) {
                     formats.push_back({runStart, end - runStart, format});
                     runStart = end;
                 };
-                while (themeReady_ && utf16 < text.size() && byte < fragment.roles.size()) {
-                    const auto next = uint8_t(fragment.roles[byte]);
-                    if (next != role) {
+                // Роль единицы — роль её первого байта; roles покрывает весь фрагмент.
+                if (themeReady_ && !fragment.roles.isEmpty()) {
+                    for (qsizetype byte = 0; byte < visible; ++byte) {
+                        const int utf16 = shown.utf16[size_t(byte)];
+                        const auto next = uint8_t(fragment.roles[byte]);
+                        if (utf16 < 0 || next == role)
+                            continue;
                         addFormat(utf16);
                         role = next;
                     }
-                    const auto first = uint8_t(fragment.text[byte]);
-                    const int bytes = first < 0x80 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
-                    utf16 += bytes == 4 ? 2 : 1;
-                    byte += bytes;
+                    addFormat(int(text.size()));
                 }
-                addFormat(utf16);
+                // Блоки инвертированы, как представления Scintilla вида Blob; выделение
+                // добавляется позже и перекрывает их.
+                for (const auto &blob : shown.blobs) {
+                    QTextCharFormat inverted;
+                    inverted.setBackground(palette().text());
+                    inverted.setForeground(palette().base());
+                    formats.push_back({blob.first, blob.second - blob.first, inverted});
+                }
                 if (selected) {
-                    const auto start = std::max(selectionStart_, fragmentOffset)-fragmentOffset;
-                    const auto end = std::min(selectionEnd_, fragmentEnd)-fragmentOffset;
-                    const int first = std::min(int(text.size()), int(QString::fromUtf8(fragment.text.constData(), qsizetype(start)).size()));
-                    const int last = std::min(int(text.size()), int(QString::fromUtf8(fragment.text.constData(), qsizetype(end)).size()));
+                    // Концы выделения — границы единиц (setSelection), CR/LF не показываются.
+                    const auto start = std::min<uint64_t>(
+                        std::max(selectionStart_, fragmentOffset) - fragmentOffset, visible);
+                    const auto end = std::min<uint64_t>(
+                        std::min(selectionEnd_, fragmentEnd) - fragmentOffset, visible);
+                    const int first = shown.utf16[size_t(start)];
+                    const int last = shown.utf16[size_t(end)];
                     QTextCharFormat selection;
                     selection.setBackground(palette().highlight());
                     selection.setForeground(palette().highlightedText());
@@ -330,7 +346,8 @@ ue_status BigFileView::scroll(uint64_t offset, uint64_t xOffset) {
         const auto &text = fragments_[index].text;
         if (offset < at + uint64_t(text.size()) || index + 1 == fragments_.size()) {
             const auto local = offset - at;
-            if (local < uint64_t(text.size()) && (uint8_t(text[qsizetype(local)]) & 0xc0) == 0x80) return UE_INVALID;
+            // Граница по правилам Go: недопустимый байт продолжения — отдельная единица.
+            if (local < uint64_t(text.size()) && unitStart(text, int(local)) != int(local)) return UE_INVALID;
             verticalScrollBar()->setValue(int(index));
             horizontalScrollBar()->setRange(0, std::max(horizontalScrollBar()->maximum(), int(xOffset)));
             horizontalScrollBar()->setValue(int(xOffset));
@@ -353,17 +370,24 @@ uint64_t BigFileView::hitPosition(const QPoint &point) const {
         size_t(std::max(0,point.y())/lineHeight()));
     uint64_t offset = 0;
     for(size_t index=0;index<row;++index) offset += uint64_t(fragments_[index].text.size());
-    QString text=QString::fromUtf8(fragments_[row].text);
-    while(text.endsWith(QChar('\n'))||text.endsWith(QChar('\r')))text.chop(1);
-    QTextLayout layout(text,font());
+    const auto &bytes=fragments_[row].text;
+    const auto shown=displayBytes(QByteArray::fromRawData(bytes.constData(),shownBytes(bytes)));
+    QTextLayout layout(shown.text,font());
     layout.beginLayout();auto line=layout.createLine();
     if(line.isValid())line.setLineWidth(10000000);
     layout.endLayout();
     int cursor=line.isValid()?line.xToCursor(point.x()+horizontalScrollBar()->value()-gutterWidth()):0;
-    cursor=std::clamp(cursor,0,int(text.size()));
-    // Курсор Qt не может расколоть UTF-16 surrogate пару при переводе в UTF-8.
-    if(cursor>0&&cursor<text.size()&&text[cursor].isLowSurrogate()&&text[cursor-1].isHighSurrogate())--cursor;
-    return offset+uint64_t(text.left(cursor).toUtf8().size());
+    cursor=std::clamp(cursor,0,int(shown.text.size()));
+    // Курсор внутри суррогатной пары или мнемоники не является границей Go: берётся
+    // ближайшая байтовая граница по карте utf16.
+    size_t byte=0;
+    for(size_t at=0;at<shown.utf16.size();++at){
+        if(shown.utf16[at]<0)continue;
+        if(shown.utf16[at]<=cursor){byte=at;continue;}
+        if(shown.utf16[at]-cursor<cursor-shown.utf16[byte])byte=at;
+        break;
+    }
+    return offset+uint64_t(byte);
 }
 void BigFileView::sendSelection() noexcept {
     const auto status=guarded([&]()->ue_status{

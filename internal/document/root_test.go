@@ -161,6 +161,40 @@ func TestRootRejectsUnprovenCharacterBoundary(t *testing.T) {
 	}
 }
 
+// TestUTF16OddPieceOnlyAtStoreEnd проверяет, что нечётный последний байт UTF-16
+// допускается в куске только в конце хранилища.
+func TestUTF16OddPieceOnlyAtStoreEnd(t *testing.T) {
+	format := doc.Format{Encoding: doc.UTF16LE, BOM: true, InsertionEOL: doc.LF}
+	for _, scenario := range []struct {
+		name                      string
+		start, length, storeBytes uint64
+		valid                     bool
+	}{
+		{name: "tail", start: 2, length: 5, storeBytes: 7, valid: true},
+		{name: "even", start: 2, length: 4, storeBytes: 7, valid: true},
+		{name: "inside", start: 2, length: 3, storeBytes: 7},
+		{name: "odd-start", start: 3, length: 4, storeBytes: 7},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			s, _ := testPageStore(t)
+			p := doc.Piece{StoreID: 1, Generation: 1, StoreBytes: scenario.storeBytes, Start: scenario.start, Length: scenario.length, Encoding: doc.UTF16LE, Kind: doc.BasePiece}
+			root, err := doc.CreateRoot(context.Background(), s, 1, format, stream(p))
+			if !scenario.valid {
+				if !errors.Is(err, doc.ErrInvalid) {
+					t.Fatal("кусок принят", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = doc.LoadRoot(context.Background(), s, root.Reference()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestRootCancelledAndFailedPreparationCannotChangePublishedRoot(t *testing.T) {
 	for _, failure := range []string{"cancel", "write", "sync"} {
 		t.Run(failure, func(t *testing.T) {

@@ -44,10 +44,15 @@ func TestBrowseFragmentPayloadIsBoundedAndOwned(t *testing.T) {
 	if data[24] == 'x' {
 		t.Fatal("borrowed Go bytes пережили вызов")
 	}
-	for _, bad := range [][]byte{make([]byte, 65537), {0xff}, []byte("a\nb")} {
+	for _, bad := range [][]byte{make([]byte, 65537), []byte("a\nb")} {
 		if _, err = BrowseFragmentPayload(1, 0, 0, bad); err == nil {
 			t.Fatal("malformed fragment принят")
 		}
+	}
+	// Фрагмент — байты проекции, недопустимые в UTF-8 байты передаются как есть.
+	projection := []byte{0xff, 0xed, 0xa0, 0x80}
+	if data, err = BrowseFragmentPayload(1, 0, 0, projection); err != nil || !bytes.Equal(data[24:], projection) {
+		t.Fatal(data, err)
 	}
 }
 

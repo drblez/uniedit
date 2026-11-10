@@ -5,6 +5,9 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
 // ResultsState задаёт metadata одного независимо сохраняемого набора.
@@ -22,7 +25,8 @@ type ResultsState struct {
 
 // ResultsHighlight адресует UTF-8 bytes в экранном preview, не в исходном файле.
 type ResultsHighlight struct {
-	// Start/End — полуоткрытые границы полных символов, включая пустое совпадение.
+	// Start/End — полуоткрытые границы единиц проекции UTF-8 (полный символ либо
+	// отдельный недопустимый байт), включая пустое совпадение.
 	Start, End uint32
 }
 
@@ -32,7 +36,8 @@ type ResultsRow struct {
 	Row, SourceID, Line uint64
 	// Matches учитывает все совпадения, включая находящиеся за preview.
 	Matches uint64
-	// Source — отображаемое имя буфера/путь, Text — UTF-8 preview ≤512 bytes.
+	// Source — отображаемое имя буфера/путь, Text — preview ≤512 bytes из байтов
+	// проекции строки, включая недопустимые.
 	Source string
 	Text   []byte
 	// Highlights относятся только к Text, Truncated явно показывает скрытый хвост.
@@ -127,12 +132,18 @@ func ResultsPagePayload(state ResultsState, first uint64, rows []ResultsRow) ([]
 	}
 	size := uint64(48)
 	for i, row := range rows {
-		if row.Row != first+uint64(i) || row.SourceID == 0 || row.Line == 0 || row.Matches == 0 || row.Source == "" || !utf8.ValidString(row.Source) || strings.ContainsRune(row.Source, 0) || len(row.Text) > 512 || !utf8.Valid(row.Text) || uint64(len(row.Highlights)) > row.Matches || len(row.Highlights) > utf8.RuneCount(row.Text)+1 {
+		// Text — байты проекции и может содержать недопустимые байты, которые native
+		// показывает блоками xHH, поэтому utf8.Valid к нему не применяется.
+		if row.Row != first+uint64(i) || row.SourceID == 0 || row.Line == 0 || row.Matches == 0 || row.Source == "" || !utf8.ValidString(row.Source) || strings.ContainsRune(row.Source, 0) || len(row.Text) > 512 || uint64(len(row.Highlights)) > row.Matches || len(row.Highlights) > utf8.RuneCount(row.Text)+1 {
 			return nil, &Error{Status: Invalid}
 		}
 		previous := uint32(0)
 		for _, span := range row.Highlights {
-			if span.Start < previous || span.End < span.Start || uint64(span.End) > uint64(len(row.Text)) || int(span.Start) < len(row.Text) && !utf8.RuneStart(row.Text[span.Start]) || int(span.End) < len(row.Text) && !utf8.RuneStart(row.Text[span.End]) {
+			// Концы диапазона — границы единиц проекции UTF-8: позиция рядом с
+			// недопустимым байтом допустима, позиция внутри корректной
+			// последовательности нет. utf8.RuneStart отверг бы границу перед
+			// байтом продолжения, который сам является недопустимой единицей.
+			if span.Start < previous || span.End < span.Start || uint64(span.End) > uint64(len(row.Text)) || source.UnitBoundary(document.UTF8, row.Text, int(span.Start)) != int(span.Start) || source.UnitBoundary(document.UTF8, row.Text, int(span.End)) != int(span.End) {
 				return nil, &Error{Status: Invalid}
 			}
 			previous = span.Start

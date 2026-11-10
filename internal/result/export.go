@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
@@ -308,8 +309,10 @@ func (e *exportText) prefix(ctx context.Context, row ResultRow) ([]byte, error) 
 	return prefix, nil
 }
 
-// nextPart возвращает ограниченный полный UTF-8 chunk и следующую точную позицию.
-// Искусственная граница chunk не становится строкой экспортируемого документа.
+// nextPart возвращает ограниченную порцию вывода и следующую точную позицию.
+// Порция заканчивается на границе единицы проекции UTF-8; payload в ней — байты
+// проекции строки и может содержать недопустимые байты. Искусственная граница
+// порции не становится строкой экспортируемого документа.
 func (e *exportText) nextPart(ctx context.Context, cursor ExportCursor) ([]byte, ExportCursor, error) {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -372,13 +375,12 @@ func (e *exportText) nextPart(ctx context.Context, cursor ExportCursor) ([]byte,
 			if err = e.store.ReadPayload(ctx, row.PayloadRef, cursor.Offset, length, func(part []byte) error { data = append(data, part...); return nil }); err != nil {
 				return nil, cursor, err
 			}
-			end := min(len(data), 64<<10)
-			for end < len(data) && end > 0 && !utf8.RuneStart(data[end]) {
-				end--
-			}
-			if end == 0 || !utf8.Valid(data[:end]) {
-				return nil, cursor, ErrCorrupt
-			}
+			// Payload — байты проекции строки, включая недопустимые; они пишутся без
+			// изменений. Порция режется по UnitBoundary, чтобы не разрывать корректную
+			// последовательность; до 3 байтов после предела отличают её от недопустимых
+			// байтов. Граница ищется не дальше 3 байтов назад от 64 КиБ, а конец
+			// payload всегда граница, поэтому порция не бывает пустой.
+			end := source.UnitBoundary(document.UTF8, data, min(len(data), 64<<10))
 			cursor.Offset += uint64(end)
 			return data[:end], cursor, nil
 		case "Newline":

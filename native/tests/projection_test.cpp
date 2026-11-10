@@ -190,7 +190,8 @@ class ProjectionTest final : public QObject {
         const auto committed = widget->send(SCI_GETDOCPOINTER);
         ++generation_;
         QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, 3, UE_WINDOWED).status, uint32_t(UE_OK));
-        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, QByteArray::fromHex("eda080")).status,
+        // Отклоняется порция не с ожидаемого offset; недопустимые байты принимаются.
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 1, 0, 0, QByteArray::fromHex("eda080")).status,
                  uint32_t(UE_INVALID));
         QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_INVALID));
         QCOMPARE(widget->send(SCI_GETDOCPOINTER), committed);
@@ -211,20 +212,49 @@ class ProjectionTest final : public QObject {
             call(UE_CMD_BEGIN_PROJECTION, 31, std::numeric_limits<uint64_t>::max(), UE_FULL).status,
             uint32_t(UE_STALE_REVISION));
     }
-    void utf8AcrossFramesAndMalformedRollback() {
+    /** Проекция с недопустимыми байтами принимается как есть; Scintilla показывает
+     * мнемоники и блоки xHH, а позиции между недопустимыми байтами — границы. */
+    void invalidBytesAreProjectedWithRepresentations() {
         ++generation_;
         QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, 4, UE_FULL).status, uint32_t(UE_OK));
         QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, QByteArray::fromHex("f09f")).status,
                  uint32_t(UE_OK));
+        // Финиш требует только полной длины: незавершённый конец — недопустимые байты.
         QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_INVALID));
         QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 2, 0, 0, QByteArray::fromHex("9880")).status,
                  uint32_t(UE_OK));
         QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
-        ++generation_;
-        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 31, 3, UE_WINDOWED).status, uint32_t(UE_OK));
-        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, QByteArray::fromHex("eda080")).status,
-                 uint32_t(UE_INVALID));
-        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_INVALID));
+        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(4));
+        for (const auto &bytes : {QByteArray::fromHex("eda080"), QByteArray::fromHex("f09f"),
+                                  QByteArray::fromHex("9880"), QByteArray::fromHex("ff")}) {
+            load(bytes, UE_WINDOWED);
+            QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(bytes.size()));
+        }
+        const auto text = QByteArray("a\0\x1b", 3) + QByteArray::fromHex("eda080e2ff") + "z";
+        load(text, UE_FULL);
+        auto *widget = editor();
+        QByteArray stored(text.size() + 1, 0);
+        Sci_TextRangeFull range{{0, Sci_Position(text.size())}, stored.data()};
+        widget->send(SCI_GETTEXTRANGEFULL, 0, reinterpret_cast<sptr_t>(&range));
+        QCOMPARE(stored.left(text.size()), text);
+        const auto representation = [widget](const char *character) {
+            QByteArray value(16, 0);
+            widget->send(SCI_GETREPRESENTATION, reinterpret_cast<uptr_t>(character),
+                         reinterpret_cast<sptr_t>(value.data()));
+            return QByteArray(value.constData());
+        };
+        QCOMPARE(representation(""), QByteArray("NUL"));
+        QCOMPARE(representation("\x1b"), QByteArray("ESC"));
+        QCOMPARE(representation("\xe2"), QByteArray("xE2"));
+        QCOMPARE(representation("\xff"), QByteArray("xFF"));
+        QCOMPARE(widget->send(SCI_GETREPRESENTATIONAPPEARANCE, reinterpret_cast<uptr_t>("\xe2")),
+                 sptr_t(SC_REPRESENTATION_BLOB));
+        // Каждый байт тройки ED A0 80 и одиночные E2, FF — отдельные позиции Scintilla.
+        for (uint64_t position = 0; position < uint64_t(text.size()); ++position) {
+            QCOMPARE(call(UE_CMD_SET_SELECTION, position, position + 1).status, uint32_t(UE_OK));
+            QCOMPARE(widget->send(SCI_GETANCHOR), sptr_t(position));
+            QCOMPARE(widget->send(SCI_GETCURRENTPOS), sptr_t(position + 1));
+        }
         load("root restored", UE_WINDOWED);
         QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(13));
     }

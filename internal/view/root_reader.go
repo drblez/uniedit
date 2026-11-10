@@ -3,7 +3,6 @@ package view
 import (
 	"context"
 	"errors"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/source"
@@ -78,7 +77,9 @@ func ReadRootProjection(ctx context.Context, root *document.Root, resolver sourc
 				return err
 			}
 		}
-		width := utf8.RuneLen(value.Value)
+		// Ширина и байты — проекции единицы: недопустимая единица выдаётся своими
+		// байтами (1 или 3), а не U+FFFD.
+		width := value.Len()
 		if len(text)+width > int(min(request.FragmentBytes, builder.Remaining())) {
 			if err := flush(true); err != nil {
 				return err
@@ -90,7 +91,7 @@ func ReadRootProjection(ctx context.Context, root *document.Root, resolver sourc
 		if len(text) == 0 {
 			start = value.Range.Start
 		}
-		text = utf8.AppendRune(text, value.Value)
+		text = value.AppendUTF8(text)
 		end = value.Range.End
 		if value.Value == '\n' {
 			if err := flush(false); err != nil {

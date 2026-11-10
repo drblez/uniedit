@@ -26,13 +26,12 @@ type OpenedSource struct {
 	ReadableBytes document.Count
 }
 
-// probeSourceFormat распознаёт UTF BOM только по короткому prefix; UTF-32
-// отвергается, отсутствие BOM оставляет UTF-8 без угадывания legacy кодировки.
+// probeSourceFormat распознаёт UTF BOM только по короткому prefix; отсутствие
+// BOM оставляет UTF-8 без угадывания legacy кодировки. Префиксы UTF-32 не
+// отвергаются, потому что открываться должен любой файл: FF FE 00 00 читается
+// как UTF-16LE с BOM, 00 00 FE FF — как UTF-8 без BOM.
 func probeSourceFormat(prefix []byte) (document.Format, uint64, error) {
 	format := document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}
-	if bytes.HasPrefix(prefix, []byte{0xff, 0xfe, 0, 0}) || bytes.HasPrefix(prefix, []byte{0, 0, 0xfe, 0xff}) {
-		return format, 0, source.ErrInvalidEncoding
-	}
 	switch {
 	case bytes.HasPrefix(prefix, []byte{0xef, 0xbb, 0xbf}):
 		format.BOM = true

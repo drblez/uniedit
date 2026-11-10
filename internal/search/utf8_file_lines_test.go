@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/source"
@@ -46,7 +47,7 @@ func TestUTF8FileLinesMatchesStrictDecoder(t *testing.T) {
 	for range 100 {
 		var sample strings.Builder
 		for range rng.IntN(300) {
-			sample.WriteString([]string{"a", "я", "🙂", "\r", "\n", "\r\n", "\x00"}[rng.IntN(7)])
+			sample.WriteString([]string{"a", "я", "🙂", "\r", "\n", "\r\n", "\x00", "\x80", "\xe2", "\xff"}[rng.IntN(10)])
 		}
 		inputs = append(inputs, []byte(sample.String()))
 	}
@@ -88,13 +89,15 @@ func TestUTF8FileLinesMatchesStrictDecoder(t *testing.T) {
 func TestUTF8FileLinesResumeAndCancellation(t *testing.T) {
 	raw := []byte("я\r\n🙂tail\nlast")
 	state := source.DecoderState{Encoding: document.UTF8, BOMDone: true, InputOffset: 6, UTF8Offset: document.Count{Known: true, Value: 6}}
-	// Первая строка занимает 4 bytes; offset 6 намеренно внутри emoji и должен дать codec error.
-	err := scanUTF8FileLines(t.Context(), prefixReader(raw), uint64(len(raw)), state, 2, nil, nil, func(PreparedLine) error { t.Fatal("partial scalar emitted"); return nil })
-	if !errors.Is(err, source.ErrInvalidEncoding) {
-		t.Fatal(err)
+	// Первая строка занимает 4 bytes; с offset 6 внутри emoji его последние два
+	// байта — байты продолжения, они выдаются как недопустимые единицы проекции.
+	var got []lineObservation
+	err := scanUTF8FileLines(t.Context(), prefixReader(raw), uint64(len(raw)), state, 2, nil, nil, collectLines(t, &got))
+	if err != nil || len(got) != 2 || got[0].RawStart != 6 || got[0].Bytes != 6 || got[0].Text != "\x99\x82tail" {
+		t.Fatal(got, err)
 	}
 	state.InputOffset, state.UTF8Offset.Value = 4, 4
-	var got []lineObservation
+	got = nil
 	err = scanUTF8FileLines(t.Context(), prefixReader(raw), uint64(len(raw)), state, 2, nil, nil, collectLines(t, &got))
 	if err != nil || len(got) != 2 || got[0].RawStart != 4 || got[0].UTF8Start != 4 || got[0].Number != 2 || got[0].Text != "🙂tail" {
 		t.Fatal(got, err)
@@ -109,6 +112,25 @@ func TestUTF8FileLinesResumeAndCancellation(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestUTF8FileLinesContinuationBytesSpill переносит в scratch строку из серии
+// байтов продолжения длиннее рабочего буфера. Ограничение контекстом от
+// t.Deadline превращает зацикливание переноса в ошибку теста, а не в общий тайм-аут.
+func TestUTF8FileLinesContinuationBytesSpill(t *testing.T) {
+	ctx := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-time.Second))
+		defer cancel()
+	}
+	series := bytes.Repeat([]byte{0x80}, 3*lineBufferBytes+1)
+	raw := append(append([]byte(nil), series...), "\nx\xf0\x9f"...)
+	var got []lineObservation
+	err := scanUTF8FileLines(ctx, prefixReader(raw), uint64(len(raw)), source.DecoderState{Encoding: document.UTF8, BOMDone: true, UTF8Offset: document.Count{Known: true}}, 1, lineScratch(t), nil, collectLines(t, &got))
+	if err != nil || len(got) != 2 || got[0].Text != string(series) || got[1].Text != "x\xf0\x9f" || got[1].RawEnd != uint64(len(raw)) {
+		t.Fatal(len(got), err)
 	}
 }
 

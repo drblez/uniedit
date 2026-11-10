@@ -206,8 +206,8 @@ func TestMatcherTimeLimitKeepsConfirmedPrefix(t *testing.T) {
 	}
 }
 
-// TestMatcherRejectsInvalidInputs проверяет синтаксис до старта и точный отказ
-// повреждённой строки без callback; закрытый matcher не переиспользуется.
+// TestMatcherRejectsInvalidInputs проверяет синтаксис до старта; строка с
+// недопустимым байтом обрабатывается как символ, закрытый matcher не переиспользуется.
 func TestMatcherRejectsInvalidInputs(t *testing.T) {
 	budget := &testAdmission{limit: 64 << 20}
 	for _, pattern := range []string{`(?<=a)b`, `(a)\1`, `[`, string([]byte{0xff})} {
@@ -220,8 +220,9 @@ func TestMatcherRejectsInvalidInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.ScanLine(t.Context(), []byte{0xff}, &directCompute{}, func(LineMatch) error { t.Fatal("invalid emit"); return nil }); !errors.Is(err, ErrInvalid) {
-		t.Fatal(err)
+	var hits []Match
+	if err = m.ScanLine(t.Context(), []byte{0xff}, &directCompute{}, func(hit LineMatch) error { hits = append(hits, hit.Match); return nil }); err != nil || !reflect.DeepEqual(hits, []Match{{0, 0}, {1, 1}}) {
+		t.Fatal(hits, err)
 	}
 	m.Close()
 	if err = m.ScanLine(t.Context(), nil, &directCompute{}, func(LineMatch) error { return nil }); !errors.Is(err, ErrInvalid) {

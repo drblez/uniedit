@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
@@ -27,6 +28,44 @@ func TestVisibleSelectionAllCodecs(t *testing.T) {
 		if err = StreamVisibleSelection(t.Context(), input, mask, 0, input.Bytes, func([]byte) error { return nil }); !errors.Is(err, ErrFilterStale) {
 			t.Fatal("stale", err)
 		}
+	}
+}
+
+// TestVisibleSelectionCarriesUnitAcrossChunks копирует длинную строку из scratch,
+// где граница порций Stream разрезает символ UTF-8 и тройку UTF-16, выдаёт байты
+// проекции недопустимой единицы и не принимает конец выделения внутри неё.
+func TestVisibleSelectionCarriesUnitAcrossChunks(t *testing.T) {
+	prefix := strings.Repeat("a", 64<<10-1)
+	for _, fixture := range []struct {
+		encoding document.Encoding
+		text     string
+	}{
+		{document.UTF8, prefix + "€b"},
+		{document.UTF8, prefix + "\xe2\x82"},
+		{document.UTF16LE, prefix + "\xed\xa0\x80b"},
+	} {
+		input, _ := filterTestInput(t, fixture.encoding, fixture.text)
+		mask, _, _ := visibilityFromOracle(t, []bool{true})
+		var result bytes.Buffer
+		err := StreamVisibleSelection(t.Context(), input, mask, 0, input.Bytes, func(p []byte) error {
+			if len(p) > 64<<10 {
+				t.Fatal("порция больше 64 КиБ", len(p))
+			}
+			_, e := result.Write(p)
+			return e
+		})
+		if err != nil || result.String() != fixture.text {
+			t.Fatal(fixture.encoding, result.Len(), err)
+		}
+	}
+	input, _ := filterTestInput(t, document.UTF16LE, "a\xed\xa0\x80b")
+	mask, _, _ := visibilityFromOracle(t, []bool{true})
+	var result bytes.Buffer
+	if err := StreamVisibleSelection(t.Context(), input, mask, 4, 6, func(p []byte) error { _, e := result.Write(p); return e }); err != nil || result.String() != "\xed\xa0\x80" {
+		t.Fatalf("%x %v", result.Bytes(), err)
+	}
+	if err := StreamVisibleSelection(t.Context(), input, mask, 5, 8, func([]byte) error { return nil }); !errors.Is(err, document.ErrInvalid) {
+		t.Fatal("конец внутри одиночного суррогата принят", err)
 	}
 }
 

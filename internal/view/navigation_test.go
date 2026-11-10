@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
@@ -101,6 +102,60 @@ func TestFileNavigationOriginalLinesAndScalarEdges(t *testing.T) {
 		if err != nil || pos.Offset != firstBytes+unit {
 			t.Fatal("CRLF split backwards", encoding, pos, err)
 		}
+	}
+}
+
+// TestFileNavigationStepsInvalidUnits проходит недопустимые единицы по одной:
+// серия байтов продолжения UTF-8, одиночные суррогаты UTF-16 рядом с парой и
+// нечётный последний байт; Align внутри символа выравнивает в обе стороны.
+func TestFileNavigationStepsInvalidUnits(t *testing.T) {
+	for _, fixture := range []struct {
+		encoding   document.Encoding
+		projection string
+		boundaries []uint64
+	}{
+		{document.UTF8, "\x80\x80\x80\x80\x80€\xffa\xe2\x82", []uint64{0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12}},
+		{document.UTF16LE, "a\xed\xb0\x80🙂\xed\xa0\x80b\xe0\x81\x81", []uint64{0, 2, 4, 8, 10, 12, 13}},
+		{document.UTF16BE, "\xed\xb0\x80\xed\xa0\x80🙂\xe0\x80\x8a", []uint64{0, 2, 4, 8, 9}},
+	} {
+		n := navigationFixture(t, fixture.encoding, fixture.projection)
+		pos := n.position(0)
+		for _, want := range fixture.boundaries[1:] {
+			var err error
+			if pos, err = n.StepScalar(t.Context(), pos, true); err != nil || pos.Offset != want {
+				t.Fatal(fixture.encoding, "forward", want, pos, err)
+			}
+		}
+		for i := len(fixture.boundaries) - 2; i >= 0; i-- {
+			var err error
+			if pos, err = n.StepScalar(t.Context(), pos, false); err != nil || pos.Offset != fixture.boundaries[i] {
+				t.Fatal(fixture.encoding, "backward", fixture.boundaries[i], pos, err)
+			}
+		}
+	}
+	n := navigationFixture(t, document.UTF8, "\x80€")
+	if pos, err := n.Align(t.Context(), 2, true); err != nil || pos.Offset != 1 {
+		t.Fatal(pos, err)
+	}
+	if pos, err := n.Align(t.Context(), 2, false); err != nil || pos.Offset != 4 {
+		t.Fatal(pos, err)
+	}
+}
+
+// TestFileLineEdgeAfterOddUTF16Tail принимает конец данных после нечётного байта
+// и читает назад порциями, выровненными на единицы: байт 0x0A нечётного хвоста
+// не считается EOL, а LF перед длинным хвостом находится через границу порции.
+func TestFileLineEdgeAfterOddUTF16Tail(t *testing.T) {
+	n := navigationFixture(t, document.UTF16LE, "a\n\xe0\x80\x8a")
+	if start, err := n.LineEdge(t.Context(), n.position(5), false); err != nil || start.Offset != 4 {
+		t.Fatal(start, err)
+	}
+	if end, err := n.LineEdge(t.Context(), n.position(4), true); err != nil || end.Offset != 5 {
+		t.Fatal(end, err)
+	}
+	n = navigationFixture(t, document.UTF16LE, strings.Repeat("a", 10000)+"\n"+strings.Repeat("a", 30000)+"\xe0\x81\x81")
+	if start, err := n.LineEdge(t.Context(), n.position(80003), false); err != nil || start.Offset != 20002 {
+		t.Fatal(start, err)
 	}
 }
 

@@ -3,7 +3,6 @@ package source
 import (
 	"context"
 	"errors"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
@@ -81,7 +80,9 @@ func MapRootUTF8Range(ctx context.Context, provenance *document.Provenance, span
 		return result, nil
 	}
 	err := ReadRootRunes(ctx, provenance, span, resolver, func(value RootRune) error {
-		next, err := document.Add64(value.RangeUTF8Offset, uint64(utf8.RuneLen(value.Value)))
+		// Конец единицы — по длине проекции; позиции внутри тройки UTF-16
+		// отображения не имеют и дают ErrInvalidEncoding.
+		next, err := document.Add64(value.RangeUTF8Offset, uint64(value.Len()))
 		if err != nil {
 			return err
 		}

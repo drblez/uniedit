@@ -182,6 +182,23 @@ O(log P+K), история хранит корни/дельты, не полны
 необходимое чтение, не предварительную обработку всего файла. Необязательная работа
 приостанавливается при конкуренции; A/B SC-014 определяет возможность её включения.
 
+Любой файл открывается через UTF-8-проекцию без потерь (research.md R-04): декодер
+не отказывает, недопустимая единица выдаётся байтами, недопустимыми в UTF-8.
+Для UTF-8 проекция совпадает с raw, поэтому DocPosition, куски, хранилища, WAL,
+сеанс, USC1, индекс, хранилище результатов и ABI не меняются; base-куски пишутся
+raw, неизменённые байты сохраняются побайтно. internal/source/projection.go
+содержит общие NextUnit и UnitBoundary; обратный поиск границы — не более 3 байтов,
+проход по проекции O(B) при любой длине серии байтов продолжения. Scintilla получает
+проекцию и показывает мнемоники и блоки xHH штатными представлениями; Browse
+и панель результатов используют native/ui/byte_display с классификацией по правилам
+Go. Подсветка обрабатывает недопустимый байт как Scintilla (0xDC80 + байт, ширина 1).
+Позиции внутри тройки UTF-16 существуют только в native: Go привязывает каретку
+и viewport к началу единицы, концы выделения — наружу, правку внутри отклоняет.
+Копирование и вырезание диапазона с недопустимыми байтами отклоняются потоковой
+проверкой UTF8Validator до изменения буфера обмена, внутреннее перетаскивание
+Scintilla — в Editor::dropEvent; удаление такого диапазона разрешено.
+Структурные операции JSON/XML остаются строгими.
+
 Для Go regexp один FindAllIndex не означает один проход. Консервативная оценка
 перечисления в строке n байт — O(P·n·r), где P — размер программы, r — число
 повторных сопоставлений; на неблагоприятных шаблонах r растёт вместе с n.
@@ -236,7 +253,7 @@ bridge-worker,storage,highlighting}.md и checklists/requirements.md в этой
 |---------|------------------|
 | cmd/uniedit, cmd/uniedit-worker | GUI main thread и отдельный worker без Qt |
 | internal/document | Страничный DocumentRoot, транзакции, история/позиции/provenance |
-| internal/source | ReadAt/кодировки, необязательные индексы, identity/follow |
+| internal/source | ReadAt/кодировки и проекция без потерь (NextUnit/UnitBoundary), необязательные индексы, identity/follow |
 | internal/app | Общие действия Notepad++/ISPF, режимы буфера, сохранение и shutdown |
 | internal/search, internal/result | Полный поиск и дисковые наборы/экспорт |
 | internal/view | Проекции, фильтры, карта native окна и логическое выделение |
@@ -244,7 +261,7 @@ bridge-worker,storage,highlighting}.md и checklists/requirements.md в этой
 | internal/session, internal/platform | WAL/root manifests, recovery, безопасная запись/права; io_service.go — файловый доступ только через контролируемые процессы |
 | internal/worker, internal/diagnostics | Процессы, ресурсы, прогресс, безопасные метрики; io_supervisor.go — сроки шагов и IOStalled |
 | internal/ui/qt, internal/lexbridge | Узкие cgo ABI GUI и лексера |
-| native/ui, native/lex, native/tests | Qt/Scintilla полная/частичная проекция, PagedLexDocument, Qt Test |
+| native/ui, native/lex, native/tests | Qt/Scintilla полная/частичная проекция, byte_display — мнемоники и блоки xHH для Browse и результатов, PagedLexDocument, Qt Test |
 | scripts, integration, testdata | Сборка/испытания/малые fixtures; большие данные вне Git |
 | third_party, packaging | Хеши/патчи/лицензии и поставки |
 

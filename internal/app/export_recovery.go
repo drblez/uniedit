@@ -174,6 +174,12 @@ func (e *desktopExports) loop() error {
 				out.failure = nil
 				out.notice = "Экспорт отброшен. Непроверенные временные данные сохранены для обследования; удержание результатов снято."
 			}
+			// Недопустимые байты в копируемых результатах (source.ErrInvalidEncoding
+			// прохода измерения) не переводят копирование в файловый экспорт: условие
+			// ниже выбирает только нехватку ресурса. Сообщение лишь предлагает экспорт.
+			if job.copy && errors.Is(err, source.ErrInvalidEncoding) {
+				out.notice = "Результаты содержат недопустимые байты; передать их в буфер обмена как текст без потери байтов нельзя. Используйте экспорт результатов в файл."
+			}
 			if job.copy && (errors.Is(err, worker.ErrNoMemory) || qt.IsStatus(err, qt.Resource)) {
 				job.copy = false
 				out.fallback = &job
@@ -478,6 +484,26 @@ func sourceExportName(ctx context.Context, l *result.Ledger, id uint64) (string,
 	return fmt.Sprintf("Документ %d", s.Target.Version.DocumentID), nil
 }
 
+// measureResultsCopy выполняет проход измерения копирования результатов: считает
+// длину вывода stream и проверяет его потоковым UTF8Validator. Payload результатов —
+// байты проекции и может содержать недопустимые байты, а буфер обмена принимает
+// только корректный UTF-8; поэтому такой вывод отклоняется с source.ErrInvalidEncoding
+// до ClipboardBegin, и прежнее содержимое буфера обмена сохраняется.
+func measureResultsCopy(stream func(func([]byte) error) error) (uint64, error) {
+	var length uint64
+	var validator source.UTF8Validator
+	if err := stream(func(data []byte) error {
+		if uint64(len(data)) > math.MaxInt64-length {
+			return worker.ErrNoMemory
+		}
+		length += uint64(len(data))
+		return validator.Feed(data, false)
+	}); err != nil {
+		return 0, err
+	}
+	return length, validator.Feed(nil, true)
+}
+
 // copyResults сначала считает точный вывод, допускает aggregate peak и только
 // затем собирает native draft. При любом отказе старый clipboard сохраняется.
 func (e *desktopExports) copyResults(ctx context.Context, d *worker.RemoteDirectory, job desktopExportJob) (failure error) {
@@ -513,14 +539,8 @@ func (e *desktopExports) copyResults(ctx context.Context, d *worker.RemoteDirect
 	}
 	name := func(ctx context.Context, id uint64) (string, error) { return sourceExportName(ctx, l, id) }
 	stream := func(emit func([]byte) error) error { return s.StreamExport(ctx, p, selected, name, emit) }
-	var length uint64
-	if err = stream(func(data []byte) error {
-		if uint64(len(data)) > math.MaxInt64-length {
-			return worker.ErrNoMemory
-		}
-		length += uint64(len(data))
-		return nil
-	}); err != nil {
+	length, err := measureResultsCopy(stream)
+	if err != nil {
 		return err
 	}
 	if length > (math.MaxInt64-(14<<20))/4 || e.searches.maxWorking != 0 && 4*length+(14<<20) > e.searches.maxWorking {

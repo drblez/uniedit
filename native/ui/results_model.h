@@ -65,13 +65,17 @@ class ResultsModel final : public QAbstractTableModel {
     uint64_t cacheBytes() const noexcept { return cacheBytes_; }
     /** @param index Локальная строка; @return UTF-16 spans для QTextLayout preview. */
     QList<QPair<int, int>> highlights(const QModelIndex &index) const;
+    /** @param index Локальная строка; @return UTF-16 диапазоны мнемоник и блоков xHH
+     * preview, которые рисуются инвертированными, как представления Scintilla. */
+    QList<QPair<int, int>> blobs(const QModelIndex &index) const;
 
   private:
-    /** Row хранит только экранный текст; QString implicit sharing не хранит Go pointers. */
+    /** Row хранит только экранный текст; QString implicit sharing не хранит Go pointers.
+     * text preview строит byte_display, blobs — его инвертированные диапазоны. */
     struct Row {
         uint64_t ordinal = 0, source = 0, line = 0, matches = 0;
         QString sourceName, text;
-        QList<QPair<int, int>> spans;
+        QList<QPair<int, int>> spans, blobs;
         bool truncated = false;
     };
     /** Page владеет bounded decoded rows и оценкой RAM с запасом на контейнеры. */

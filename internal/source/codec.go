@@ -43,10 +43,38 @@ func (e *CodecError) Unwrap() error { return e.cause }
 // DecodedRune — Unicode scalar Value с исходным полуинтервалом RawStart/
 // RawEnd в байтах и UTF8Offset перед этим scalar (Count с явной известностью).
 // BOM не является текстовым scalar, raw координаты относятся к store/источнику.
+// Недопустимая единица исходных байтов не отвергается, а выдаётся в проекции
+// байтами, недопустимыми в UTF-8: Value = utf8.RuneError, Invalid — длина её
+// проекции (1 или 3), Unit — значение единицы (байт, суррогат или нечётный
+// последний байт UTF-16). У корректного символа Invalid и Unit нулевые.
 type DecodedRune struct {
 	Value            rune
+	Invalid          uint8
+	Unit             uint16
 	RawStart, RawEnd uint64
 	UTF8Offset       document.Count
+}
+
+// Len возвращает длину проекции единицы в байтах: UTF-8 корректного символа
+// либо 1 или 3 байта недопустимой единицы.
+func (r DecodedRune) Len() int {
+	if r.Invalid != 0 {
+		return int(r.Invalid)
+	}
+	return utf8.RuneLen(r.Value)
+}
+
+// AppendUTF8 дописывает к dst проекцию единицы и возвращает расширенный срез.
+// Недопустимая единица из одного байта выдаётся этим же байтом, единица UTF-16
+// — тройкой E0|(v>>12), 80|((v>>6)&3F), 80|(v&3F), где v — значение Unit.
+func (r DecodedRune) AppendUTF8(dst []byte) []byte {
+	switch r.Invalid {
+	case 0:
+		return utf8.AppendRune(dst, r.Value)
+	case 1:
+		return append(dst, byte(r.Unit))
+	}
+	return append(dst, 0xe0|byte(r.Unit>>12), 0x80|byte(r.Unit>>6)&0x3f, 0x80|byte(r.Unit)&0x3f)
 }
 
 // DecoderState — checkpoint одной Encoding: BOM/BOMDone отражают header,
@@ -116,7 +144,9 @@ func RestoreDecoder(state DecoderState) (*Decoder, error) {
 			return nil, ErrInvalidEncoding
 		}
 		bomFormat = state.Encoding == document.UTF16LE || state.Encoding == document.UTF16BE
-		if bomFormat && (uint64(state.CarryBytes) > state.InputOffset || (state.InputOffset-uint64(state.CarryBytes))%2 != 0) {
+		// Нечётный offset без переноса — состояние после нечётного последнего байта
+		// UTF-16, выданного при final; продолжение из него отвергает Feed.
+		if bomFormat && (uint64(state.CarryBytes) > state.InputOffset || state.CarryBytes != 0 && (state.InputOffset-uint64(state.CarryBytes))%2 != 0) {
 			return nil, ErrInvalidEncoding
 		}
 	}
@@ -211,10 +241,11 @@ func (d *Decoder) failure(offset uint64, cause error) error {
 // GUI; запись/IPC потребителя использует собственные ограниченные рабочие порции.
 // Отмена проверяется не реже 256 рун (≤1024 исходных байтов UTF-8/UTF-16).
 // Feed принимает обязательные ctx/emit, заимствованный input≤64 КиБ и final
-// признак последней порции. Синхронно выдаёт DecodedRune по Unicode scalars,
-// сохраняя carry только незавершённого символа. Возвращает ошибку параметров/
-// кодировки/BOM/отмены/emit; отказ обработки блокирует продолжение, final запрещает
-// неполный хвост. emit не владеет декодером и не должен ждать GUI.
+// признак последней порции. Синхронно выдаёт DecodedRune по Unicode scalars и
+// недопустимым единицам проекции, сохраняя carry только корректного
+// незавершённого символа. Возвращает ошибку параметров/BOM/отмены/emit; отказ
+// обработки блокирует продолжение. При final неполный хвост выдаётся
+// недопустимыми единицами. emit не владеет декодером и не должен ждать GUI.
 func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(DecodedRune) error) error {
 	if ctx == nil || emit == nil || len(input) > 64<<10 {
 		return ErrInvalidEncoding
@@ -224,6 +255,11 @@ func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 	}
 	if err := ctx.Err(); err != nil {
 		return d.failure(d.state.InputOffset, err)
+	}
+	// Нечётный offset UTF-16 без переноса допускает RestoreDecoder только после
+	// нечётного последнего байта: за ним данных быть не может.
+	if (d.state.Encoding == document.UTF16LE || d.state.Encoding == document.UTF16BE) && d.state.CarryBytes == 0 && d.state.InputOffset%2 != 0 && len(input) != 0 {
+		return d.failure(d.state.InputOffset, ErrInvalidEncoding)
 	}
 	end, err := document.Add64(d.state.InputOffset, uint64(len(input)))
 	if err != nil {
@@ -267,22 +303,33 @@ func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 			}
 		}
 		iterations++
-		var value rune
+		// Недопустимая единица не прерывает декодирование: value получает
+		// utf8.RuneError и длину проекции в Invalid, чтобы любой файл открывался,
+		// а неизменённые байты восстанавливались Encoder побайтно.
+		value := DecodedRune{}
 		size := 0
 		incomplete := false
 		switch d.state.Encoding {
 		case document.UTF8:
-			if !utf8.FullRune(data[offset:]) {
+			// При final DecodeRune возвращает (RuneError,1) и для корректного
+			// незавершённого префикса, поэтому хвост выдаётся по одному байту.
+			if !final && !utf8.FullRune(data[offset:]) {
 				incomplete = true
 			} else {
-				value, size = utf8.DecodeRune(data[offset:])
-				if value == utf8.RuneError && size == 1 {
-					return d.failure(base+uint64(offset), ErrInvalidEncoding)
+				value.Value, size = utf8.DecodeRune(data[offset:])
+				if value.Value == utf8.RuneError && size == 1 {
+					value.Invalid, value.Unit = 1, uint16(data[offset])
 				}
 			}
 		case document.UTF16LE, document.UTF16BE:
 			if len(data)-offset < 2 {
-				incomplete = true
+				// Нечётный последний байт становится единицей из одного raw-байта.
+				if final {
+					value = DecodedRune{Value: utf8.RuneError, Invalid: 3, Unit: uint16(data[offset])}
+					size = 1
+				} else {
+					incomplete = true
+				}
 				break
 			}
 			var order binary.ByteOrder = binary.LittleEndian
@@ -292,36 +339,39 @@ func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 			first := order.Uint16(data[offset:])
 			size = 2
 			if first >= 0xd800 && first <= 0xdbff {
-				if len(data)-offset < 4 {
+				if len(data)-offset < 4 && !final {
 					incomplete = true
 					break
 				}
-				second := order.Uint16(data[offset+2:])
-				if second < 0xdc00 || second > 0xdfff {
-					return d.failure(base+uint64(offset), ErrInvalidEncoding)
+				// Старший суррогат без следующего младшего — одиночная единица;
+				// следующая единица декодируется отдельно.
+				if len(data)-offset >= 4 {
+					second := order.Uint16(data[offset+2:])
+					if second >= 0xdc00 && second <= 0xdfff {
+						value.Value = utf16.DecodeRune(rune(first), rune(second))
+						size = 4
+						break
+					}
 				}
-				value = utf16.DecodeRune(rune(first), rune(second))
-				size = 4
+				value = DecodedRune{Value: utf8.RuneError, Invalid: 3, Unit: first}
 			} else if first >= 0xdc00 && first <= 0xdfff {
-				return d.failure(base+uint64(offset), ErrInvalidEncoding)
+				value = DecodedRune{Value: utf8.RuneError, Invalid: 3, Unit: first}
 			} else {
-				value = rune(first)
+				value.Value = rune(first)
 			}
 		default:
 			mapping := legacyMap(d.state.Encoding)
 			if mapping == nil {
 				return d.failure(base+uint64(offset), ErrInvalidEncoding)
 			}
-			value = mapping.DecodeByte(data[offset])
+			value.Value = mapping.DecodeByte(data[offset])
 			size = 1
-			if value == utf8.RuneError {
-				return d.failure(base+uint64(offset), ErrInvalidEncoding)
+			// Байт, не определённый в таблице, выдаётся в проекции им же.
+			if value.Value == utf8.RuneError {
+				value.Invalid, value.Unit = 1, uint16(data[offset])
 			}
 		}
 		if incomplete {
-			if final {
-				return d.failure(base+uint64(offset), ErrInvalidEncoding)
-			}
 			if len(data)-offset > 3 {
 				return d.failure(base+uint64(offset), ErrInvalidEncoding)
 			}
@@ -329,11 +379,14 @@ func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 			d.state.CarryBytes = uint8(len(data) - offset)
 			break
 		}
-		next, err := d.state.UTF8Offset.Add(document.Count{Known: true, Value: uint64(utf8.RuneLen(value))})
+		value.RawStart, value.RawEnd, value.UTF8Offset = base+uint64(offset), base+uint64(offset+size), d.state.UTF8Offset
+		// UTF8Offset считается по длине проекции: для недопустимой единицы она
+		// отличается от utf8.RuneLen(RuneError).
+		next, err := d.state.UTF8Offset.Add(document.Count{Known: true, Value: uint64(value.Len())})
 		if err != nil {
 			return d.failure(base+uint64(offset), err)
 		}
-		if err = emit(DecodedRune{Value: value, RawStart: base + uint64(offset), RawEnd: base + uint64(offset+size), UTF8Offset: d.state.UTF8Offset}); err != nil {
+		if err = emit(value); err != nil {
 			return d.failure(base+uint64(offset), err)
 		}
 		d.state.UTF8Offset = next
@@ -346,18 +399,25 @@ func (d *Decoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 	return nil
 }
 
-// Encoder использует строгий UTF-8 decoder и целевую encoding; bom задаёт
+// Encoder использует UTF-8 decoder проекции и целевую encoding; bom задаёт
 // выдачу header, sentBOM однократность, failed блокирует повтор после обработки
 // с ошибкой. Callback bytes заимствуются лишь на время синхронного emit.
 type Encoder struct {
 	decoder              *Decoder
 	encoding             document.Encoding
 	bom, sentBOM, failed bool
+	// pending/pendingLen накапливают начало тройки проекции недопустимой единицы
+	// UTF-16 между байтами и порциями; tail отмечает выданный нечётный последний
+	// байт UTF-16, после которого данных быть не может.
+	pending    [2]byte
+	pendingLen uint8
+	tail       bool
 }
 
 // NewEncoder принимает поддержанную encoding и наличие bom. Возвращает новый
 // Encoder либо ErrInvalidEncoding при неверном сочетании. Feed получает
-// строгий UTF-8 и выдаёт целевую кодировку; непредставимые символы не заменяются.
+// проекцию UTF-8 и выдаёт целевую кодировку, восстанавливая исходные байты
+// недопустимых единиц; непредставимые символы и байты не заменяются.
 // BOM выдаётся один раз первым Feed, а не constructor.
 func NewEncoder(encoding document.Encoding, bom bool) (*Encoder, error) {
 	if err := codecFormat(encoding, bom); err != nil {
@@ -383,11 +443,14 @@ func NewPieceEncoder(encoding document.Encoding) (*Encoder, error) {
 
 // emit заимствует небольшой байтовый диапазон только до возврата из callback.
 // BOM/EOL сохраняются явно; замена непредставимых символов запрещена.
-// Feed принимает ctx, заимствованный UTF-8 input≤64 КиБ, final последней порции
-// и синхронный emit. emit заимствует bounded bytes лишь до возврата.
-// Возвращает ошибку UTF-8/представимости/контекста/callback либо nil; после
-// ошибки encoder не переиспользуется. Размер всей строки/документа не ограничен
-// порцией, BOM и целевые EOL контролируются явным форматом.
+// Feed принимает ctx, заимствованный input≤64 КиБ проекции UTF-8, final последней
+// порции и синхронный emit. emit заимствует bounded bytes лишь до возврата.
+// Недопустимые единицы проекции восстанавливаются в исходные байты; разорванная
+// тройка UTF-16, данные после нечётного последнего байта и байт, определённый в
+// legacy-таблице, дают ErrUnrepresentable. Возвращает ошибку представимости/
+// контекста/callback либо nil; после ошибки encoder не переиспользуется. Размер
+// всей строки/документа не ограничен порцией, BOM и целевые EOL контролируются
+// явным форматом.
 func (e *Encoder) Feed(ctx context.Context, input []byte, final bool, emit func([]byte) error) error {
 	if ctx == nil || emit == nil || len(input) > 64<<10 {
 		return ErrInvalidEncoding
@@ -409,6 +472,15 @@ func (e *Encoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 		e.sentBOM = true
 	}
 	err := e.decoder.Feed(ctx, input, final, func(r DecodedRune) error {
+		// Вход — проекция: её недопустимые байты восстанавливаются, а корректный
+		// символ после нечётного последнего байта UTF-16 или внутри тройки
+		// означает, что исходных байтов у такой проекции нет.
+		if e.tail || r.Invalid == 0 && e.pendingLen != 0 {
+			return ErrUnrepresentable
+		}
+		if r.Invalid != 0 {
+			return e.restore(byte(r.Unit), emit)
+		}
 		var buffer [4]byte
 		size, err := encodeScalar(e.encoding, r.Value, &buffer)
 		if err != nil {
@@ -416,10 +488,58 @@ func (e *Encoder) Feed(ctx context.Context, input []byte, final bool, emit func(
 		}
 		return emit(buffer[:size])
 	})
+	// Незавершённая в конце проекции тройка UTF-16 не задаёт исходных байтов.
+	if err == nil && final && e.pendingLen != 0 {
+		err = ErrUnrepresentable
+	}
 	if err != nil {
 		e.failed = true
 	}
 	return err
+}
+
+// restore выдаёт исходные байты по байту b недопустимой единицы проекции:
+// UTF-8 — тот же байт; legacy — тот же байт, если он не определён в таблице;
+// UTF-16 — тройку ED… как двухбайтовую единицу в порядке LE/BE, тройку
+// E0 80–83 … как один нечётный последний байт. Начало тройки ждёт в pending.
+func (e *Encoder) restore(b byte, emit func([]byte) error) error {
+	var buffer [2]byte
+	switch e.encoding {
+	case document.UTF8:
+		buffer[0] = b
+		return emit(buffer[:1])
+	case document.UTF16LE, document.UTF16BE:
+		var triple [3]byte
+		copy(triple[:], e.pending[:e.pendingLen])
+		triple[e.pendingLen] = b
+		matched, raw := utf16Triple(triple[:e.pendingLen+1])
+		if matched <= int(e.pendingLen) {
+			return ErrUnrepresentable
+		}
+		if matched < len(triple) {
+			e.pending[e.pendingLen] = b
+			e.pendingLen++
+			return nil
+		}
+		e.pendingLen = 0
+		value := uint16(triple[0]&0x0f)<<12 | uint16(triple[1]&0x3f)<<6 | uint16(triple[2]&0x3f)
+		if raw == 1 {
+			e.tail = true
+			buffer[0] = byte(value)
+			return emit(buffer[:1])
+		}
+		var order binary.ByteOrder = binary.LittleEndian
+		if e.encoding == document.UTF16BE {
+			order = binary.BigEndian
+		}
+		order.PutUint16(buffer[:], value)
+		return emit(buffer[:])
+	}
+	if legacyMap(e.encoding).DecodeByte(b) != utf8.RuneError {
+		return ErrUnrepresentable
+	}
+	buffer[0] = b
+	return emit(buffer[:1])
 }
 
 // encodeScalar не выделяет отдельный byte buffer на символ.

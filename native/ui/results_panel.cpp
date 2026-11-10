@@ -43,6 +43,15 @@ class ResultsDelegate final : public QStyledItemDelegate {
         QTextOption textOption; textOption.setWrapMode(QTextOption::NoWrap);
         layout.setTextOption(textOption);
         QList<QTextLayout::FormatRange> formats;
+        // Мнемоники и блоки xHH инвертированы, как в редакторе; подсветка совпадений
+        // добавляется позже и перекрывает их.
+        for (const auto &blob : model->blobs(index)) {
+            QTextLayout::FormatRange range;
+            range.start = blob.first; range.length = blob.second - blob.first;
+            range.format.setBackground(opt.palette.color(QPalette::Text));
+            range.format.setForeground(opt.palette.color(QPalette::Base));
+            formats.append(range);
+        }
         for (const auto &span : model->highlights(index)) {
             QTextLayout::FormatRange range;
             range.start = span.first; range.length = span.second - span.first;

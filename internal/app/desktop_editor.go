@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
@@ -19,6 +18,10 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/view"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
+
+// errInsideUnit означает правку, конец которой лежит внутри недопустимой единицы
+// проекции (тройки UTF-16), адресуемой native побайтно.
+var errInsideUnit = errors.New("правка внутри недопустимой единицы")
 
 // desktopEdit удерживает одну незавершённую native транзакцию и её причину отказа.
 type desktopEdit struct {
@@ -311,6 +314,23 @@ func (r *desktopRecord) localRange(ctx context.Context, start, end uint64) (docu
 	return r.page.Range(start, end, document.Revision(r.revision), r.generation)
 }
 
+// snapLocal переводит native offset в позицию функцией position; offset внутри
+// тройки UTF-16, которую native адресует побайтно, привязывается к началу
+// единицы, а при up — к её концу. snapped сообщает, что позиция сдвинута.
+func snapLocal(offset uint64, up bool, position func(uint64) (document.DocPosition, error)) (mapped document.DocPosition, snapped bool, err error) {
+	for step := uint64(0); ; step++ {
+		local := offset - step
+		if up {
+			local = offset + step
+		}
+		mapped, err = position(local)
+		// Внутри тройки не более двух позиций, поэтому достаточно двух шагов.
+		if !errors.Is(err, source.ErrInvalidEncoding) || step == 2 || !up && local == 0 {
+			return mapped, step != 0, err
+		}
+	}
+}
+
 // capture хранит логическое выделение, пока native serial не подтверждает новый ввод.
 func (o *desktopOwner) capture(ctx context.Context, r *desktopRecord, s *qt.ViewSnapshot) error {
 	if r.editor == nil {
@@ -331,38 +351,51 @@ func (o *desktopOwner) capture(ctx context.Context, r *desktopRecord, s *qt.View
 		}
 	}
 	state := r.editor.View.Snapshot()
+	// Native шагает по байтам тройки UTF-16 по одному, поэтому каретка и viewport
+	// внутри единицы привязываются к её началу.
+	local := func(offset uint64) (document.DocPosition, error) {
+		span, err := r.localRange(ctx, offset, offset)
+		return span.Start, err
+	}
 	if state.Selection.Active && s.Serial == r.serial {
-		viewport, err := r.localRange(ctx, s.Viewport, s.Viewport)
+		viewport, _, err := snapLocal(s.Viewport, false, local)
 		if err != nil {
 			return err
 		}
-		state.Viewport = viewport.Start
+		state.Viewport = viewport
 		r.xOffset = s.XOffset
 		return r.editor.View.Apply(state.Revision, state)
 	}
-	a, err := r.localRange(ctx, s.Anchor, s.Anchor)
+	// Концы непустого выделения привязываются наружу: начало вниз, конец вверх,
+	// чтобы выделение накрывало единицу целиком.
+	a, anchorSnapped, err := snapLocal(s.Anchor, s.Anchor > s.Caret, local)
 	if err != nil {
 		return err
 	}
-	b, err := r.localRange(ctx, s.Caret, s.Caret)
+	b, caretSnapped, err := snapLocal(s.Caret, s.Caret > s.Anchor, local)
 	if err != nil {
 		return err
 	}
-	viewport, err := r.localRange(ctx, s.Viewport, s.Viewport)
+	viewport, _, err := snapLocal(s.Viewport, false, local)
 	if err != nil {
 		return err
 	}
-	state.Cursor = b.Start
-	state.Viewport = viewport.Start
+	state.Cursor = b
+	state.Viewport = viewport
 	state.Selection = view.Selection{}
 	if s.Anchor != s.Caret {
-		lo, hi := a.Start, b.Start
+		lo, hi := a, b
 		if s.Anchor > s.Caret {
 			lo, hi = hi, lo
 		}
 		state.Selection = view.Selection{Active: true, Range: document.DocRange{Start: lo, End: hi}}
 	}
-	r.serial = s.Serial
+	// Привязанное выделение не совпадает с native, поэтому serial не принимается:
+	// editFrame тогда отображает native-позиции правки и отклоняет правку внутри
+	// единицы, а не подставляет расширенное логическое выделение.
+	if !anchorSnapped && !caretSnapped {
+		r.serial = s.Serial
+	}
 	r.xOffset = s.XOffset
 	return r.editor.View.Apply(state.Revision, state)
 }
@@ -386,6 +419,11 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		}
 		r.seq = f.Event.Arg0
 		span, err := r.localRange(ctx, f.Start, f.End)
+		// Конец правки внутри единицы проекции не имеет raw-позиции: такая правка
+		// отклоняется, а Resolve и перепроецирование возвращают прежний текст.
+		if errors.Is(err, source.ErrInvalidEncoding) {
+			err = errInsideUnit
+		}
 		logical := r.editor.View.Snapshot()
 		if logical.Selection.Active && r.serial == f.Event.RequestID {
 			span = logical.Selection.Range
@@ -436,6 +474,14 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		edit.failure = document.ErrSequence
 	}
 	before := r.editor.Document.Snapshot()
+	// Удаление может свести части корректной единицы в соседние куски. Префикс до
+	// начала диапазона удаление не меняет, поэтому stored offset из прежнего root
+	// адресует тот же стык в новом.
+	deletion := edit.failure == nil && edit.proposal.Received() == 0
+	var deletedAt uint64
+	if deletion {
+		deletedAt, edit.failure = r.editor.Root.StoredOffsetOf(ctx, edit.proposal.span.Start)
+	}
 	if edit.failure == nil {
 		edit.failure = edit.proposal.Commit(ctx)
 	} else if edit.proposal != nil {
@@ -469,37 +515,22 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 			return DesktopEvent{}, err
 		}
 	}
-	if edit.failure == nil && committed && keepFull && edit.origin == uint64(document.KeyboardEdit) {
-		size, err := r.editor.UTF8Length(ctx)
+	accept := edit.failure == nil && committed && keepFull && edit.origin == uint64(document.KeyboardEdit)
+	// Native уже разместил каретку внутри сведённой единицы, а Go такую позицию
+	// не выдаёт: вместо ACCEPT проекция перестраивается из root.
+	if accept && deletion {
+		seam, err := r.editor.seamInside(ctx, deletedAt)
 		if err != nil {
 			return DesktopEvent{}, err
 		}
-		req := o.request(r, qt.AcceptEditCommand)
-		req.ExpectedRevision = uint64(after.Revision)
-		req.WindowGeneration++
-		req.Arg0 = edit.sequence
-		req.Arg1 = uint64(after.RootID)
-		var data [8]byte
-		binary.LittleEndian.PutUint64(data[:], size)
-		if _, err = o.client.Call(ctx, req, data[:]); err != nil {
+		accept = !seam
+	}
+	if accept {
+		if err := o.acceptEdit(ctx, r, edit.sequence, after); err != nil {
 			return DesktopEvent{}, err
 		}
-		r.revision = req.ExpectedRevision
-		r.generation = req.WindowGeneration
-		r.root = after.RootID
-	} else {
-		req := o.request(r, qt.ResolveEditCommand)
-		req.Arg0 = edit.sequence
-		req.Arg1 = 2
-		if committed {
-			req.Arg1 = 1
-		}
-		if _, err := o.client.Call(ctx, req, nil); err != nil {
-			return DesktopEvent{}, errors.Join(edit.failure, err)
-		}
-		if err := o.project(ctx, r); err != nil {
-			return DesktopEvent{}, errors.Join(edit.failure, err)
-		}
+	} else if err := o.resolveEdit(ctx, r, edit.sequence, committed); err != nil {
+		return DesktopEvent{}, errors.Join(edit.failure, err)
 	}
 	if err := o.tabState(ctx, r); err != nil {
 		return DesktopEvent{}, errors.Join(edit.failure, err)
@@ -507,6 +538,45 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 	o.tryStyling(ctx, r, false)
 	after = r.editor.Document.Snapshot()
 	return DesktopEvent{Kind: "Edited", DocumentID: after.ID, Mode: after.Mode}, edit.failure
+}
+
+// acceptEdit подтверждает native правку sequence командой ACCEPT: native
+// сохраняет свою проекцию, а запись принимает ревизию, поколение окна и root
+// снимка after.
+func (o *desktopOwner) acceptEdit(ctx context.Context, r *desktopRecord, sequence uint64, after document.DocumentSnapshot) error {
+	size, err := r.editor.UTF8Length(ctx)
+	if err != nil {
+		return err
+	}
+	req := o.request(r, qt.AcceptEditCommand)
+	req.ExpectedRevision = uint64(after.Revision)
+	req.WindowGeneration++
+	req.Arg0 = sequence
+	req.Arg1 = uint64(after.RootID)
+	var data [8]byte
+	binary.LittleEndian.PutUint64(data[:], size)
+	if _, err = o.client.Call(ctx, req, data[:]); err != nil {
+		return err
+	}
+	r.revision = req.ExpectedRevision
+	r.generation = req.WindowGeneration
+	r.root = after.RootID
+	return nil
+}
+
+// resolveEdit завершает native правку sequence командой Resolve (Arg1 = 1, если
+// правка записана в root, иначе 2) и перестраивает проекцию из root.
+func (o *desktopOwner) resolveEdit(ctx context.Context, r *desktopRecord, sequence uint64, committed bool) error {
+	req := o.request(r, qt.ResolveEditCommand)
+	req.Arg0 = sequence
+	req.Arg1 = 2
+	if committed {
+		req.Arg1 = 1
+	}
+	if _, err := o.client.Call(ctx, req, nil); err != nil {
+		return err
+	}
+	return o.project(ctx, r)
 }
 
 // action выполняет действия целого root, а native служит только проекцией.
@@ -1024,8 +1094,9 @@ func pageLocal(page *view.ViewportPage, p document.DocPosition) (uint64, bool) {
 			if p.PieceID == f.Range.Start.PieceID && p.Offset == raw {
 				return local + uint64(offset), true
 			}
-			ch, n := utf8.DecodeRune(f.Text[offset:])
-			size, err := source.EncodedRuneBytes(f.Encoding, ch)
+			// Шаг — единица проекции, а не руна: недопустимый байт и тройка UTF-16
+			// занимают в источнике свою raw-ширину, а не ширину U+FFFD.
+			n, size, err := source.NextUnit(f.Encoding, f.Text[offset:], true)
 			if err != nil {
 				return 0, false
 			}

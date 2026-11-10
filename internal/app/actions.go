@@ -13,6 +13,10 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/view"
 )
 
+// errUTF16Tail означает правку, после которой нечётный последний байт UTF-16
+// оказался бы не в конце документа.
+var errUTF16Tail = errors.New("неполная единица UTF-16 не в конце документа")
+
 // EditStorage — private objects одного recovery generation. Реализация файловых
 // методов принадлежит State worker; один object не означает постоянно открытый fd.
 type EditStorage interface {
@@ -431,6 +435,13 @@ func (p *PreparedEdit) Commit(ctx context.Context) (failure error) {
 			input = document.PieceStream{Count: 1, Next: func(ctx context.Context) (document.Piece, error) { return piece, ctx.Err() }}
 		}
 	}
+	insertBytes := uint64(0)
+	if store != nil {
+		insertBytes = store.Descriptor().Bytes
+	}
+	if err := p.checkUTF16Tail(ctx, insertBytes); err != nil {
+		return err
+	}
 	journal := &session.Journal{Log: e.Log}
 	if store != nil {
 		d := store.Descriptor()
@@ -469,11 +480,31 @@ func (p *PreparedEdit) Commit(ctx context.Context) (failure error) {
 		return err
 	}
 	committed = true
-	insertBytes := uint64(0)
-	if store != nil {
-		insertBytes = store.Descriptor().Bytes
-	}
 	return e.viewAfterEdit(context.WithoutCancel(ctx), beforeRoot, p.span, insertBytes)
+}
+
+// checkUTF16Tail допускает нечётный байт UTF-16 только в конце документа: add
+// store нечётной длины insertBytes (Encoder восстановил последний байт из тройки
+// проекции) должен заканчивать документ, а вставка после нечётного конца root
+// запрещена.
+func (p *PreparedEdit) checkUTF16Tail(ctx context.Context, insertBytes uint64) error {
+	root := p.owner.Root
+	if encoding := root.Format().Encoding; encoding != document.UTF16LE && encoding != document.UTF16BE {
+		return nil
+	}
+	stored := root.Stats().StoredBytes
+	start, err := root.StoredOffsetOf(ctx, p.span.Start)
+	if err != nil {
+		return err
+	}
+	end, err := root.StoredOffsetOf(ctx, p.span.End)
+	if err != nil {
+		return err
+	}
+	if insertBytes%2 != 0 && end != stored || stored%2 != 0 && start == stored && insertBytes != 0 {
+		return errUTF16Tail
+	}
+	return nil
 }
 
 // Replace заменяет span на expected revision одной группой group.

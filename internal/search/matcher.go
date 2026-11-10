@@ -143,7 +143,9 @@ func (m *Matcher) ScanPrepared(ctx context.Context, line PreparedLine, emit func
 		return ErrInvalid
 	}
 	if m.request.CaseSensitive && !m.request.WholeWord && len(m.request.Pattern) <= 64 && line.scratch == nil {
-		if uint64(len(line.short)) != line.Bytes || !utf8.Valid(line.short) {
+		// Проверка UTF-8 не нужна: образец — корректный UTF-8, поэтому побайтовый
+		// поиск в проекции с недопустимыми байтами совпадает с посимвольным Scan.
+		if uint64(len(line.short)) != line.Bytes {
 			return ErrInvalid
 		}
 		pattern := []byte(m.request.Pattern)

@@ -71,6 +71,9 @@ Action 24 ExportRecovery доступен без редактора/панели
 application transfer результатов. Begin следует после допуска полного размера,
 Chunk имеет точный offset/token, только полный корректный Commit меняет clipboard.
 При отказе ресурса предлагается файловый экспорт того же frozen prefix.
+Проход измерения Copy проверяет payload потоковым UTF8Validator; строка с недопустимыми
+байтами даёт ErrInvalidEncoding до Begin с сообщением, предлагающим экспорт в файл.
+Эта ошибка не переводит Copy в экспорт автоматически.
 
 IPC 1.4 добавляет scoped Bulk команды ExportOpen/Objects/Read/Write/Shrink/Sync/
 CloseTemp/Publish/Published/SyncPublished/Discard/Close. Handle закреплён за worker
@@ -127,7 +130,11 @@ Action 23 FindFiles доступен и без открытого докумен
 сохраняется до замены/закрытия документа; набор имеет независимый RAM допуск.
 Find Next использует тот же LineScanner и глобальный raw cursor; автоматического
 wrap нет. Нулевой hit на том же cursor повторно не выбирается. SetSelection (6)
-также принимает проверенные локальные UTF-8 границы опубликованной Browse страницы.
+также принимает проверенные локальные границы единиц UTF-8-проекции опубликованной
+Browse страницы; native проверяет их через unitStart byte_display. BigFileView
+не знает кодировку документа и считает каждый байт тройки UTF-16 отдельной единицей;
+Go выдаёт только границы единиц документа, а позицию SELECT_POSITION внутри тройки
+привязывает к началу единицы.
 
 ## Дополнение C ABI 1.6: виртуальные результаты
 
@@ -144,9 +151,12 @@ rows, matches, sources, skips, sequence. Затем UTF-8 title без NUL.
 Page schema 1: header 48 bytes, uint16 schema, 6 reserved zeros, uint64 setID,
 generation, sequence, first; uint32 count и 4 reserved zeros. Каждая строка:
 uint64 ordinal/sourceID/sourceLine/matches; uint32 previewBytes/sourceNameBytes/
-highlightCount/flags (только bit0 Truncated). Далее source UTF-8, preview UTF-8
-≤512 bytes, пары uint32 UTF-8 start/end. Полные символы/числа/sequence проверяются
-до изменения cache; native конвертирует spans в UTF-16, не адреса исходного файла.
+highlightCount/flags (только bit0 Truncated). Далее source UTF-8, preview — байты
+проекции строки ≤512 bytes, пары uint32 UTF-8 start/end. Preview усекается
+по UnitBoundary(UTF-8) и может содержать недопустимые байты; имя источника и title
+остаются строгим UTF-8. Числа/sequence и границы spans проверяются до изменения
+cache; native строит текст preview через byte_display (мнемоники, блоки xHH)
+и переводит spans в UTF-16 по его карте, не адреса исходного файла.
 
 QAbstractTableModel показывает до 4096 ordinals и удерживает ≤1 МиБ preview cache.
 Смена metadata не удаляет прежние immutable строки. Новый window публикуется после
@@ -175,6 +185,10 @@ Request: requestID, documentID, expectedRevision, windowGeneration, kind,
 payload length/ref. Reply: те же ID, resultRevision и безопасный код.
 WindowMap переводит native UTF-8 range в DocRange той же версии. Native offset
 не объявляется глобальным смещением файла. Ошибка карты/версии отклоняет правку.
+Позиция внутри тройки проекции недопустимой единицы UTF-16 в DocRange
+не отображается (ErrInvalidEncoding): предложение с таким концом, в том числе
+Backspace сразу после тройки, отклоняется через ResolveEdit с перепроецированием,
+каретка возвращается к началу единицы. Удаление тройки целиком — обычная правка.
 
 Группы функций: создать/закрыть приложение/вид; установить Full/Windowed проекцию;
 передать порцию текста/карты/стилей; получить предложения ввода; подтвердить revision;
@@ -387,8 +401,10 @@ RunDesktop обрабатывает CLI последовательно и при
 Source открывается/инспектируется через Viewport worker, ResourceKey закрепляется
 по наблюдаемому тому. Повторная FileIdentity активирует прежнюю вкладку и сохраняет
 её модель; pending identity не создаёт второго буфера. После проверки версии до/после
-чтения показывается ограниченный SourceRoot Browse экран. BOM UTF-8/UTF-16 учитывается,
-UTF-8 без BOM декодируется строго; неподтверждённая кодировка даёт отдельный отказ.
+чтения показывается ограниченный SourceRoot Browse экран. BOM UTF-8/UTF-16 учитывается;
+FF FE 00 00 открывается как UTF-16 LE с BOM, 00 00 FE FF — как UTF-8 без BOM, прочие
+файлы без BOM — как UTF-8. Недопустимые байты и единицы не дают отказа: экран
+получает их проекцию (research.md R-04). Явная кодировка без требуемого BOM даёт ErrBOM.
 ReadOnlyRequested переносится в модель открытия для последующих Edit actions.
 До готовой автономной базы/WAL SourceRoot не выдаётся за защищённый Edit.
 Подключение редактирования/Save и выбора Full/Windowed остаётся в T055/T056.
@@ -436,6 +452,11 @@ Clipboard принимает полную UTF-8 длину/token, затем т�
 оставляет прежнее значение. Допуск Go учитывает UTF-16 draft, возможное расширение
 и временные копии. Если полного ресурса нет, предлагается потоковый UTF-8 экспорт;
 успех экспорта не разрешает Cut удалить текст и не помечает документ сохранённым.
+MeasureCopy проверяет диапазон потоковым UTF8Validator до Begin: недопустимый байт
+проекции даёт ErrInvalidEncoding и сообщение, Copy/Cut не меняют clipboard и документ.
+Внутреннее перетаскивание Scintilla с такими байтами отклоняется в Editor::dropEvent
+(ignore и сигнал), потому что MIME-данные строятся через QString::fromUtf8.
+Удаление диапазона с недопустимыми байтами — обычная правка.
 
 CaptureView и Action возвращают owned 32-byte LE payload: anchor, caret, начало
 видимой строки и горизонтальная прокрутка. ACK.arg0 либо Action.requestID содержит
@@ -499,8 +520,11 @@ namespace. Исходные служебные файлы остаются на 
 byte IDs общих семантических ролей) и 38 StyleFolds (uint32 LE) привязаны к тем же
 view/document/revision/windowGeneration. Native не вызывает Lexilla; style-only
 не создаёт edit proposal и не включает undo. Одинаковая палитра/роли используются
-Scintilla Full/Windowed и BigFileView. Перевод UTF-8→UTF-16 для Browse paint линейный
-в пределах одного ограниченного фрагмента, без вычисления QString каждого префикса.
+Scintilla Full/Windowed и BigFileView. Browse paint строит текст фрагмента через
+byte_display: корректный символ — как есть, управляющие символы — мнемониками,
+недопустимый байт — блоком xHH, блоки — инвертированным фоном. Перевод байтов
+проекции в UTF-16 с картой «байт → индекс UTF-16» линейный в пределах одного
+ограниченного фрагмента, без вычисления QString каждого префикса.
 
 TabState payload v2 сохраняет прежний 32-byte prefix и использует byte 6 для
 устойчивого состояния цвета (нет/подготовка/готово/память/срок/лексер/кэш/worker).
@@ -526,13 +550,16 @@ State. Readonly роль не получает ни удаления, ни ба�
 ## Бесшовное перелистывание — ABI 1.5
 
 Команда 39 AppendFragments передаёт пакет Browse: повторяющиеся uint32 LE длины
-кадра, затем существующий fragment payload (24-byte line/offset/flags + UTF-8).
-Пакет ограничен UE_MAX_PAYLOAD_BYTES; offsets общие для всей страницы. Framing
-проверяется до применения пакета, а незавершённый/ошибочный draft не показывается.
+кадра, затем существующий fragment payload (24-byte line/offset/flags + байты
+UTF-8-проекции). Пакет ограничен UE_MAX_PAYLOAD_BYTES; offsets общие для всей
+страницы. Framing проверяется до применения пакета, а незавершённый/ошибочный
+draft не показывается. Текст порций не проверяется на корректность UTF-8:
+недопустимые байты проекции принимаются Scintilla и BigFileView и показываются
+блоками xHH; незавершённая последовательность в конце порции не препятствует Finish.
 
 BeginPage/BeginProjection подготавливают отдельную ограниченную страницу/Document.
 Прежние текст, роли, выделение и прокрутка остаются видимыми до успешного Finish.
-Замена draft новым Begin и ошибки его UTF-8 не очищают видимое содержимое.
+Замена draft новым Begin и ошибки его framing не очищают видимое содержимое.
 Пиковая оценка учитывает текущую резидентную и новую подготавливаемую проекции.
 
 Команда 40 FinishProjectionState принимает 32-byte LE anchor/caret/viewport/xOffset.

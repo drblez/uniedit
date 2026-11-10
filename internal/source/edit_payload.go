@@ -15,13 +15,13 @@ type EditPayload struct {
 	encoder *Encoder
 	buffer  [64 << 10]byte
 	used    int
-	// received — полный UTF-8 offset принятого ввода, closed запрещает повторный lifecycle.
+	// received — полный offset принятой проекции UTF-8, closed запрещает повторный lifecycle.
 	received uint64
 	closed   bool
 }
 
 // NewEditPayload принимает обязательный заимствованный builder add store.
-// Возвращает последовательный потребитель UTF-8 native порций либо ошибку
+// Возвращает последовательный потребитель порций проекции UTF-8 либо ошибку
 // параметров/кодировки builder. Общий объём не ограничен его 64-КиБ буфером;
 // caller удерживает State owner и RAM credit до Seal/Abort/Wait.
 func NewEditPayload(builder *document.StoreBuilder) (*EditPayload, error) {
@@ -74,10 +74,12 @@ func (p *EditPayload) emit(ctx context.Context, data []byte) error {
 	return nil
 }
 
-// Append под ctx принимает непустой UTF-8 data≤256 КиБ по точному ожидаемому
-// offset=received. Возвращает ошибку параметров/последовательности/кодировки/
-// I/O либо nil после принятия; неверный offset/обработка вызывают Abort.
-// Data заимствуется до возврата и кодируется в целевой encoding без BOM каждого piece.
+// Append под ctx принимает непустую проекцию UTF-8 data≤256 КиБ по точному
+// ожидаемому offset=received: корректный текст и байты недопустимых единиц,
+// которые Encoder восстанавливает в исходные. Возвращает ошибку параметров/
+// последовательности/представимости/I/O либо nil после принятия; неверный
+// offset/обработка вызывают Abort. Data заимствуется до возврата и кодируется
+// в целевой encoding без BOM каждого piece.
 func (p *EditPayload) Append(ctx context.Context, offset uint64, data []byte) error {
 	if p == nil || ctx == nil || p.closed {
 		return document.ErrInvalid
@@ -98,10 +100,11 @@ func (p *EditPayload) Append(ctx context.Context, offset uint64, data []byte) er
 	return nil
 }
 
-// Seal под ctx проверяет expectedUTF8Bytes=received, завершает строгий codec,
-// flush и builder.Seal. Возвращает ImmutableStore либо ошибку; для пустой
-// вставки — nil,nil с отменённым пустым builder. Успех завершает потребитель,
-// но публикацию root/history выполняет caller отдельным Commit.
+// Seal под ctx проверяет expectedUTF8Bytes=received (длина проекции), завершает
+// codec, отвергая незавершённую тройку UTF-16, flush и builder.Seal.
+// Возвращает ImmutableStore либо ошибку; для пустой вставки — nil,nil с
+// отменённым пустым builder. Успех завершает потребитель, но публикацию
+// root/history выполняет caller отдельным Commit.
 func (p *EditPayload) Seal(ctx context.Context, expectedUTF8Bytes uint64) (*document.ImmutableStore, error) {
 	if p == nil || ctx == nil || p.closed {
 		return nil, document.ErrInvalid

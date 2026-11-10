@@ -73,6 +73,11 @@ func (c *RootSerializer) WriteRange(ctx context.Context, raw document.RawRange, 
 			if raw.Piece.Encoding == format.Encoding {
 				return nil
 			}
+			// При прежней кодировке недопустимые единицы сохраняются raw-путём
+			// побайтно; в другой кодировке их исходные байты не представимы.
+			if value.Invalid != 0 {
+				return ErrUnrepresentable
+			}
 			var scalar [4]byte
 			n, err := encodeScalar(format.Encoding, value.Value, &scalar)
 			if err != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
@@ -53,7 +52,8 @@ func MapFileUTF8Range(ctx context.Context, backend ReadAtBackend, size uint64, f
 		raw += count
 		err = decoder.Feed(ctx, data[:count], raw == size, func(value DecodedRune) error {
 			point(offset, value.RawStart)
-			next, err := document.Add64(offset, uint64(utf8.RuneLen(value.Value)))
+			// Смещение растёт на длину проекции, включая недопустимые единицы.
+			next, err := document.Add64(offset, uint64(value.Len()))
 			if err != nil {
 				return err
 			}

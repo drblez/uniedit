@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
@@ -18,11 +17,24 @@ type PieceResolver interface {
 
 // RootRune связывает Unicode Value с логическим Range в конкретном root и
 // RangeUTF8Offset от начала переданного диапазона; не владеет полным текстом.
+// Invalid и Unit описывают недопустимую единицу так же, как в DecodedRune.
 type RootRune struct {
-	Value rune
-	Range document.DocRange
+	Value   rune
+	Invalid uint8
+	Unit    uint16
+	Range   document.DocRange
 	// Относительно переданного диапазона, а не глобальный raw/native offset.
 	RangeUTF8Offset uint64
+}
+
+// Len возвращает длину проекции единицы в байтах, как DecodedRune.Len.
+func (r RootRune) Len() int {
+	return DecodedRune{Value: r.Value, Invalid: r.Invalid, Unit: r.Unit}.Len()
+}
+
+// AppendUTF8 дописывает к dst проекцию единицы, как DecodedRune.AppendUTF8.
+func (r RootRune) AppendUTF8(dst []byte) []byte {
+	return DecodedRune{Value: r.Value, Invalid: r.Invalid, Unit: r.Unit}.AppendUTF8(dst)
 }
 
 // checkResolvedPiece сверяет immutable descriptor с kind/encoding/длиной
@@ -91,11 +103,12 @@ func ReadRootRunesObserved(ctx context.Context, provenance *document.Provenance,
 				start.Offset += value.RawStart - raw.Piece.Start
 				end := start
 				end.Offset += value.RawEnd - value.RawStart
-				if err := emit(RootRune{Value: value.Value, Range: document.DocRange{Start: start, End: end}, RangeUTF8Offset: utf8Offset}); err != nil {
+				if err := emit(RootRune{Value: value.Value, Invalid: value.Invalid, Unit: value.Unit, Range: document.DocRange{Start: start, End: end}, RangeUTF8Offset: utf8Offset}); err != nil {
 					return err
 				}
+				// Смещение растёт на длину проекции, включая недопустимые единицы.
 				var err error
-				utf8Offset, err = document.Add64(utf8Offset, uint64(utf8.RuneLen(value.Value)))
+				utf8Offset, err = document.Add64(utf8Offset, uint64(value.Len()))
 				return err
 			}
 			for offset := uint64(0); offset < raw.Piece.Length; {

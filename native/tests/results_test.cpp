@@ -42,6 +42,23 @@ QByteArray page(uint64_t id, uint64_t first, uint32_t count, uint64_t sequence =
     }
     return bytes;
 }
+/** Страница из одной строки с заданными байтами preview и UTF-8 spans. */
+QByteArray rowPage(uint64_t id, const QByteArray &text, const QList<QPair<uint32_t, uint32_t>> &spans) {
+    QByteArray bytes(48, 0); qToLittleEndian<uint16_t>(1, bytes.data());
+    put(bytes, 8, id); put(bytes, 16, 1); put(bytes, 24, 1); put(bytes, 32, 0);
+    qToLittleEndian<uint32_t>(1, bytes.data() + 40);
+    const QByteArray source = QByteArrayLiteral("binary.bin");
+    QByteArray header(48, 0); put(header, 8, 1); put(header, 16, 1); put(header, 24, uint64_t(spans.size()));
+    qToLittleEndian<uint32_t>(uint32_t(text.size()), header.data() + 32);
+    qToLittleEndian<uint32_t>(uint32_t(source.size()), header.data() + 36);
+    qToLittleEndian<uint32_t>(uint32_t(spans.size()), header.data() + 40);
+    bytes.append(header).append(source).append(text);
+    for (const auto &span : spans) {
+        char range[8]; qToLittleEndian<uint32_t>(span.first, range); qToLittleEndian<uint32_t>(span.second, range + 4);
+        bytes.append(range, 8);
+    }
+    return bytes;
+}
 } // namespace
 
 /** Контракты настоящей Qt model/panel без файлового доступа в GUI. */
@@ -78,6 +95,28 @@ class ResultsTests final : public QObject {
         QCOMPARE(model.applyPage(page(1, far, 2)), UE_OK);
         QCOMPARE(model.firstRow(), far); QCOMPARE(model.rowCount(), 100);
         QCOMPARE(model.data(model.index(0, 0), Qt::UserRole).toULongLong(), far);
+    }
+    /** Preview — байты проекции: мнемоники и блоки xHH, spans по границам Go, где каждый
+     * недопустимый байт — отдельная единица. */
+    void previewShowsInvalidBytesAsBlobs() {
+        uniedit::ResultsModel model([](ue_event) { return UE_OK; });
+        uniedit::ResultsState state;
+        QCOMPARE(uniedit::decodeResultsState(metadata(5, 1), state), UE_OK);
+        QCOMPARE(model.applyState(state), UE_OK);
+        const auto text = QByteArray("a\0", 2) + QByteArray::fromHex("eda080e282ac") + "ERROR";
+        QCOMPARE(model.applyPage(rowPage(5, text, {{3, 4}, {5, 13}})), UE_OK);
+        QCOMPARE(model.data(model.index(0, 2)).toString(), QString::fromUtf8("aNULxEDxA0x80€ERROR"));
+        QCOMPARE(model.blobs(model.index(0, 2)), (QList<QPair<int, int>>{{1, 4}, {4, 7}, {7, 10}, {10, 13}}));
+        QCOMPARE(model.highlights(model.index(0, 2)), (QList<QPair<int, int>>{{7, 10}, {13, 19}}));
+        QCOMPARE(model.applyPage(rowPage(5, text, {{6, 8}})), UE_INVALID);
+        QCOMPARE(model.highlights(model.index(0, 2)), (QList<QPair<int, int>>{{7, 10}, {13, 19}}));
+        QWidget owner;
+        uniedit::ResultsPanel panel([](ue_event) { return UE_OK; }, &owner);
+        QCOMPARE(panel.applyState(metadata(6, 1)), UE_OK);
+        QCOMPARE(panel.applyPage(rowPage(6, text, {{3, 4}})), UE_OK);
+        panel.setFloating(true); panel.resize(900, 300); panel.show();
+        QTest::qWait(30);
+        QVERIFY(!panel.grab().isNull());
     }
     /** Ни миллион строк, ни перебор страниц не создают массив всего набора. */
     void previewCacheIsBounded() {

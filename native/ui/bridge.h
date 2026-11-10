@@ -44,7 +44,7 @@ typedef enum ue_command_kind {
     UE_CMD_BARRIER = 1, /**< проверяет round-trip очереди; не изменяет документ. */
     UE_CMD_CREATE_EDITOR = 2, /**< создаёт управляемую Scintilla проекцию после допуска памяти. */
     UE_CMD_BEGIN_PROJECTION = 3, /**< готовит новый Full/Windowed draft, сохраняя прежний видимый кадр. */
-    UE_CMD_APPEND_PROJECTION = 4, /**< добавляет очередную проверенную UTF-8 порцию в projection draft. */
+    UE_CMD_APPEND_PROJECTION = 4, /**< добавляет очередную порцию байтов проекции в projection draft; недопустимые байты Scintilla показывает блоками xHH. */
     UE_CMD_FINISH_PROJECTION = 5, /**< завершает и публикует полный проверенный draft проекции. */
     UE_CMD_SET_SELECTION = 6, /**< устанавливает локальные UTF-8 anchor/caret без текстовой правки. */
     UE_CMD_RETAIN_VIEW = 7, /**< удерживает дополнительную ссылку на native view. */

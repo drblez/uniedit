@@ -161,6 +161,45 @@ func TestFollowUTF16EveryByteBoundary(t *testing.T) {
 	}
 }
 
+// TestFollowShowsInvalidUnitsImmediately проверяет, что недопустимые байты
+// выдаются сразу, а корректный незавершённый символ, старший суррогат и нечётный
+// байт UTF-16 ждут дописывания.
+func TestFollowShowsInvalidUnitsImmediately(t *testing.T) {
+	for _, test := range []struct {
+		format  document.Format
+		parts   [][]byte
+		emitted []string
+		pending []uint8
+	}{
+		{
+			document.Format{Encoding: document.UTF8, InsertionEOL: document.LF},
+			[][]byte{{'A', 0xff}, {0xe2, 0x82}, {'B'}},
+			[]string{"A\xff", "", "\xe2\x82B"},
+			[]uint8{0, 2, 0},
+		},
+		{
+			document.Format{Encoding: document.UTF16LE, BOM: true, InsertionEOL: document.LF},
+			[][]byte{{0xff, 0xfe, 0, 0xd8}, {0x41, 0}, {0x42}, {0}, {0, 0xdc}},
+			[]string{"", "\xed\xa0\x80A", "", "B", "\xed\xb0\x80"},
+			[]uint8{2, 0, 1, 0, 0},
+		},
+	} {
+		input := newFollowInput()
+		f, err := NewFollow(followVersion(input.descriptor, 1), test.format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, part := range test.parts {
+			input.append(part)
+			var got []byte
+			update, err := f.Poll(t.Context(), input, func(data []byte) error { got = append(got, data...); return nil })
+			if err != nil || update.Kind != FollowAppend || string(got) != test.emitted[i] || update.PendingBytes != test.pending[i] {
+				t.Fatalf("%s порция %d: %x, pending %d: %v", test.format.Encoding, i, got, update.PendingBytes, err)
+			}
+		}
+	}
+}
+
 // TestFollowTruncateReplaceMissingAndReadFailure не смешивает поколения и не
 // считает ошибку чтения исчезновением пути; Rebind обязателен до новых bytes.
 func TestFollowTruncateReplaceMissingAndReadFailure(t *testing.T) {

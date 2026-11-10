@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
@@ -91,11 +90,13 @@ func (r *RootUTF8Reader) Read(data []byte) (int, error) {
 		r.first = 0
 		r.last = 0
 		err = r.decoder.Feed(r.ctx, r.raw[:count], r.offset == r.piece.Length, func(value DecodedRune) error {
-			n := utf8.RuneLen(value.Value)
+			// Длина и байты берутся из проекции: недопустимая единица выдаётся
+			// своими байтами, а не U+FFFD.
+			n := value.Len()
 			if n <= 0 || r.last > len(r.decoded)-n {
 				return document.ErrOverflow
 			}
-			r.last += utf8.EncodeRune(r.decoded[r.last:], value.Value)
+			r.last = len(value.AppendUTF8(r.decoded[:r.last]))
 			return nil
 		})
 		if r.offset == r.piece.Length {

@@ -85,8 +85,9 @@ func TestEditPayloadUnrepresentableMalformedAndSequenceAbortSeal(t *testing.T) {
 		want          error
 	}{
 		{"legacy", document.CP1251, []byte("😀"), 0, 4, ErrUnrepresentable},
-		{"malformed", document.UTF8, []byte{0xff}, 0, 1, ErrInvalidEncoding},
-		{"incomplete", document.UTF8, []byte{0xf0, 0x9f}, 0, 2, ErrInvalidEncoding},
+		{"lone invalid byte", document.UTF16LE, []byte{0xff}, 0, 1, ErrUnrepresentable},
+		{"incomplete triple", document.UTF16LE, []byte{0xed, 0xa0}, 0, 2, ErrUnrepresentable},
+		{"after odd byte", document.UTF16BE, []byte{0xe0, 0x81, 0x81, 'A'}, 0, 4, ErrUnrepresentable},
 		{"offset", document.UTF8, []byte("x"), 1, 1, document.ErrSequence},
 		{"length", document.UTF8, []byte("x"), 0, 2, document.ErrSequence},
 	} {
@@ -103,5 +104,30 @@ func TestEditPayloadUnrepresentableMalformedAndSequenceAbortSeal(t *testing.T) {
 				t.Fatal("ошибочный payload получил Seal", err)
 			}
 		})
+	}
+}
+
+// TestEditPayloadRestoresProjectionBytes проверяет, что вставка проекции с
+// недопустимыми единицами записывает их исходные байты без замены.
+func TestEditPayloadRestoresProjectionBytes(t *testing.T) {
+	for _, test := range []struct {
+		encoding   document.Encoding
+		projection []byte
+		raw        []byte
+	}{
+		{document.UTF8, []byte{'A', 0xff, 0xf0, 0x9f}, []byte{'A', 0xff, 0xf0, 0x9f}},
+		{document.UTF16LE, []byte("A\xed\xa0\x80\xe0\x81\x81"), []byte{0x41, 0, 0, 0xd8, 0x41}},
+		{document.UTF16BE, []byte("\xed\xbf\xbfA"), []byte{0xdf, 0xff, 0, 0x41}},
+		{document.CP1251, []byte("\x98Я"), []byte{0x98, 0xdf}},
+	} {
+		payload, backend, _ := payloadFixture(t, test.encoding)
+		for i, b := range test.projection {
+			if err := payload.Append(context.Background(), uint64(i), []byte{b}); err != nil {
+				t.Fatal(test.encoding, err)
+			}
+		}
+		if _, err := payload.Seal(context.Background(), uint64(len(test.projection))); err != nil || !bytes.Equal(backend.data, test.raw) {
+			t.Fatalf("%s: %x вместо %x: %v", test.encoding, backend.data, test.raw, err)
+		}
 	}
 }

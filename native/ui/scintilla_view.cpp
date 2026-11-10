@@ -261,6 +261,20 @@ class Editor final : public ScintillaEditBase {
             event->ignore();
             return;
         }
+        // ScintillaQt::StartDrag строит MIME выделения через fromUtf8, и недопустимые байты
+        // проекции дошли бы до вставки как U+FFFD. Перенос такого диапазона отклоняется
+        // целиком; проверка совпадает с utf8.Valid Go: суррогаты, избыточная длина и
+        // неполные последовательности недопустимы, несимволы допустимы.
+        if (event->source() == this) {
+            const auto start = send(SCI_GETSELECTIONSTART), end = send(SCI_GETSELECTIONEND);
+            const auto *bytes = reinterpret_cast<const char *>(
+                send(SCI_GETRANGEPOINTER, uptr_t(start), end - start));
+            if (!QUtf8StringView(bytes, end - start).isValidUtf8()) {
+                event->ignore();
+                QApplication::beep();
+                return;
+            }
+        }
         const auto point = event->position().toPoint();
         const auto position = send(SCI_POSITIONFROMPOINTCLOSE, uptr_t(point.x()), point.y());
         if (position < 0) {
@@ -347,37 +361,6 @@ class Editor final : public ScintillaEditBase {
     NativeEventSink sink_;
     std::unique_ptr<EditEvents> edits_;
 };
-
-/** feedUTF8 проверяет потоковый UTF-8 нового draft через границы chunks до атомарного swap. */
-bool feedUTF8(NativeDocument &document, const QByteArray &bytes) {
-    for (const auto ch : bytes) {
-        const auto b = uint8_t(ch);
-        if (document.utf8Remaining) {
-            if (b < document.utf8Low || b > document.utf8High)
-                return false;
-            --document.utf8Remaining;
-            document.utf8Low = 0x80;
-            document.utf8High = 0xbf;
-        } else if (b < 0x80) {
-        } else if (b >= 0xc2 && b <= 0xdf)
-            document.utf8Remaining = 1;
-        else if (b >= 0xe0 && b <= 0xef) {
-            document.utf8Remaining = 2;
-            if (b == 0xe0)
-                document.utf8Low = 0xa0;
-            if (b == 0xed)
-                document.utf8High = 0x9f;
-        } else if (b >= 0xf0 && b <= 0xf4) {
-            document.utf8Remaining = 3;
-            if (b == 0xf0)
-                document.utf8Low = 0x90;
-            if (b == 0xf4)
-                document.utf8High = 0x8f;
-        } else
-            return false;
-    }
-    return true;
-}
 } // namespace
 
 NativeController::NativeController(NativeEventChannel channel)
@@ -632,7 +615,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         if (document.pendingSeq)
             return UE_BUSY;
         // Невидимая Scintilla держит следующую Document. Старый текст и его
-        // scroll/selection остаются нетронутыми, включая malformed/отменённый draft.
+        // scroll/selection остаются нетронутыми, включая отменённый draft.
         auto draft = std::make_unique<ScintillaEditBase>(editor);
         draft->hide();
         draft->send(SCI_SETUNDOCOLLECTION, false);
@@ -648,9 +631,6 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
                            request.arg1};
         document.stagedMode = ue_projection(request.flags);
         document.loaded = 0;
-        document.utf8Remaining = 0;
-        document.utf8Low = 0x80;
-        document.utf8High = 0xbf;
         return UE_OK;
     }
     const auto &binding = document.loading ? document.staged : document.windowMap;
@@ -674,10 +654,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
             request.arg0 != document.loaded ||
             uint64_t(payload.size()) > document.staged.length - document.loaded)
             return UE_INVALID;
-        if (!feedUTF8(document, payload)) {
-            document.failedProjection = true;
-            return UE_INVALID;
-        }
+        // Порция — байты проекции без проверки UTF-8: Go выдаёт недопустимые единицы как
+        // есть, а Scintilla с SC_CP_UTF8 показывает их блоками xHH и шагает по ним побайтно.
         auto *draft = document.draftEditor.data();
         const auto result = guarded([&]() -> ue_status {
             draft->sends(SCI_ADDTEXT, uptr_t(payload.size()), payload.constData());
@@ -693,8 +671,10 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     }
     if (request.kind == UE_CMD_FINISH_PROJECTION ||
         request.kind == UE_CMD_FINISH_PROJECTION_STATE) {
+        // Незавершённая последовательность в конце проекции — тоже недопустимые байты,
+        // поэтому готовность определяется только полной длиной.
         if (!document.loading || document.failedProjection || !document.draftEditor ||
-            document.utf8Remaining || document.loaded != document.staged.length)
+            document.loaded != document.staged.length)
             return UE_INVALID;
         uint64_t anchor = 0, caret = 0, viewport = 0, xOffset = 0;
         if (request.kind == UE_CMD_FINISH_PROJECTION_STATE) {

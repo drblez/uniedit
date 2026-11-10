@@ -20,7 +20,7 @@ import (
 )
 
 // TestSearchScopeUsesRealWorkersAndPublishesOnlyDurableResults проверяет полный
-// путь app→каталог→семь strict codecs→matcher→result store→общий manifest.
+// путь app→каталог→семь codecs и двоичные файлы→matcher→result store→общий manifest.
 func TestSearchScopeUsesRealWorkersAndPublishesOnlyDurableResults(t *testing.T) {
 	for _, regexp := range []bool{false, true} {
 		name := "literal"
@@ -47,8 +47,13 @@ func TestSearchScopeUsesRealWorkersAndPublishesOnlyDurableResults(t *testing.T) 
 				}
 				formats[path] = format
 			}
-			// UTF-32 не подменяется UTF-16: явный пропуск не мешает остальным файлам.
-			if err := os.WriteFile(filepath.Join(base, "unsupported"), []byte{0xff, 0xfe, 0, 0, 'E', 0, 0, 0}, 0600); err != nil {
+			// Префикс UTF-32 читается как UTF-16LE с BOM, а двоичный файл — как UTF-8
+			// с недопустимыми байтами: поиск идёт во всех файлах без пропусков.
+			if err := os.WriteFile(filepath.Join(base, "utf32-prefix"), []byte{0xff, 0xfe, 0, 0, 'E', 0, 0, 0}, 0600); err != nil {
+				t.Fatal(err)
+			}
+			const binaryLine = "\x00\xffERROR\xe2\x82"
+			if err := os.WriteFile(filepath.Join(base, "binary.bin"), []byte(binaryLine+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			request := search.SearchRequest{ID: 1, Pattern: "ERROR", CaseSensitive: true, Regexp: regexp, Scope: search.DirectoryScope, Directory: base, Recursive: true}
@@ -117,15 +122,15 @@ func TestSearchScopeUsesRealWorkersAndPublishesOnlyDurableResults(t *testing.T) 
 				return nil
 			}}
 			report, err := runner.Run(f.ctx)
-			if err != nil || report.Completeness != result.Incomplete || !report.State.Completed || report.State.Boundary.Rows != 14 || report.State.Boundary.Matches != 21 || report.State.Ledger.Sources != 7 || report.State.Ledger.Skips != 1 || published < 9 {
+			if err != nil || report.Completeness != result.Completed || !report.State.Completed || report.State.Boundary.Rows != 15 || report.State.Boundary.Matches != 22 || report.State.Ledger.Sources != 9 || report.State.Ledger.Skips != 0 || published < 9 {
 				t.Fatal(report, published, err)
 			}
 			rows, err := store.ReadPage(f.ctx, 0, 256)
-			if err != nil || len(rows) != 14 {
+			if err != nil || len(rows) != 15 {
 				t.Fatal(rows, err)
 			}
-			page, err := (app.ResultPageReader{Store: store, Ledger: ledger}).Page(f.ctx, qt.ResultsState{ID: 1, Generation: 1, Sequence: 1, Rows: 14, Matches: 21, Sources: 7, Skips: 1, Completeness: 5, Actuality: 1, Title: "Поиск"}, 0, 128)
-			if err != nil || binary.LittleEndian.Uint32(page[40:44]) != 14 {
+			page, err := (app.ResultPageReader{Store: store, Ledger: ledger}).Page(f.ctx, qt.ResultsState{ID: 1, Generation: 1, Sequence: 1, Rows: 15, Matches: 22, Sources: 9, Skips: 0, Completeness: 3, Actuality: 1, Title: "Поиск"}, 0, 128)
+			if err != nil || binary.LittleEndian.Uint32(page[40:44]) != 15 {
 				t.Fatal(len(page), err)
 			}
 			for i, row := range rows {
@@ -140,7 +145,12 @@ func TestSearchScopeUsesRealWorkersAndPublishesOnlyDurableResults(t *testing.T) 
 				if err = store.ReadPayload(f.ctx, row.PayloadRef, 0, row.PayloadRef.Length, func(part []byte) error { text += string(part); return nil }); err != nil {
 					t.Fatal(err)
 				}
-				if row.SourceLine == 1 && text != "ERROR ERROR" || row.SourceLine == 3 && text != "ERROR" {
+				// Payload двоичной строки — байты проекции без замены на U+FFFD.
+				if filepath.Base(record.Target.Path) == "binary.bin" {
+					if text != binaryLine {
+						t.Fatalf("%x", text)
+					}
+				} else if row.SourceLine == 1 && text != "ERROR ERROR" || row.SourceLine == 3 && text != "ERROR" {
 					t.Fatal(text)
 				}
 				count := uint64(0)

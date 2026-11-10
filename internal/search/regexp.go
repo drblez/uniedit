@@ -88,9 +88,9 @@ func (m *Matcher) scanRegexp(ctx context.Context, text []byte, gate ComputeGate,
 		return ErrInvalid
 	}
 	defer release()
-	if err = validLineUTF8(ctx, text); err != nil {
-		return err
-	}
+	// Строка — проекция и может содержать недопустимые байты: Go regexp
+	// сопоставляет каждый из них как отдельный символ, границы совпадения внутри
+	// тройки UTF-16 привязывает LineMapper.
 	var matches [][]int
 	err = gate.RunRegexp(ctx, func() error {
 		matches = m.expression.FindAllSubmatchIndex(text, -1)
@@ -133,24 +133,4 @@ func regexpWordBoundary(text []byte, start, end int) bool {
 		}
 	}
 	return true
-}
-
-// validLineUTF8 проверяет вход порциями ≤64 КиБ с границами полных символов.
-func validLineUTF8(ctx context.Context, text []byte) error {
-	for len(text) > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n := min(len(text), 64<<10)
-		if n < len(text) {
-			for n > 0 && !utf8.RuneStart(text[n]) {
-				n--
-			}
-		}
-		if n == 0 || !utf8.Valid(text[:n]) {
-			return ErrInvalid
-		}
-		text = text[n:]
-	}
-	return ctx.Err()
 }

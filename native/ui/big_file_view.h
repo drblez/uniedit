@@ -9,8 +9,10 @@
 #include <vector>
 
 namespace uniedit {
-/** BigFileView рисует только bounded readonly UTF-8 страницу; raw provenance
- * и глобальные координаты принадлежат Go. Старый кадр живёт до полного Finish. */
+/** BigFileView рисует только bounded readonly страницу байтов проекции UTF-8, в том
+ * числе недопустимых: их и управляющие символы показывает byte_display блоками, а
+ * границы единиц следуют правилам Go. Raw provenance и глобальные координаты
+ * принадлежат Go. Старый кадр живёт до полного Finish. */
 class BigFileView final : public QAbstractScrollArea {
   public:
 /** @param sink Bounded очередь действий/selection; UE_OK принимает owned payload. */
@@ -31,7 +33,8 @@ class BigFileView final : public QAbstractScrollArea {
     ue_status finishPage();
     /** Выделяет диапазон текущей страницы без изменения текста.
      * @param start Начальный UTF-8 byte offset, включая нулевой диапазон.
-     * @param end Конечный UTF-8 byte offset; обе границы должны быть целыми символами.
+     * @param end Конечный UTF-8 byte offset; обе границы — границы единиц по правилам Go
+     * (недопустимый байт — отдельная единица).
      * @return UE_OK либо UE_BUSY/UE_INVALID; ошибочный запрос сохраняет выделение. */
     ue_status setSelection(uint64_t start, uint64_t end);
     /** Устанавливает общую палитру и очищает прежние роли.

@@ -76,17 +76,14 @@ type ViewportPage struct {
 	More             bool
 }
 
-// rawRuneBytes получает точную исходную byte длину Unicode scalar выбранной encoding.
-func rawRuneBytes(r rune, encoding document.Encoding) (uint64, error) {
-	return source.EncodedRuneBytes(encoding, r)
-}
-
-// rawTextBytes checked-арифметикой считает raw длину UTF-8 text в source encoding.
+// rawTextBytes checked-арифметикой считает raw длину проекции text в source
+// encoding. Ширина берётся по единицам source.NextUnit, потому что недопустимая
+// единица (байт UTF-8 или legacy, тройка UTF-16) занимает в источнике не столько
+// байтов, сколько символ U+FFFD.
 func rawTextBytes(text []byte, encoding document.Encoding) (uint64, error) {
 	var size uint64
 	for len(text) > 0 {
-		r, n := utf8.DecodeRune(text)
-		value, err := rawRuneBytes(r, encoding)
+		n, value, err := source.NextUnit(encoding, text, true)
 		if err != nil {
 			return 0, err
 		}
@@ -99,10 +96,12 @@ func rawTextBytes(text []byte, encoding document.Encoding) (uint64, error) {
 	return size, nil
 }
 
-// validate проверяет UTF-8/лимит, source Range/Encoding/исходную строку и
-// полный EOL лишь в конце фрагмента; synthetic источник не выдумывается.
+// validate проверяет лимит, source Range/Encoding/исходную строку и полный EOL
+// лишь в конце фрагмента; synthetic источник не выдумывается. Text — проекция
+// и может содержать недопустимые в UTF-8 байты, поэтому его соответствие
+// исходным байтам проверяет rawTextBytes, а не utf8.Valid.
 func (f Fragment) validate(root document.RootID, limit uint32) error {
-	if len(f.Text) == 0 || len(f.Text) > int(limit) || !utf8.Valid(f.Text) || f.OriginalLine.Number.Validate() != nil || f.OriginalLine.Number.Known && f.OriginalLine.Number.Value == 0 {
+	if len(f.Text) == 0 || len(f.Text) > int(limit) || f.OriginalLine.Number.Validate() != nil || f.OriginalLine.Number.Known && f.OriginalLine.Number.Value == 0 {
 		return document.ErrInvalid
 	}
 	if f.Synthetic {
@@ -263,8 +262,13 @@ func (p *ViewportPage) Position(offset uint64, revision document.Revision, gener
 		return document.DocPosition{}, document.ErrInvalid
 	}
 	within := offset - segment.LocalStart
-	if within > uint64(len(fragment.Text)) || within < uint64(len(fragment.Text)) && !utf8.RuneStart(fragment.Text[within]) {
+	if within > uint64(len(fragment.Text)) {
 		return document.DocPosition{}, document.ErrInvalid
+	}
+	// Позиция внутри единицы проекции (символа или тройки UTF-16, которую native
+	// адресует побайтно) не имеет raw-координаты; вызывающий привязывает её сам.
+	if source.UnitBoundary(fragment.Encoding, fragment.Text, int(within)) != int(within) {
+		return document.DocPosition{}, source.ErrInvalidEncoding
 	}
 	raw, err := rawTextBytes(fragment.Text[:within], fragment.Encoding)
 	if err != nil {

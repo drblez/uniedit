@@ -357,11 +357,16 @@ func (o *desktopOwner) selectBrowse(ctx context.Context, r *desktopRecord, job d
 	if r.page == nil || job.view != r.handle || job.revision != r.revision || job.generation != r.generation {
 		return document.ErrStale
 	}
-	target, err := r.page.Position(uint64(uint32(job.arg)), document.Revision(r.revision), r.generation)
+	// BigFileView не знает кодировку и делит тройку UTF-16 на три единицы, поэтому
+	// позиция внутри неё привязывается к началу единицы.
+	position := func(offset uint64) (document.DocPosition, error) {
+		return r.page.Position(offset, document.Revision(r.revision), r.generation)
+	}
+	target, _, err := snapLocal(uint64(uint32(job.arg)), false, position)
 	if err != nil {
 		return err
 	}
-	viewport, err := r.page.Position((job.arg>>32)&0x7fffffff, document.Revision(r.revision), r.generation)
+	viewport, _, err := snapLocal((job.arg>>32)&0x7fffffff, false, position)
 	if err != nil {
 		return err
 	}
@@ -409,20 +414,23 @@ func (r *desktopRecord) browseCoordinates() (document.Count, document.Count) {
 			return line, document.Count{}
 		}
 		offset, column := fragment.Range.Start.Offset, uint64(1)
-		for _, scalar := range string(fragment.Text) {
+		// Шаг — единица проекции: недопустимая единица занимает свою raw-ширину
+		// и один столбец, а не ширину U+FFFD.
+		for text := fragment.Text; len(text) > 0; {
 			if offset == cursor.Offset {
 				return line, document.Count{Known: true, Value: column}
 			}
-			count, err := source.EncodedRuneBytes(fragment.Encoding, scalar)
+			size, count, err := source.NextUnit(fragment.Encoding, text, true)
 			if err != nil {
 				return line, document.Count{}
 			}
 			offset += count
-			if scalar == '\t' {
+			if text[0] == '\t' {
 				column += 4 - (column-1)%4
 			} else {
 				column++
 			}
+			text = text[size:]
 		}
 		if offset == cursor.Offset {
 			return line, document.Count{Known: true, Value: column}

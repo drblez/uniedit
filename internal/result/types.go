@@ -87,7 +87,8 @@ type ResultRow struct {
 	Version search.SearchVersion
 	// Range охватывает исходный текст строки без EOL.
 	Range document.DocRange
-	// PayloadRef адресует весь UTF-8 текст, не сокращённый экранный preview.
+	// PayloadRef адресует все байты проекции строки, включая недопустимые в UTF-8,
+	// а не сокращённый экранный preview.
 	PayloadRef PayloadRef
 	// MatchRangesRef содержит все диапазоны этой строки в порядке поиска.
 	MatchRangesRef RangesRef

@@ -118,6 +118,80 @@ func TestRootProvenanceStrictDecodedMapKeepsBaseAddAndMixedEOL(t *testing.T) {
 	}
 }
 
+// readRootProjection читает единицы span и собирает их проекцию, проверяя, что
+// RangeUTF8Offset каждой единицы равен длине проекции перед ней.
+func readRootProjection(t *testing.T, p *document.Provenance, span document.DocRange, resolver PieceResolver) ([]RootRune, []byte, error) {
+	t.Helper()
+	var units []RootRune
+	var text []byte
+	err := ReadRootRunes(context.Background(), p, span, resolver, func(value RootRune) error {
+		if value.RangeUTF8Offset != uint64(len(text)) {
+			t.Fatal("RangeUTF8Offset не по длине проекции", value, len(text))
+		}
+		units = append(units, value)
+		text = value.AppendUTF8(text)
+		return nil
+	})
+	return units, text, err
+}
+
+// checkRootBoundaries проверяет, что пустой диапазон в каждом raw offset куска 1
+// принимается как граница единицы.
+func checkRootBoundaries(t *testing.T, encoding document.Encoding, p *document.Provenance, root document.RootID, resolver PieceResolver, offsets []uint64) {
+	t.Helper()
+	for _, offset := range offsets {
+		position := document.DocPosition{RootID: root, PieceID: 1, Offset: offset}
+		if err := ReadRootRunes(context.Background(), p, document.DocRange{Start: position, End: position}, resolver, func(RootRune) error { return nil }); err != nil {
+			t.Fatal("граница рядом с недопустимой единицей отклонена", encoding, offset, err)
+		}
+	}
+}
+
+// TestRootRuneReaderProjectsInvalidUnits проверяет, что недопустимые единицы
+// выдаются с точными raw Range и длиной проекции, а позиции рядом с ними — границы.
+func TestRootRuneReaderProjectsInvalidUnits(t *testing.T) {
+	for _, test := range []struct {
+		encoding   document.Encoding
+		projection string
+		units      []uint8
+		raw        []uint64
+	}{
+		{document.UTF8, "\xe2\x82A\xff", []uint8{1, 1, 0, 1}, []uint64{0, 1, 2, 3, 4}},
+		{document.UTF16LE, "A\xed\xa0\x80B\xed\xb0\x80", []uint8{0, 3, 0, 3}, []uint64{0, 2, 4, 6, 8}},
+		{document.UTF16BE, "\xed\xa0\xbd🙂", []uint8{3, 0}, []uint64{0, 2, 6}},
+		{document.CP1252, "\x81é", []uint8{1, 0}, []uint64{0, 1, 2}},
+	} {
+		snapshot, resolver := serializeFixture(t, test.encoding, test.projection, document.Format{})
+		err := snapshot.Use(context.Background(), func(root *document.Root, _ document.DocumentSnapshot) error {
+			p, err := document.NewProvenance(root)
+			if err != nil {
+				return err
+			}
+			span, err := p.WholeRange(context.Background())
+			if err != nil {
+				return err
+			}
+			units, text, err := readRootProjection(t, p, span, resolver)
+			if err != nil {
+				return err
+			}
+			if string(text) != test.projection || len(units) != len(test.units) {
+				t.Fatalf("%s: %x вместо %x", test.encoding, text, test.projection)
+			}
+			for i, value := range units {
+				if value.Invalid != test.units[i] || value.Range.Start.Offset != test.raw[i] || value.Range.End.Offset != test.raw[i+1] {
+					t.Fatal(test.encoding, i, value)
+				}
+			}
+			checkRootBoundaries(t, test.encoding, p, root.ID(), resolver, test.raw)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(test.encoding, err)
+		}
+	}
+}
+
 func TestRootRuneReaderRejectsEmptyRangeInsideEncodedCharacter(t *testing.T) {
 	for _, encoding := range []document.Encoding{document.UTF8, document.UTF16LE, document.UTF16BE} {
 		snapshot, resolver := serializeFixture(t, encoding, "🙂A", document.Format{})

@@ -112,8 +112,12 @@ func TestActionEditorOneDiskHistoryAndRejectedInputNeverCommits(t *testing.T) {
 			if err = editor.Replace(ctx, before.Revision-1, whole, 2, nil); !errors.Is(err, document.ErrStale) {
 				t.Fatal(err)
 			}
-			if err = editor.Replace(ctx, before.Revision, whole, 2, func(emit func([]byte) error) error { return emit([]byte{0xff}) }); err == nil {
-				t.Fatal("invalid UTF-8 committed")
+			// В UTF-8 байт FF — проекция недопустимого байта, которую Encoder
+			// сохраняет как есть; в остальных кодировках он не представим.
+			if encoding != document.UTF8 {
+				if err = editor.Replace(ctx, before.Revision, whole, 2, func(emit func([]byte) error) error { return emit([]byte{0xff}) }); err == nil {
+					t.Fatal("unrepresentable byte committed")
+				}
 			}
 			if doc.Snapshot() != before || editor.History.Reference() != head {
 				t.Fatal("rejected input changed model")

@@ -666,8 +666,18 @@ func desktopNotice(err error) string {
 		return "Исход сохранения не установлен. Журнал и участники сохранены для обследования; повторная публикация заблокирована."
 	case errors.Is(err, document.ErrReadOnly):
 		return "Действие недоступно в текущем режиме просмотра или только для чтения."
-	case errors.Is(err, source.ErrInvalidEncoding), errors.Is(err, source.ErrBOM):
-		return "Не удалось открыть: неверная или неподдерживаемая кодировка."
+	// Файл любой кодировки открывается, поэтому ошибки кодировки относятся не к
+	// открытию, а к конкретной операции и получают отдельные сообщения.
+	case errors.Is(err, errInsideUnit):
+		return "Правка внутри недопустимой единицы невозможна; выделите её целиком."
+	case errors.Is(err, errUTF16Tail):
+		return "Неполная единица UTF-16 может находиться только в конце документа."
+	case errors.Is(err, source.ErrBOM):
+		return "Файл не содержит BOM, требуемого выбранной кодировкой."
+	case errors.Is(err, source.ErrInvalidEncoding):
+		return "Диапазон содержит недопустимые байты; передать его как текст без потери байтов нельзя."
+	case errors.Is(err, source.ErrUnrepresentable):
+		return "Символ или недопустимый байт не представим в целевой кодировке; операция остановлена."
 	case errors.Is(err, source.ErrStaleSource):
 		return "Файл изменился во время открытия. Откройте его повторно."
 	case errors.Is(err, worker.ErrNoMemory), errors.Is(err, worker.ErrUnproven), errors.Is(err, worker.ErrStaleMemory):

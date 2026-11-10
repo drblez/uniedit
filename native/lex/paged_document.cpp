@@ -39,8 +39,76 @@ struct KeyHash {
         return std::hash<uint64_t>{}(key.page) ^ (size_t(key.stream) << 1);
     }
 };
+/** Маски результата utf8Classify, как UTF8MaskWidth/UTF8MaskInvalid
+ * в third_party/scintilla/src/UniConversion.h:75. */
+constexpr int utf8MaskWidth = 0x7, utf8MaskInvalid = 0x8;
+/** utf8BytesOfLead равна таблице UTF8BytesOfLead
+ * third_party/scintilla/src/UniConversion.cxx:310-327: C2-DF — 2, E0-EF — 3, F0-F4 — 4. */
+int utf8BytesOfLead(uint8_t lead) {
+    return lead >= 0xf5 ? 1 : lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc2 ? 2 : 1;
+}
+/** utf8IsTrailByte — UTF8IsTrailByte из third_party/scintilla/src/UniConversion.h:58. */
+bool utf8IsTrailByte(uint8_t ch) {
+    return ch >= 0x80 && ch < 0xc0;
+}
+/** utf8Classify — копия UTF8Classify из third_party/scintilla/src/UniConversion.cxx:339-408
+ * (Scintilla 5.6.9). Библиотека подсветки собирается без ядра Scintilla, а стили обязаны
+ * совпадать с эталонной Scintilla, поэтому классификация повторена дословно.
+ * @return Ширина первого символа и utf8MaskInvalid для недопустимой последовательности;
+ * несимволы *FFFE, *FFFF и FDD0..FDEF недопустимы с шириной 3 или 4. */
+int utf8Classify(const unsigned char *us, size_t len) noexcept {
+    if (us[0] < 0x80)
+        return 1;
+    const size_t byteCount = size_t(utf8BytesOfLead(us[0]));
+    if (byteCount == 1 || byteCount > len)
+        return utf8MaskInvalid | 1;
+    if (!utf8IsTrailByte(us[1]))
+        return utf8MaskInvalid | 1;
+    switch (byteCount) {
+    case 2:
+        return 2;
+    case 3:
+        if (utf8IsTrailByte(us[2])) {
+            // Избыточная длина.
+            if ((*us == 0xe0) && ((us[1] & 0xe0) == 0x80))
+                return utf8MaskInvalid | 1;
+            // Суррогат.
+            if ((*us == 0xed) && ((us[1] & 0xe0) == 0xa0))
+                return utf8MaskInvalid | 1;
+            // Несимвол U+FFFE.
+            if ((*us == 0xef) && (us[1] == 0xbf) && (us[2] == 0xbe))
+                return utf8MaskInvalid | 3;
+            // Несимвол U+FFFF.
+            if ((*us == 0xef) && (us[1] == 0xbf) && (us[2] == 0xbf))
+                return utf8MaskInvalid | 3;
+            // Несимволы U+FDD0..U+FDEF.
+            if ((*us == 0xef) && (us[1] == 0xb7) &&
+                (((us[2] & 0xf0) == 0x90) || ((us[2] & 0xf0) == 0xa0)))
+                return utf8MaskInvalid | 3;
+            return 3;
+        }
+        break;
+    default:
+        if (utf8IsTrailByte(us[2]) && utf8IsTrailByte(us[3])) {
+            // Несимволы *FFFE и *FFFF.
+            if (((us[1] & 0xf) == 0xf) && (us[2] == 0xbf) && ((us[3] == 0xbe) || (us[3] == 0xbf)))
+                return utf8MaskInvalid | 4;
+            if (*us == 0xf4) {
+                // Значение больше U+10FFFF.
+                if (us[1] > 0x8f)
+                    return utf8MaskInvalid | 1;
+            } else if ((*us == 0xf0) && ((us[1] & 0xf0) == 0x80)) {
+                // Избыточная длина.
+                return utf8MaskInvalid | 1;
+            }
+            return 4;
+        }
+        break;
+    }
+    return utf8MaskInvalid | 1;
+}
 } // namespace
-/** State сериализует один полный lexer pass; shared cache, sizes, work и UTF-8/CRLF carry ограничены бюджетом.
+/** State сериализует один полный lexer pass; shared cache, sizes, work и CRLF carry ограничены бюджетом.
  * length/budget/capacity/styled/scanOffset/lines задают границы и прогресс;
  * statistics/failure сохраняют реальные счётчики и первый отказ. */
 struct PagedDocument::State {
@@ -60,7 +128,6 @@ struct PagedDocument::State {
     CacheStats statistics;
     ue_lex_status failure = UE_LEX_OK;
     bool pendingCR = false, indexed = false, dummy = false, changed = false;
-    uint32_t utf8Remaining = 0, utf8Value = 0, utf8Minimum = 0;
     uint64_t changedStart = 0, changedEnd = 0;
 /** State проверяет бюджет/Sci_Position и резервирует cache buckets до начала прохода. */
     State(PagedIO &backend, uint64_t bytes, uint64_t cacheBytes, uint32_t page)
@@ -210,6 +277,28 @@ struct PagedDocument::State {
         read(UE_LEX_SOURCE, offset, &result, 1);
         return result;
     }
+/** charBytes читает символ, начинающийся в at, длиной по ведущему байту; за концом
+ * текста — нули, как CellBuffer::UCharAt Scintilla. @return Число байтов по ведущему. */
+    int charBytes(uint64_t at, std::array<uint8_t, 4> &bytes) {
+        bytes = {byte(at), 0, 0, 0};
+        const int width = utf8BytesOfLead(bytes[0]);
+        for (int index = 1; index < width && at + uint64_t(index) < length; ++index)
+            bytes[size_t(index)] = byte(at + uint64_t(index));
+        return width;
+    }
+/** inGoodUTF8 повторяет Document::InGoodUTF8 (third_party/scintilla/src/Document.cxx:802-826):
+ * находится ли байт продолжения pos внутри корректного символа, начало которого — start. */
+    bool inGoodUTF8(uint64_t pos, uint64_t &start) {
+        uint64_t trail = pos;
+        while (trail > 0 && pos - trail < 4 && utf8IsTrailByte(byte(trail - 1)))
+            --trail;
+        start = trail > 0 ? trail - 1 : trail;
+        std::array<uint8_t, 4> bytes{};
+        const int width = charBytes(start, bytes);
+        if (width == 1 || pos - start > uint64_t(width - 1))
+            return false;
+        return !(utf8Classify(bytes.data(), size_t(width)) & utf8MaskInvalid);
+    }
 /** appendLine дописывает начало строки на диск и инициализирует state/fold без RAM массива. */
     void appendLine(uint64_t start) {
         if (lines >= uint64_t(std::numeric_limits<int64_t>::max()) / 8)
@@ -222,10 +311,9 @@ struct PagedDocument::State {
         word(UE_LEX_STATES, index, 0, 4);
         word(UE_LEX_FOLDS, index, 0x400, 4);
     }
-/** finishIndex завершает pending CR и UTF-8, добавляя отдельную dummy state/fold запись. */
+/** finishIndex завершает pending CR, добавляя отдельную dummy state/fold запись.
+ * Незавершённая последовательность UTF-8 в конце — недопустимые байты, как в Scintilla. */
     void finishIndex() {
-        if (utf8Remaining)
-            fail(UE_LEX_INVALID);
         if (pendingCR) {
             appendLine(length);
             pendingCR = false;
@@ -239,7 +327,9 @@ struct PagedDocument::State {
             dummy = true;
         }
     }
-/** scan лениво индексирует до требуемой строки/позиции, проверяя UTF-8 и сливая CRLF через границы страниц. */
+/** scan лениво индексирует до требуемой строки/позиции, сливая CRLF через границы страниц.
+ * Байты не проверяются на UTF-8: проекция может содержать недопустимые байты, а строки
+ * Scintilla делят только CR и LF. */
     void scan(uint64_t position, uint64_t wantedLine, bool needLine) {
         check();
         while (!indexed && (needLine ? lines <= wantedLine : scanOffset <= position)) {
@@ -252,28 +342,6 @@ struct PagedDocument::State {
             for (uint32_t index = 0; index < count; ++index) {
                 const auto ch = work[index];
                 const auto at = scanOffset++;
-                if (utf8Remaining) {
-                    if ((ch & 0xc0) != 0x80)
-                        fail(UE_LEX_INVALID);
-                    utf8Value = (utf8Value << 6) | (ch & 0x3f);
-                    if (!--utf8Remaining &&
-                        (utf8Value < utf8Minimum || (utf8Value >= 0xd800 && utf8Value <= 0xdfff) ||
-                         utf8Value > 0x10ffff))
-                        fail(UE_LEX_INVALID);
-                } else if (ch >= 0xc2 && ch <= 0xdf) {
-                    utf8Remaining = 1;
-                    utf8Value = ch & 0x1f;
-                    utf8Minimum = 0x80;
-                } else if (ch >= 0xe0 && ch <= 0xef) {
-                    utf8Remaining = 2;
-                    utf8Value = ch & 0x0f;
-                    utf8Minimum = 0x800;
-                } else if (ch >= 0xf0 && ch <= 0xf4) {
-                    utf8Remaining = 3;
-                    utf8Value = ch & 7;
-                    utf8Minimum = 0x10000;
-                } else if (ch >= 0x80)
-                    fail(UE_LEX_INVALID);
                 if (pendingCR) {
                     pendingCR = false;
                     if (ch == '\n') {
@@ -475,18 +543,16 @@ Sci_Position SCI_METHOD PagedDocument::GetRelativePosition(Sci_Position start, S
     if (start < 0 || uint64_t(start) > state_->length)
         return -1;
     auto position = start;
+    // Шаг назад повторяет Document::NextPosition(pos, -1) (Document.cxx:921-934): байт
+    // продолжения вне корректного символа — отдельная позиция, как недопустимый байт.
     while (offset < 0) {
         if (position <= 0)
             return -1;
         --position;
-        int trails = 0;
-        while (position > 0 && (state_->byte(uint64_t(position)) & 0xc0) == 0x80) {
-            if (++trails > 3)
-                state_->fail(UE_LEX_INVALID);
-            --position;
-        }
-        Sci_Position width = 0;
-        GetCharacterAndWidth(position, &width);
+        uint64_t character = 0;
+        if (utf8IsTrailByte(state_->byte(uint64_t(position))) &&
+            state_->inGoodUTF8(uint64_t(position), character))
+            position = Sci_Position(character);
         ++offset;
     }
     while (offset > 0) {
@@ -505,34 +571,26 @@ int SCI_METHOD PagedDocument::GetCharacterAndWidth(Sci_Position position, Sci_Po
             *width = 1;
         return 0;
     }
-    const auto at = uint64_t(position);
-    const auto lead = state_->byte(at);
-    uint32_t value = lead;
-    uint32_t size = 1;
-    if (lead >= 0xc2 && lead <= 0xdf) {
-        size = 2;
-        value = lead & 0x1f;
-    } else if (lead >= 0xe0 && lead <= 0xef) {
-        size = 3;
-        value = lead & 0x0f;
-    } else if (lead >= 0xf0 && lead <= 0xf4) {
-        size = 4;
-        value = lead & 7;
-    } else if (lead >= 0x80)
-        state_->fail(UE_LEX_INVALID);
-    if (size > state_->length - at)
-        state_->fail(UE_LEX_INVALID);
-    for (uint32_t index = 1; index < size; ++index) {
-        const auto next = state_->byte(at + index);
-        if ((next & 0xc0) != 0x80)
-            state_->fail(UE_LEX_INVALID);
-        value = (value << 6) | (next & 0x3f);
+    // Повторяет Document::GetCharacterAndWidth (Document.cxx:1085-1118): недопустимая
+    // последовательность — одиночный байт со значением 0xDC80 + ведущий байт, поэтому
+    // лексер видит те же символы и ширины, что и в эталонной Scintilla.
+    std::array<uint8_t, 4> bytes{};
+    const int size = state_->charBytes(uint64_t(position), bytes);
+    const auto lead = bytes[0];
+    int value = lead, bytesInCharacter = 1;
+    if (lead >= 0x80) {
+        const int status = utf8Classify(bytes.data(), size_t(size));
+        if (status & utf8MaskInvalid)
+            value = 0xdc80 + lead;
+        else {
+            bytesInCharacter = status & utf8MaskWidth;
+            value = lead & (0xff >> (bytesInCharacter + 1));
+            for (int index = 1; index < bytesInCharacter; ++index)
+                value = (value << 6) | (bytes[size_t(index)] & 0x3f);
+        }
     }
-    if ((size == 2 && value < 0x80) || (size == 3 && value < 0x800) || (size == 4 && value < 0x10000) ||
-        (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff)
-        state_->fail(UE_LEX_INVALID);
     if (width)
-        *width = Sci_Position(size);
-    return int(value);
+        *width = Sci_Position(bytesInCharacter);
+    return value;
 }
 } // namespace uniedit::lex

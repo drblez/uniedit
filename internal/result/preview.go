@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"unicode/utf8"
+
+	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
 // PreviewBytes ограничивает только экранный фрагмент, не исходную строку/совпадения.
@@ -17,7 +20,9 @@ type PreviewHighlight struct {
 
 // Preview содержит только ограниченный экранный фрагмент immutable ResultRow.
 type Preview struct {
-	// Text — корректный UTF-8 без разорванной последней кодовой точки.
+	// Text — байты проекции строки без замены недопустимых байтов на U+FFFD:
+	// native-часть показывает их блоками xHH. Фрагмент заканчивается на границе
+	// единицы проекции UTF-8, поэтому корректная последовательность не разорвана.
 	Text []byte
 	// Truncated явно сообщает наличие текста за пределами фрагмента.
 	Truncated bool
@@ -31,19 +36,16 @@ type Preview struct {
 func (s *Store) ReadPreview(ctx context.Context, row ResultRow) (Preview, error) {
 	var preview Preview
 	count := min(row.PayloadRef.Length, uint64(PreviewBytes))
-	preview.Text = make([]byte, 0, int(count))
-	if err := s.ReadPayload(ctx, row.PayloadRef, 0, count, func(data []byte) error { preview.Text = append(preview.Text, data...); return nil }); err != nil {
+	// Payload — байты проекции и может содержать недопустимые байты, поэтому
+	// фрагмент режется по UnitBoundary, а не по utf8.Valid. До 3 байтов после
+	// предела читаются, чтобы корректная последовательность, разорванная пределом,
+	// отрезалась целиком, а не показывалась как недопустимые байты.
+	read := min(row.PayloadRef.Length, count+utf8.UTFMax-1)
+	preview.Text = make([]byte, 0, int(read))
+	if err := s.ReadPayload(ctx, row.PayloadRef, 0, read, func(data []byte) error { preview.Text = append(preview.Text, data...); return nil }); err != nil {
 		return Preview{}, err
 	}
-	// При чтении префикса разрешено отрезать только незавершённую последнюю rune.
-	if count < row.PayloadRef.Length {
-		for n := 0; !utf8.Valid(preview.Text) && n < 3 && len(preview.Text) > 0; n++ {
-			preview.Text = preview.Text[:len(preview.Text)-1]
-		}
-	}
-	if !utf8.Valid(preview.Text) {
-		return Preview{}, ErrCorrupt
-	}
+	preview.Text = preview.Text[:source.UnitBoundary(document.UTF8, preview.Text, int(count))]
 	preview.Truncated = uint64(len(preview.Text)) < row.PayloadRef.Length
 	maxHighlights := utf8.RuneCount(preview.Text) + 1
 	end := errors.New("граница экранного фрагмента")

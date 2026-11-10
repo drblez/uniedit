@@ -11,6 +11,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/search"
 	"git.drblez.ru/drblez/uniedit/internal/session"
+	"git.drblez.ru/drblez/uniedit/internal/source"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
@@ -23,8 +24,9 @@ type RegexpLineScanner interface {
 	ScanCaptures(ctx context.Context, line search.PreparedLine, emit func(search.LineMatch) error) error
 }
 
-// streamReplacementRange читает полный UTF-8 range строки, сохраняя границы rune.
-func streamReplacementRange(ctx context.Context, line search.PreparedLine, first, last uint64, buffer []byte, emit func([]byte) error) error {
+// streamReplacementRange читает полный range проекции строки, сохраняя границы
+// единиц проекции в encoding корня.
+func streamReplacementRange(ctx context.Context, encoding document.Encoding, line search.PreparedLine, first, last uint64, buffer []byte, emit func([]byte) error) error {
 	if first > last || last > line.Bytes {
 		return search.ErrInvalid
 	}
@@ -44,18 +46,13 @@ func streamReplacementRange(ctx context.Context, line search.PreparedLine, first
 			return io.ErrUnexpectedEOF
 		}
 		end := min(n, 64<<10)
+		// Порция могла закончиться посреди единицы проекции. Отступаем к её началу
+		// не дальше 3 байтов и прочитаем её целиком следующей порцией. Проекция
+		// может содержать недопустимые байты, поэтому ни поиск начала руны, ни
+		// utf8.Valid здесь не применимы: на серии байтов продолжения первый не
+		// находит начала, второй отвергает корректный вход.
 		if uint64(end) < last-first {
-			for end > 0 && !utf8.RuneStart(buffer[end]) {
-				end--
-			}
-			if end <= 0 {
-				return search.ErrInvalid
-			}
-		}
-		// ReadAt мог закончиться посреди rune. Отступаем к её началу и прочитаем
-		// её целиком следующей порцией; emit/encoder никогда не получают хвост UTF-8.
-		if !utf8.Valid(buffer[:end]) {
-			return search.ErrInvalid
+			end = source.UnitBoundary(encoding, buffer[:n], end)
 		}
 		if err = emit(buffer[:end]); err != nil {
 			return err
@@ -101,7 +98,7 @@ func (e *Editor) ReplaceRegexp(ctx context.Context, expected document.Revision, 
 		// capture: частый короткий шаблон не создаёт гигабайты мусора для GC.
 		buffer := make([]byte, int(min(line.Bytes, (64<<10)+utf8.UTFMax)))
 		copyRange := func(first, last uint64) error {
-			return streamReplacementRange(ctx, line, first, last, buffer, func(data []byte) error { return prepared.appendExact(ctx, data) })
+			return streamReplacementRange(ctx, e.Root.Format().Encoding, line, first, last, buffer, func(data []byte) error { return prepared.appendExact(ctx, data) })
 		}
 		if err := scanner.ScanCaptures(ctx, line, func(hit search.LineMatch) error {
 			if hit.Match.Start < consumed || hit.Match.End < hit.Match.Start || hit.Match.End > line.Bytes || len(hit.Captures) == 0 || hit.Captures[0].Start < 0 || uint64(hit.Captures[0].Start) != hit.Match.Start || uint64(hit.Captures[0].End) != hit.Match.End {

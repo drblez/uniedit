@@ -65,6 +65,40 @@ func TestReadProjectionStartsAtUTF16CharacterBoundary(t *testing.T) {
 	}
 }
 
+// TestReadProjectionKeepsBinaryBytes строит страницу двоичных данных без замены
+// байтов: проекция UTF-8 совпадает с исходными байтами, тройки UTF-16 (одиночный
+// суррогат, нечётный последний байт) адресуют свои raw-диапазоны.
+func TestReadProjectionKeepsBinaryBytes(t *testing.T) {
+	for _, fixture := range []struct {
+		encoding   document.Encoding
+		raw        projectionBytes
+		projection string
+		positions  [][2]uint64
+	}{
+		{document.UTF8, projectionBytes{0, 0xff, 0x80, 0x80, 'x', 0x1b, '\n', 0xe2, 0x82}, "\x00\xff\x80\x80x\x1b\n\xe2\x82", [][2]uint64{{1, 1}, {2, 2}, {7, 7}, {8, 8}, {9, 9}}},
+		{document.UTF16LE, projectionBytes{0x41, 0, 0, 0xd8, '\n', 0, 0x41}, "A\xed\xa0\x80\n\xe0\x81\x81", [][2]uint64{{1, 2}, {4, 4}, {5, 6}, {8, 7}}},
+	} {
+		request := testRequest()
+		raw := RawProjection{PieceID: 1, Length: uint64(len(fixture.raw)), Encoding: fixture.encoding, OriginalLine: LineReference{Number: document.Count{Known: true, Value: 1}, Start: request.Start}}
+		page, err := ReadProjection(context.Background(), fixture.raw, request, raw, nil)
+		if err != nil {
+			t.Fatal(fixture.encoding, err)
+		}
+		var got []byte
+		for _, f := range page.Fragments {
+			got = append(got, f.Text...)
+		}
+		if string(got) != fixture.projection || page.More {
+			t.Fatalf("%s: %x", fixture.encoding, got)
+		}
+		for _, position := range fixture.positions {
+			if pos, err := page.Position(position[0], 2, 3); err != nil || pos.Offset != position[1] {
+				t.Fatal(fixture.encoding, position, pos, err)
+			}
+		}
+	}
+}
+
 func TestReadProjectionUTF16AddStoreHasNoRepeatedBOM(t *testing.T) {
 	for _, fixture := range []struct {
 		encoding document.Encoding

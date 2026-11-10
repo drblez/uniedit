@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/source"
@@ -183,9 +182,10 @@ func (d *lineDraft) flush(ctx context.Context) error {
 	return nil
 }
 
-// append добавляет одну полную кодовую точку, не разрезая UTF-8 при сбросе.
+// append добавляет одну полную единицу проекции, не разрезая её при сбросе.
+// Недопустимая единица добавляется своими байтами проекции, а не U+FFFD.
 func (d *lineDraft) append(ctx context.Context, value source.DecodedRune) error {
-	n := utf8.RuneLen(value.Value)
+	n := value.Len()
 	if len(d.buffer)+n > cap(d.buffer) {
 		if err := d.flush(ctx); err != nil {
 			return err
@@ -194,7 +194,7 @@ func (d *lineDraft) append(ctx context.Context, value source.DecodedRune) error 
 	if d.line.Bytes > math.MaxUint64-uint64(n) {
 		return source.ErrNaturalLimit
 	}
-	d.buffer = utf8.AppendRune(d.buffer, value.Value)
+	d.buffer = value.AppendUTF8(d.buffer)
 	d.line.Bytes += uint64(n)
 	d.line.RawEnd = value.RawEnd
 	return nil
@@ -399,7 +399,9 @@ func scanRootLines(ctx context.Context, root *document.Root, resolver source.Pie
 		if err != nil {
 			return err
 		}
-		decoded := source.DecodedRune{Value: value.Value, RawStart: raw, RawEnd: next, UTF8Offset: document.Count{Known: true, Value: utf8Offset}}
+		// Invalid/Unit переносятся, чтобы строка получила байты проекции
+		// недопустимой единицы, а не U+FFFD.
+		decoded := source.DecodedRune{Value: value.Value, Invalid: value.Invalid, Unit: value.Unit, RawStart: raw, RawEnd: next, UTF8Offset: document.Count{Known: true, Value: utf8Offset}}
 		raw = next
 		return parser.consume(decoded)
 	})

@@ -51,10 +51,11 @@ func word(r rune) bool {
 
 // Scan находит в том числе перекрывающиеся буквальные совпадения за O(n+m).
 // ctx проверяется при каждой порции и не реже 1024 символов. stream синхронно
-// передаёт произвольно нарезанные UTF-8 bytes через emit и прекращает работу при
-// его ошибке. request задаёт образец/границы, match получает исходные byte ranges;
-// данные callback не заимствуются после возврата. Возвращает ошибки контекста,
-// входного потока/UTF-8 либо match без подмены их успешным неполным результатом.
+// передаёт произвольно нарезанные байты проекции (UTF-8 с возможными
+// недопустимыми байтами) через emit и прекращает работу при его ошибке. request
+// задаёт образец/границы, match получает исходные byte ranges; данные callback
+// не заимствуются после возврата. Возвращает ошибки контекста, образца, входного
+// потока либо match без подмены их успешным неполным результатом.
 func Scan(ctx context.Context, stream func(func([]byte) error) error, request Request, match func(Match) error) error {
 	if ctx == nil || stream == nil || match == nil || request.Pattern == "" || !utf8.ValidString(request.Pattern) {
 		return ErrInvalid
@@ -133,6 +134,16 @@ func Scan(ctx context.Context, stream func(func([]byte) error) error, request Re
 		index++
 		return nil
 	}
+	// step передаёт consume первую единицу text. Недопустимый байт проекции
+	// передаётся значением -1 вне Unicode: он не совпадает ни с одним символом
+	// образца, включая U+FFFD, и не является составляющей слова.
+	step := func(text []byte) (int, error) {
+		r, n := utf8.DecodeRune(text)
+		if r == utf8.RuneError && n == 1 {
+			r = -1
+		}
+		return n, consume(r, n)
+	}
 	var inputError error
 	emit := func(data []byte) error {
 		if inputError != nil {
@@ -152,11 +163,8 @@ func Scan(ctx context.Context, stream func(func([]byte) error) error, request Re
 				if !utf8.FullRune(tail[:used]) {
 					break
 				}
-				r, n := utf8.DecodeRune(tail[:used])
-				if r == utf8.RuneError && n == 1 {
-					return fail(ErrInvalid)
-				}
-				if err := consume(r, n); err != nil {
+				n, err := step(tail[:used])
+				if err != nil {
 					return fail(err)
 				}
 				copy(tail[:], tail[n:used])
@@ -167,11 +175,8 @@ func Scan(ctx context.Context, stream func(func([]byte) error) error, request Re
 				used = copy(tail[:], data)
 				break
 			}
-			r, n := utf8.DecodeRune(data)
-			if r == utf8.RuneError && n == 1 {
-				return fail(ErrInvalid)
-			}
-			if err := consume(r, n); err != nil {
+			n, err := step(data)
+			if err != nil {
 				return fail(err)
 			}
 			data = data[n:]
@@ -185,8 +190,15 @@ func Scan(ctx context.Context, stream func(func([]byte) error) error, request Re
 	if inputError != nil {
 		return inputError
 	}
-	if used != 0 {
-		return ErrInvalid
+	// Незавершённая последовательность в конце потока — недопустимые байты,
+	// они выдаются теми же единицами, что и внутри потока.
+	for used != 0 {
+		n, err := step(tail[:used])
+		if err != nil {
+			return err
+		}
+		copy(tail[:], tail[n:used])
+		used -= n
 	}
 	if pending != nil {
 		return match(*pending)

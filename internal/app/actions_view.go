@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"math"
 
@@ -150,10 +151,20 @@ func (e *Editor) positionBeforeBoundary(ctx context.Context, offset uint64) (doc
 		if err != nil {
 			return document.DocPosition{}, err
 		}
-		if err = e.boundary(ctx, piece, position.Offset); err == nil {
-			return position, nil
-		} else if !errors.Is(err, source.ErrInvalidEncoding) && !errors.Is(err, document.ErrInvalid) {
+		err = e.boundary(ctx, piece, position.Offset)
+		if err != nil && !errors.Is(err, source.ErrInvalidEncoding) && !errors.Is(err, document.ErrInvalid) {
 			return document.DocPosition{}, err
+		}
+		// CheckPieceBoundary не видит единицу, разрезанную стыком кусков, поэтому
+		// с такого стыка позиция тоже отступает.
+		inside := false
+		if err == nil && (position.Offset == 0 || position.Offset == piece.Length) {
+			if inside, err = e.seamInside(ctx, offset); err != nil {
+				return document.DocPosition{}, err
+			}
+		}
+		if err == nil && !inside {
+			return position, nil
 		}
 		if offset == 0 {
 			break
@@ -161,6 +172,41 @@ func (e *Editor) positionBeforeBoundary(ctx context.Context, offset uint64) (doc
 		offset--
 	}
 	return document.DocPosition{}, source.ErrInvalidEncoding
+}
+
+// seamInside сообщает, что stored offset лежит внутри корректной единицы, части
+// которой после удаления оказались в соседних кусках: последовательности UTF-8
+// (куски E2|82 AC) или суррогатной пары UTF-16 (D800|DFFF). Окно не больше
+// 6 байтов читается через стык кусков.
+func (e *Editor) seamInside(ctx context.Context, offset uint64) (bool, error) {
+	encoding := e.Root.Format().Encoding
+	stored := e.Root.Stats().StoredBytes
+	var before, after uint64
+	switch encoding {
+	case document.UTF8:
+		before, after = min(3, offset), min(3, stored-offset)
+	case document.UTF16LE, document.UTF16BE:
+		if offset < 2 || stored-offset < 2 {
+			return false, nil
+		}
+		before, after = 2, 2
+	default:
+		return false, nil
+	}
+	var window [6]byte
+	data := window[:before+after]
+	if _, err := (source.RootRawReader{Root: e.Root, Resolver: e.Resolver()}).ReadAt(ctx, data, int64(offset-before)); err != nil {
+		return false, err
+	}
+	if encoding == document.UTF8 {
+		return source.UnitBoundary(document.UTF8, data, int(before)) != int(before), nil
+	}
+	var order binary.ByteOrder = binary.LittleEndian
+	if encoding == document.UTF16BE {
+		order = binary.BigEndian
+	}
+	high, low := order.Uint16(data[:2]), order.Uint16(data[2:])
+	return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff, nil
 }
 
 // viewAfterHistory сохраняет доступную логическую позицию после смены root;

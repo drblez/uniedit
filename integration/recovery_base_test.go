@@ -212,7 +212,10 @@ func TestRecoveryAutonomousBaseCopiesRawAndCountsWithoutIndex(t *testing.T) {
 	}
 }
 
-func TestRecoveryBaseRefusesSourceChangeMalformedAndSyncFailure(t *testing.T) {
+// TestRecoveryBaseRefusesSourceChangeAndSyncFailure отвергает изменённый источник
+// и отказ Sync. Неполная последовательность UTF-8 базу не отвергает: декодер
+// выдаёт её недопустимыми байтами проекции, а raw база совпадает с источником.
+func TestRecoveryBaseRefusesSourceChangeAndSyncFailure(t *testing.T) {
 	for _, test := range []struct {
 		name             string
 		raw              []byte
@@ -220,7 +223,7 @@ func TestRecoveryBaseRefusesSourceChangeMalformedAndSyncFailure(t *testing.T) {
 		want             error
 	}{
 		{"changed-same-metadata", []byte("A\nB"), true, false, source.ErrStaleSource},
-		{"malformed", []byte{0xf0, 0x9f}, false, false, source.ErrInvalidEncoding},
+		{"malformed", []byte{0xf0, 0x9f}, false, false, nil},
 		{"sync", []byte("A\nB"), false, true, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -236,6 +239,12 @@ func TestRecoveryBaseRefusesSourceChangeMalformedAndSyncFailure(t *testing.T) {
 			}
 			data.failSync = test.syncFail
 			prepared, err := session.PrepareBase(ctx, &baseInput{data: bytes.Clone(test.raw), change: test.change}, baseTestVersion(uint64(len(test.raw))), builder, 2, document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, nil)
+			if test.name == "malformed" {
+				if err != nil || prepared == nil || prepared.Store.Descriptor().Hash != sha256.Sum256(test.raw) || prepared.Root.Stats().StoredBytes != uint64(len(test.raw)) {
+					t.Fatal(prepared, err)
+				}
+				return
+			}
 			if err == nil || prepared != nil || test.want != nil && !errors.Is(err, test.want) {
 				t.Fatal(prepared, err)
 			}

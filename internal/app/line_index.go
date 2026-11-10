@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"math"
-	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/command"
 	"git.drblez.ru/drblez/uniedit/internal/document"
@@ -125,17 +124,24 @@ func (e *Editor) collectLineCoordinates(ctx context.Context, marks []command.Lin
 		if err != nil {
 			return err
 		}
-		nextUTF8, err := document.Add64(utf8Offset, uint64(utf8.RuneLen(value.Value)))
+		// Длина проекции единицы берётся из RootRune: недопустимая единица занимает
+		// 1 или 3 байта, а не длину U+FFFD.
+		nextUTF8, err := document.Add64(utf8Offset, uint64(value.Len()))
 		if err != nil {
 			return err
 		}
 		nextEncoded := encoded
 		if mutates {
-			width, err := source.EncodedRuneBytes(e.Root.Format().Encoding, value.Value)
-			if err != nil {
-				return err
+			// Encoder восстанавливает недопустимую единицу в исходные байты, поэтому
+			// её закодированная ширина равна raw-ширине.
+			encodedWidth := width
+			if value.Invalid == 0 {
+				encodedWidth, err = source.EncodedRuneBytes(e.Root.Format().Encoding, value.Value)
+				if err != nil {
+					return err
+				}
 			}
-			nextEncoded, err = document.Add64(encoded, width)
+			nextEncoded, err = document.Add64(encoded, encodedWidth)
 			if err != nil {
 				return err
 			}

@@ -110,9 +110,8 @@ func (o *desktopOwner) browseAction(ctx context.Context, r *desktopRecord, job d
 		if err := o.stopFollow(ctx, r); err != nil {
 			return event, err
 		}
-		if r.source.ReadableBytes.Known && r.source.ReadableBytes.Value < r.source.Source.Version.Size-uint64Preamble(r.source.Document.Snapshot().Format) {
-			return event, source.ErrInvalidEncoding
-		}
+		// Неполная единица в конце файла не препятствует Edit: база строится по
+		// всему файлу, а декодер выдаёт такой конец в проекции недопустимыми байтами.
 		if err := o.prepareRecord(ctx, r); err != nil {
 			return event, err
 		}

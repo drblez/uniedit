@@ -2,7 +2,14 @@
 #include "bridge.h"
 #include <QApplication>
 #include <QClipboard>
+#include <QDrag>
+#include <QDropEvent>
+#include <QFile>
 #include <QInputMethodEvent>
+#include <QMimeData>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QtEndian>
 #include <QtTest/QTest>
 #include <deque>
@@ -317,6 +324,85 @@ class EditEventsTest final : public QObject {
         QVERIFY(cursor <= surrounding.size());
         QVERIFY(anchor >= 0);
         QCOMPARE(query.value(Qt::ImCurrentSelection).toString(), QString::fromUtf8("я😀я😀"));
+    }
+    /** Внутренний перенос выделения с недопустимыми байтами отклоняется до proposal;
+     * перенос корректного выделения остаётся обычной вставкой. */
+    void internalDropOfInvalidBytesIsRejected() {
+        // QDropEvent::source() непуст только внутри QDrag::exec. QSimpleDrag платформы
+        // minimal выполняет exec во вложенном цикле событий; offscreen завершает exec
+        // сразу, а OLE Windows ждёт физическую кнопку мыши. Поэтому на остальных
+        // платформах эта функция выполняется в дочернем процессе на minimal; enable_fonts
+        // нужен ue_app_create для загрузки шрифтов приложения.
+        if (QGuiApplication::platformName() != QStringLiteral("minimal")) {
+            QTemporaryDir directory;
+            QVERIFY(directory.isValid());
+            const auto report = directory.filePath(QStringLiteral("drop.txt"));
+            QProcess child;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("minimal:enable_fonts"));
+            child.setProcessEnvironment(environment);
+            child.start(QCoreApplication::applicationFilePath(),
+                        {QStringLiteral("internalDropOfInvalidBytesIsRejected"), QStringLiteral("-o"),
+                         report + QStringLiteral(",txt")});
+            QVERIFY(child.waitForFinished(60000));
+            QFile output(report);
+            QVERIFY(output.open(QIODevice::ReadOnly));
+            QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+                     output.readAll().constData());
+            return;
+        }
+        ++generation_;
+        const auto text = QByteArray::fromHex("61ff") + "bcd";
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 11, text.size(), UE_WINDOWED).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, text).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
+        auto *widget = editor();
+        const QPointF target(widget->send(SCI_POINTXFROMPOSITION, 0, 4) + 1,
+                             widget->send(SCI_POINTYFROMPOSITION, 0, 4) + 1);
+        QCOMPARE(widget->send(SCI_POSITIONFROMPOINTCLOSE, uptr_t(target.x()), sptr_t(target.y())),
+                 sptr_t(4));
+        // Drop доставляется только виджету, принявшему DragEnter (QApplication::notify).
+        // -2 — DragEnter отклонён, -1 — drop не доставлен во время перетаскивания,
+        // 0 — drop отклонён, 1 — принят.
+        const auto internalDrop = [&] {
+            int result = -1;
+            QObject scope;
+            QTimer::singleShot(0, &scope, [&] {
+                QMimeData mime;
+                mime.setText(QStringLiteral("x"));
+                QDragEnterEvent enter(target.toPoint(), Qt::CopyAction | Qt::MoveAction, &mime,
+                                      Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(widget->viewport(), &enter);
+                result = -2;
+                if (enter.isAccepted()) {
+                    QDropEvent drop(target, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton,
+                                    Qt::NoModifier);
+                    QCoreApplication::sendEvent(widget->viewport(), &drop);
+                    result = drop.isAccepted() ? 1 : 0;
+                }
+                QDrag::cancel();
+            });
+            auto *drag = new QDrag(widget);
+            auto *data = new QMimeData;
+            data->setText(QStringLiteral("x"));
+            drag->setMimeData(data);
+            drag->exec(Qt::CopyAction | Qt::MoveAction);
+            return result;
+        };
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 0, 2).status, uint32_t(UE_OK));
+        QCOMPARE(internalDrop(), 0);
+        QCoreApplication::processEvents();
+        OwnedEvent event;
+        QVERIFY(!poll(event));
+        QCOMPARE(widget->send(SCI_GETANCHOR), sptr_t(0));
+        QCOMPARE(widget->send(SCI_GETCURRENTPOS), sptr_t(2));
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(5));
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 2, 4).status, uint32_t(UE_OK));
+        QCOMPARE(internalDrop(), 1);
+        const auto events = collect();
+        checkBegin(events.front(), 1, 4, 4, 3);
+        QCOMPARE(events[1].payload, QByteArray("x"));
     }
     void resolveStopsProducerBeforeNewProjection() {
         QApplication::clipboard()->setText(QString(2 * 1024 * 1024, QChar('x')));

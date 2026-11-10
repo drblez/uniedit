@@ -6,6 +6,7 @@ import (
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/search"
+	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
 // ReplaceAll подготавливает буквальные неперекрывающиеся замены всего root на
@@ -73,10 +74,11 @@ func (e *Editor) ReplaceAll(ctx context.Context, expected document.Revision, req
 				return err
 			}
 			if total > uint64(hold) && total-uint64(hold) > start {
-				end := total - uint64(hold)
-				for end > start && !utf8.RuneStart(pending[end-start]) {
-					end--
-				}
+				// Разрез ищется не дальше 3 байтов назад: на серии недопустимых байтов
+				// продолжения поиск начала руны дошёл бы до start, и pending рос бы до
+				// размера документа. После разреза в pending остаётся hold байтов,
+				// поэтому UnitBoundary видит единицу целиком.
+				end := start + uint64(source.UnitBoundary(e.Root.Format().Encoding, pending, int(total-uint64(hold)-start)))
 				return flush(end)
 			}
 			return nil

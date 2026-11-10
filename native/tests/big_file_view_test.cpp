@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QtEndian>
 #include <QtTest/QTest>
+#include <vector>
 
 class BigFileViewTest final : public QObject {
     Q_OBJECT
@@ -139,18 +140,18 @@ class BigFileViewTest final : public QObject {
         QCOMPARE(widget.textLength(), uint64_t(16));
         QCOMPARE(widget.originalLine(0), uint64_t(1));
         QCOMPARE(widget.viewport()->grab().toImage(), before);
-        QCOMPARE(widget.appendFragment(2, 8, 0, QByteArray::fromHex("eda080")), UE_INVALID);
+        // Отклонённая порция (offset не с конца draft) не меняет показанный кадр.
+        QCOMPARE(widget.appendFragment(2, 7, 0, QByteArray::fromHex("eda080")), UE_INVALID);
         QCOMPARE(widget.viewport()->grab().toImage(), before);
         QCOMPARE(widget.finishPage(), UE_OK);
         QCOMPARE(widget.textLength(), uint64_t(8));
         QCOMPARE(widget.originalLine(0), uint64_t(2));
         QVERIFY(widget.viewport()->grab().toImage() != before);
     }
-    void pageAndFragmentBoundsAndMalformedUTF8() {
+    void pageAndFragmentBounds() {
         uniedit::BigFileView widget([](ue_event) { return UE_OK; });
         widget.beginPage();
         QCOMPARE(widget.appendFragment(1, 0, 0, QByteArray(65537, 'x')), UE_INVALID);
-        QCOMPARE(widget.appendFragment(1, 0, 0, QByteArray::fromHex("eda080")), UE_INVALID);
         QCOMPARE(widget.appendFragment(1, 1, 0, "x"), UE_INVALID);
         const QByteArray fragment(65536, 'x');
         uint64_t offset = 0;
@@ -169,6 +170,45 @@ class BigFileViewTest final : public QObject {
         QCOMPARE(widget.appendFragment(0, 0, 4, "скрытые строки"), UE_OK);
         QCOMPARE(widget.finishPage(), UE_OK);
         QCOMPARE(widget.originalLine(0), uint64_t(0));
+    }
+    /** Недопустимые байты принимаются и рисуются блоками; выделение, прокрутка и
+     * hit-test используют границы Go, где каждый недопустимый байт — отдельная единица. */
+    void invalidBytesUseGoBoundariesAndBlobs() {
+        std::vector<ue_event> events;
+        uniedit::BigFileView widget([&](ue_event event) {
+            events.push_back(event);
+            return UE_OK;
+        });
+        widget.resize(900, 240);
+        widget.beginPage();
+        // Экранный текст "aNULxEDxA0x80€": NUL — мнемоника, тройка ED A0 80 — три блока.
+        const auto text = QByteArray("a\0", 2) + QByteArray::fromHex("eda080e282ac") + "\n";
+        QCOMPARE(widget.appendFragment(7, 0, 0, text), UE_OK);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        QCOMPARE(widget.textLength(), uint64_t(9));
+        for (uint64_t offset : {0, 1, 2, 3, 4, 5, 8, 9})
+            QCOMPARE(widget.setSelection(offset, offset), UE_OK);
+        QCOMPARE(widget.setSelection(2, 6), UE_INVALID);
+        QCOMPARE(widget.setSelection(3, 7), UE_INVALID);
+        QCOMPARE(widget.scroll(6, 0), UE_INVALID);
+        QCOMPARE(widget.scroll(4, 0), UE_OK);
+        QCOMPARE(widget.setSelection(3, 5), UE_OK);
+        widget.show();
+        QCoreApplication::processEvents();
+        QImage image(widget.size(), QImage::Format_ARGB32);
+        widget.render(&image);
+        const auto metrics = widget.fontMetrics();
+        const auto click = [&](const QString &prefix) {
+            events.clear();
+            QTest::mouseClick(widget.viewport(), Qt::LeftButton, Qt::NoModifier,
+                              QPoint(widget.rulerInset() + metrics.horizontalAdvance(prefix) + 1,
+                                     metrics.height() / 2));
+            return events.empty() ? ~uint64_t(0) : events.front().arg1 & 0xffffffffu;
+        };
+        // Щелчок внутри мнемоники выбирает ближайшую границу: после "aNU" — конец NUL.
+        QCOMPARE(click(QStringLiteral("aNU")), uint64_t(2));
+        QCOMPARE(click(QStringLiteral("aNULxED")), uint64_t(3));
+        QCOMPARE(click(QStringLiteral("aNULxEDxA0x80")), uint64_t(5));
     }
 };
 QTEST_MAIN(BigFileViewTest)

@@ -61,8 +61,10 @@ func (v *UTF8Validator) Feed(data []byte, final bool) error {
 	return nil
 }
 
-// ReadRootUTF8 отдаёт decoded UTF-8 без BOM, сохраняя EOL. UTF-8 raw spans идут
-// напрямую; legacy/UTF-16 декодируются в один ограниченный выходной буфер.
+// ReadRootUTF8 отдаёт проекцию UTF-8 без BOM, сохраняя EOL. UTF-8 raw spans идут
+// напрямую без проверки, потому что их проекция совпадает с исходными байтами,
+// включая недопустимые; legacy/UTF-16 декодируются в один ограниченный выходной
+// буфер с недопустимыми единицами по правилу проекции.
 // ctx ограничивает I/O; p задаёт текущий immutable root, span — его полуоткрытый
 // raw диапазон, resolver открывает stores, emit заимствует ≤64 КиБ до возврата.
 // Возвращает ошибки границ/кодировки/I/O/callback без изменения root.
@@ -79,7 +81,6 @@ func ReadRootUTF8(ctx context.Context, p *document.Provenance, span document.Doc
 			if err := checkResolvedPiece(store, raw.Piece); err != nil {
 				return err
 			}
-			var validator UTF8Validator
 			var decoder *Decoder
 			var output []byte
 			if raw.Piece.Encoding != document.UTF8 {
@@ -98,13 +99,14 @@ func ReadRootUTF8(ctx context.Context, p *document.Provenance, span document.Doc
 				output = output[:0]
 				return err
 			}
+			// Недопустимая единица выдаётся байтами проекции, а не U+FFFD.
 			decoded := func(value DecodedRune) error {
-				if len(output)+utf8.RuneLen(value.Value) > cap(output) {
+				if len(output)+value.Len() > cap(output) {
 					if err := flush(); err != nil {
 						return err
 					}
 				}
-				output = utf8.AppendRune(output, value.Value)
+				output = value.AppendUTF8(output)
 				return nil
 			}
 			for offset := uint64(0); offset < raw.Piece.Length; {
@@ -118,9 +120,6 @@ func ReadRootUTF8(ctx context.Context, p *document.Provenance, span document.Doc
 				}
 				offset += count
 				if decoder == nil {
-					if err = validator.Feed(rawBuffer[:n], offset == raw.Piece.Length); err != nil {
-						return err
-					}
 					if err = emit(rawBuffer[:n]); err != nil {
 						return err
 					}

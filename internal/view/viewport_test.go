@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/source"
 	"io"
 	"testing"
 )
@@ -175,7 +176,7 @@ func TestViewportMapsLegacyAndUTF16WithoutRawUTF8Assumption(t *testing.T) {
 		if page.Fragments[0].Text[0] != 'A' {
 			t.Fatal("borrowed данные остались у вызывающего")
 		}
-		if _, err = page.Position(2, 2, 3); !errors.Is(err, document.ErrInvalid) {
+		if _, err = page.Position(2, 2, 3); !errors.Is(err, source.ErrInvalidEncoding) {
 			t.Fatal("середина UTF-8 символа принята", err)
 		}
 		if _, err = page.Position(0, 1, 3); !errors.Is(err, document.ErrStale) {
@@ -183,6 +184,46 @@ func TestViewportMapsLegacyAndUTF16WithoutRawUTF8Assumption(t *testing.T) {
 		}
 		if err = builder.Add(fragment("B", document.UTF8, 10, 1)); err == nil {
 			t.Fatal("опубликованная страница изменена")
+		}
+	}
+}
+
+// TestViewportProjectsInvalidUnits проверяет raw-ширину недопустимых единиц
+// UTF-8, CP1251 и UTF-16 (тройки одиночного суррогата и нечётного байта) и
+// отказ отображения позиции внутри единицы; inside отмечает такие позиции.
+func TestViewportProjectsInvalidUnits(t *testing.T) {
+	const inside = -1
+	for _, entry := range []struct {
+		encoding document.Encoding
+		text     string
+		raw      []int64
+	}{
+		{document.UTF8, "A\xff\x80€\xe2\x82", []int64{0, 1, 2, 3, inside, inside, 6, 7, 8}},
+		{document.CP1251, "A\x98я", []int64{0, 1, 2, inside, 3}},
+		{document.UTF16LE, "A\xed\xa0\x80\xe0\x81\x81", []int64{0, 2, inside, inside, 4, inside, inside, 5}},
+	} {
+		builder, err := NewPageBuilder(testRequest())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = builder.Add(fragment(entry.text, entry.encoding, 100, uint64(entry.raw[len(entry.raw)-1]))); err != nil {
+			t.Fatal(entry.encoding, err)
+		}
+		page, err := builder.Finish(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for offset, want := range entry.raw {
+			pos, err := page.Position(uint64(offset), 2, 3)
+			if want == inside {
+				if !errors.Is(err, source.ErrInvalidEncoding) {
+					t.Fatal("позиция внутри единицы принята", entry.encoding, offset, pos, err)
+				}
+				continue
+			}
+			if err != nil || pos.Offset != 100+uint64(want) {
+				t.Fatal(entry.encoding, offset, pos, err)
+			}
 		}
 	}
 }

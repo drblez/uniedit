@@ -6,7 +6,6 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/source"
 	"io"
-	"unicode/utf8"
 )
 
 // CopyStream повторно читает закреплённый логический диапазон порциями UTF-8.
@@ -16,23 +15,31 @@ type CopyStream func(context.Context, func([]byte) error) error
 
 // MeasureCopy считает весь UTF-8 диапазон без накопления текста и без size cutoff.
 // ctx и stream заимствуются до возврата. Результат — полный размер либо ошибка;
-// для admission clipboard caller отдельно оценивает UTF-16/native peak.
+// диапазон с недопустимыми байтами проекции даёт source.ErrInvalidEncoding.
+// Для admission clipboard caller отдельно оценивает UTF-16/native peak.
 func MeasureCopy(ctx context.Context, stream CopyStream) (uint64, error) {
 	if ctx == nil || stream == nil {
 		return 0, document.ErrInvalid
 	}
 	var length uint64
+	// Порции проекции режутся по размеру, а не по символам, и могут содержать
+	// недопустимые байты: корректность проверяется потоково, незавершённый
+	// символ переносится в следующую порцию, неполный конец — отказ.
+	var validator source.UTF8Validator
 	err := stream(ctx, func(data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !utf8.Valid(data) {
-			return source.ErrInvalidEncoding
+		if err := validator.Feed(data, false); err != nil {
+			return err
 		}
 		var err error
 		length, err = document.Add64(length, uint64(len(data)))
 		return err
 	})
+	if err == nil {
+		err = validator.Feed(nil, true)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -41,8 +48,8 @@ func MeasureCopy(ctx context.Context, stream CopyStream) (uint64, error) {
 
 // StreamSourceSelection читает полный SourceRoot DocRange независимо от текущих
 // фрагментов и окна. ctx управляет чтением; nav закрепляет fd/version/codec;
-// span содержит raw границы, emit заимствует ≤64 КиБ целого UTF-8 до возврата.
-// Возвращает ошибку Unicode/I/O/Cancel; публикация clipboard остаётся caller-у.
+// span содержит raw границы, emit заимствует ≤64 КиБ целых единиц проекции до
+// возврата. Возвращает ошибку Unicode/I/O/Cancel; публикация clipboard остаётся caller-у.
 func StreamSourceSelection(ctx context.Context, nav *FileNavigator, span document.DocRange, emit func([]byte) error) error {
 	if emit == nil || span.Validate() != nil {
 		return document.ErrInvalid
@@ -79,14 +86,16 @@ func StreamSourceSelection(ctx context.Context, nav *FileNavigator, span documen
 		text = text[:0]
 		return nil
 	}
+	// Выдаётся проекция: недопустимая единица — своими байтами, а не U+FFFD;
+	// отказ копирования по ним принимает MeasureCopy.
 	decoded := func(value source.DecodedRune) error {
-		count := utf8.RuneLen(value.Value)
+		count := value.Len()
 		if len(text)+count > cap(text) {
 			if err := flush(); err != nil {
 				return err
 			}
 		}
-		text = utf8.AppendRune(text, value.Value)
+		text = value.AppendUTF8(text)
 		return nil
 	}
 	for offset := span.Start.Offset; offset < span.End.Offset; {

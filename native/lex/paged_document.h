@@ -48,11 +48,13 @@ class PagedIO {
 struct CacheStats {
     uint64_t peakBytes = 0, readCalls = 0, writeCalls = 0;
 };
-/** PagedDocument реализует IDocument над readonly UTF-8 источником и дисковыми
- * styles/line index/states/folds. Один общий bounded LRU; полного RAM buffer нет.
+/** PagedDocument реализует IDocument над readonly проекцией UTF-8 и дисковыми
+ * styles/line index/states/folds. Проекция может содержать недопустимые байты: символы
+ * и позиции для них такие же, как у Document эталонной Scintilla с SC_CP_UTF8.
+ * Один общий bounded LRU; полного RAM buffer нет.
  * Методы с I/O могут бросать Failure; runLexer переводит его в безопасный status. */
 class PagedDocument final : public Scintilla::IDocument {
-/** State владеет общим LRU, потоковым UTF-8/CRLF индексом и первым отказом. */
+/** State владеет общим LRU, потоковым CRLF индексом и первым отказом. */
     struct State;
 /** state_ — единственный owner private реализации и её bounded cache. */
     std::unique_ptr<State> state_;
@@ -76,7 +78,7 @@ class PagedDocument final : public Scintilla::IDocument {
     CacheStats stats() const noexcept;
 /** Завершает потоковый индекс. @return Полное число логических строк, пустой текст имеет одну. */
     uint64_t lineCount();
-/** Завершает UTF-8/CRLF индекс и сбрасывает dirty cache; Failure запрещает Ready. Sync делает worker отдельно. */
+/** Завершает CRLF индекс и сбрасывает dirty cache; Failure запрещает Ready. Sync делает worker отдельно. */
     void finish();
 /** @return Поддержанный ABI документа Scintilla dvRelease4. */
     int SCI_METHOD Version() const override;
@@ -121,7 +123,7 @@ class PagedDocument final : public Scintilla::IDocument {
 /** @param start Первая byte позиция. @param end Конец полуоткрытого диапазона.
  * Сохраняет объединённый changed span без изменения текста; неверный диапазон даёт Failure. */
     void SCI_METHOD ChangeLexerState(Sci_Position start, Sci_Position end) override;
-/** @return 65001: вход всегда строго проверяемый UTF-8. */
+/** @return 65001: вход — проекция UTF-8, недопустимые байты разбираются как в Scintilla. */
     int SCI_METHOD CodePage() const override;
 /** @param ch Не используется для UTF-8. @return false, DBCS кодировки не передаются Lexilla. */
     bool SCI_METHOD IsDBCSLeadByte(char ch) const override;
@@ -132,12 +134,14 @@ class PagedDocument final : public Scintilla::IDocument {
     int SCI_METHOD GetLineIndentation(Sci_Position line) override;
 /** @param line Номер строки с нуля. @return Byte позиция конца без CR/LF, с корректным CRLF. */
     Sci_Position SCI_METHOD LineEnd(Sci_Position line) const override;
-/** @param start Byte позиция начала. @param offset Смещение в Unicode символах.
- * @return Новая byte позиция либо -1 вне текста; неверный UTF-8 даёт Failure. */
+/** @param start Byte позиция начала. @param offset Смещение в символах; недопустимый
+ * байт — отдельный символ, как в Document::GetRelativePosition Scintilla.
+ * @return Новая byte позиция либо -1 вне текста. */
     Sci_Position SCI_METHOD GetRelativePosition(Sci_Position start, Sci_Position offset) const override;
 /** @param position Byte позиция начала символа.
  * @param width Необязательный output длины UTF-8 в байтах.
- * @return Unicode scalar либо ноль вне текста (width=1); неверный UTF-8 даёт Failure. */
+ * @return Unicode scalar, 0xDC80 + байт с width=1 для недопустимой последовательности
+ * (классификация UTF8Classify Scintilla) либо ноль вне текста (width=1). */
     int SCI_METHOD GetCharacterAndWidth(Sci_Position position, Sci_Position *width) const override;
 };
 /** @param language Закрытый UE_LEX_JSON/XML.

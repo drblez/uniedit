@@ -11,11 +11,15 @@ import (
 )
 
 // Coordinates переводит логические stored offsets версии в DocPosition.
-// Position получает ctx и нулевой raw offset; RuneBytes возвращает исходную
-// encoded ширину rune по этому offset. Методы не читают весь префикс повторно.
+// Position получает ctx и нулевой raw offset. UnitAt получает raw offset единицы
+// и байты проекции text, начинающиеся с неё; final означает, что конец text —
+// конец данных. Возвращает длину единицы в проекции size и её исходную ширину
+// width; size == 0 (только при !final) — нужно дочитать text. Единицей служит и
+// недопустимая единица исходных байтов, поэтому ширину нельзя вывести из rune.
+// Методы не читают весь префикс повторно.
 type Coordinates interface {
 	Position(ctx context.Context, raw uint64) (document.DocPosition, error)
-	RuneBytes(ctx context.Context, raw uint64, value rune) (uint64, error)
+	UnitAt(ctx context.Context, raw uint64, text []byte, final bool) (size int, width uint64, err error)
 }
 
 // FileCoordinates адресует один SourceRoot, где текст — piece 1 без BOM.
@@ -42,17 +46,18 @@ func (c FileCoordinates) Position(ctx context.Context, raw uint64) (document.Doc
 	return document.DocPosition{RootID: c.RootID, PieceID: 1, Offset: raw - uint64(len(preamble))}, nil
 }
 
-// RuneBytes возвращает encoded ширину value и проверяет попадание в тот же
-// файловый диапазон raw..Size. ctx задаёт отмену; ошибочный scalar/offset отвергается.
-func (c FileCoordinates) RuneBytes(ctx context.Context, raw uint64, value rune) (uint64, error) {
+// UnitAt возвращает первую единицу проекции text по кодировке файла и проверяет
+// попадание её исходной ширины в тот же файловый диапазон raw..Size. ctx задаёт
+// отмену; ошибочный offset или байты, не являющиеся проекцией, отвергаются.
+func (c FileCoordinates) UnitAt(ctx context.Context, raw uint64, text []byte, final bool) (int, uint64, error) {
 	if _, err := c.Position(ctx, raw); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	width, err := source.EncodedRuneBytes(c.Format.Encoding, value)
+	size, width, err := source.NextUnit(c.Format.Encoding, text, final)
 	if err != nil || width > c.Size-raw {
-		return 0, ErrInvalid
+		return 0, 0, ErrInvalid
 	}
-	return width, nil
+	return size, width, nil
 }
 
 // RootCoordinates заимствует immutable Root и кэширует один исходный piece.
@@ -74,41 +79,48 @@ func (c *RootCoordinates) Position(ctx context.Context, raw uint64) (document.Do
 	return c.Root.PositionAtStoredOffset(ctx, raw)
 }
 
-// RuneBytes получает encoded ширину по оригинальному piece, включая root из
-// разных кодировок. ctx задаёт отмену, raw — глобальный stored offset, value —
-// декодированная точка. Возвращает ширину либо ошибку границы/версии/кодировки.
-func (c *RootCoordinates) RuneBytes(ctx context.Context, raw uint64, value rune) (uint64, error) {
+// UnitAt получает первую единицу проекции text по кодировке оригинального piece,
+// включая root из разных кодировок. ctx задаёт отмену, raw — глобальный stored
+// offset, text и final — как в Coordinates. Возвращает длину и ширину единицы
+// либо ошибку границы/версии/кодировки.
+func (c *RootCoordinates) UnitAt(ctx context.Context, raw uint64, text []byte, final bool) (int, uint64, error) {
 	if ctx == nil || c == nil || c.Root == nil {
-		return 0, ErrInvalid
+		return 0, 0, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if c.encoding == "" || raw < c.start || raw >= c.end {
 		position, err := c.Root.PositionAtStoredOffset(ctx, raw)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		piece, err := c.Root.PieceAt(ctx, position)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if position.Offset == piece.Length && raw < c.Root.Stats().StoredBytes {
 			position.PieceID++
 			position.Offset = 0
 			piece, err = c.Root.PieceAt(ctx, position)
 			if err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 		}
 		c.start, c.end = raw-position.Offset, raw-position.Offset+piece.Length
 		c.encoding = piece.Encoding
 	}
-	width, err := source.EncodedRuneBytes(c.encoding, value)
-	if err != nil || raw >= c.end || width > c.end-raw {
-		return 0, ErrInvalid
+	size, width, err := source.NextUnit(c.encoding, text, final)
+	if err != nil || raw >= c.end {
+		return 0, 0, ErrInvalid
 	}
-	return width, nil
+	// В UTF-8 проекция совпадает с исходными байтами: корректная
+	// последовательность из байтов соседних pieces (после удаления байта между
+	// ними) — одна единица шириной size, поэтому конец piece не проверяется.
+	if c.encoding != document.UTF8 && width > c.end-raw {
+		return 0, 0, ErrInvalid
+	}
+	return size, width, nil
 }
 
 // coordinateCursor продвигается только вперёд по UTF-8 строки; независимые
@@ -120,21 +132,38 @@ type coordinateCursor struct {
 	utf8Offset  uint64
 	raw         uint64
 	runes       uint64
+	// unitStart — начало последней пройденной единицы: конец, привязанный к концу
+	// единицы, может оказаться дальше следующего target внутри той же единицы.
+	unitStart uint64
 	// buffer/used удерживают текущую UTF-8 порцию, не prefix всей строки.
 	buffer []byte
 	used   int
 }
 
-// advance достигает target на границе rune; возвращает raw offset и колонку rune.
-func (c *coordinateCursor) advance(ctx context.Context, target uint64) (uint64, uint64, error) {
-	if target < c.utf8Offset || target > c.line.Bytes {
-		return 0, 0, ErrInvalid
+// advance достигает target на границе единицы проекции. Граница regexp-совпадения
+// может попасть внутрь тройки UTF-16: regexp видит её как три отдельных
+// недопустимых байта. Поэтому target внутри единицы привязывается к её началу
+// при down и к её концу иначе. Возвращает привязанный UTF-8 offset строки, raw
+// offset и колонку в шагах utf8.DecodeRune: недопустимый байт — один шаг,
+// тройка — три.
+func (c *coordinateCursor) advance(ctx context.Context, target uint64, down bool) (uint64, uint64, uint64, error) {
+	if target > c.line.Bytes || target < c.utf8Offset && (down || target <= c.unitStart) {
+		return 0, 0, 0, ErrInvalid
 	}
 	for c.utf8Offset < target {
 		if err := ctx.Err(); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
-		if c.used == len(c.buffer) || !utf8.FullRune(c.buffer[c.used:]) {
+		size, width := 0, uint64(0)
+		if c.used < len(c.buffer) {
+			final := c.utf8Offset+uint64(len(c.buffer)-c.used) == c.line.Bytes
+			var err error
+			size, width, err = c.coordinates.UnitAt(ctx, c.raw, c.buffer[c.used:], final)
+			if err != nil {
+				return 0, 0, 0, err
+			}
+		}
+		if size == 0 {
 			length := min(uint64(lineBufferBytes), c.line.Bytes-c.utf8Offset)
 			if cap(c.buffer) < int(length) {
 				c.buffer = make([]byte, int(length))
@@ -143,27 +172,28 @@ func (c *coordinateCursor) advance(ctx context.Context, target uint64) (uint64, 
 			}
 			n, err := c.line.ReadAt(ctx, c.buffer, c.utf8Offset)
 			if err != nil && !errors.Is(err, io.EOF) || n != len(c.buffer) {
-				return 0, 0, errors.Join(err, io.ErrUnexpectedEOF)
+				return 0, 0, 0, errors.Join(err, io.ErrUnexpectedEOF)
 			}
 			c.used = 0
+			continue
 		}
-		r, n := utf8.DecodeRune(c.buffer[c.used:])
-		if r == utf8.RuneError && n == 1 || uint64(n) > target-c.utf8Offset {
-			return 0, 0, ErrInvalid
+		if down && uint64(size) > target-c.utf8Offset {
+			break
 		}
-		width, err := c.coordinates.RuneBytes(ctx, c.raw, r)
-		if err != nil {
-			return 0, 0, err
+		for unit := c.buffer[c.used : c.used+size]; len(unit) > 0; c.runes++ {
+			_, n := utf8.DecodeRune(unit)
+			unit = unit[n:]
 		}
+		var err error
 		c.raw, err = document.Add64(c.raw, width)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
-		c.utf8Offset += uint64(n)
-		c.runes++
-		c.used += n
+		c.unitStart = c.utf8Offset
+		c.utf8Offset += uint64(size)
+		c.used += size
 	}
-	return c.raw, c.runes, nil
+	return c.utf8Offset, c.raw, c.runes, nil
 }
 
 // MappedMatch сохраняет точные версии и обе известные системы координат.
@@ -199,17 +229,19 @@ func NewLineMapper(line PreparedLine, coordinates Coordinates, revision document
 }
 
 // Map переводит match относительно строки в точный MappedMatch той же версии.
-// ctx задаёт отмену; начала и концы должны быть монотонными UTF-8 границами.
+// ctx задаёт отмену; начала и концы должны быть монотонными. Начало внутри
+// единицы проекции привязывается к её началу, конец — к её концу; UTF8Start/End
+// результата отражают привязанные границы.
 // Возвращает ошибку кодировки/дерева/границ; документы и представления не меняются.
 func (m *LineMapper) Map(ctx context.Context, match Match) (MappedMatch, error) {
 	if m == nil || ctx == nil || match.Start > match.End {
 		return MappedMatch{}, ErrInvalid
 	}
-	start, column, err := m.start.advance(ctx, match.Start)
+	startOffset, start, column, err := m.start.advance(ctx, match.Start, true)
 	if err != nil {
 		return MappedMatch{}, err
 	}
-	end, _, err := m.end.advance(ctx, match.End)
+	endOffset, end, _, err := m.end.advance(ctx, match.End, false)
 	if err != nil {
 		return MappedMatch{}, err
 	}
@@ -221,11 +253,11 @@ func (m *LineMapper) Map(ctx context.Context, match Match) (MappedMatch, error) 
 	if err != nil {
 		return MappedMatch{}, err
 	}
-	utf8Start, err := document.Add64(m.line.UTF8Start, match.Start)
+	utf8Start, err := document.Add64(m.line.UTF8Start, startOffset)
 	if err != nil {
 		return MappedMatch{}, err
 	}
-	utf8End, err := document.Add64(m.line.UTF8Start, match.End)
+	utf8End, err := document.Add64(m.line.UTF8Start, endOffset)
 	if err != nil {
 		return MappedMatch{}, err
 	}

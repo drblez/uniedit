@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -178,9 +179,9 @@ func TestLongLineSpillsAndLiteralRemainsStreaming(t *testing.T) {
 }
 
 // TestLinePreparationFailureKeepsPreviousLines не публикует текущую строку после
-// ENOSPC, short write, invalid UTF-8 и отмены; подготовленный префикс остаётся точным.
+// ENOSPC, short write и отмены; подготовленный префикс остаётся точным.
 func TestLinePreparationFailureKeepsPreviousLines(t *testing.T) {
-	for _, scenario := range []string{"NoSpace", "ShortWrite", "InvalidEncoding", "Cancel"} {
+	for _, scenario := range []string{"NoSpace", "ShortWrite", "Cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			scratch := lineScratch(t)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -196,9 +197,6 @@ func TestLinePreparationFailureKeepsPreviousLines(t *testing.T) {
 					scratch.fail = want
 				case "ShortWrite":
 					scratch.short, want = true, io.ErrShortWrite
-				case "InvalidEncoding":
-					want = source.ErrInvalidEncoding
-					return emit([]byte{0xff})
 				case "Cancel":
 					cancel()
 					want = context.Canceled
@@ -209,5 +207,38 @@ func TestLinePreparationFailureKeepsPreviousLines(t *testing.T) {
 				t.Fatal(scenario, count, err)
 			}
 		})
+	}
+}
+
+// TestScanLinesProjectsInvalidUnits публикует строки с недопустимыми единицами
+// UTF-8, UTF-16 и CP1251 байтами проекции и точными raw-координатами при любой
+// нарезке входа, включая незавершённую последовательность и нечётный байт в конце.
+func TestScanLinesProjectsInvalidUnits(t *testing.T) {
+	for _, fixture := range []struct {
+		format document.Format
+		raw    []byte
+		want   []lineObservation
+	}{
+		{document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, []byte("confirmed\n\xff\x80\xe2\x82"), []lineObservation{
+			{1, 0, 0, 9, 10, 9, document.LF, "confirmed"}, {2, 10, 10, 14, 14, 4, "", "\xff\x80\xe2\x82"}}},
+		{document.Format{Encoding: document.UTF16LE, BOM: true, InsertionEOL: document.LF}, []byte{0xff, 0xfe, 0, 0xd8, '\n', 0, 0x41}, []lineObservation{
+			{1, 0, 2, 4, 6, 3, document.LF, "\xed\xa0\x80"}, {2, 4, 6, 7, 7, 3, "", "\xe0\x81\x81"}}},
+		{document.Format{Encoding: document.CP1251, InsertionEOL: document.LF}, []byte("\x98\r\n"), []lineObservation{
+			{1, 0, 0, 1, 3, 1, document.CRLF, "\x98"}}},
+	} {
+		for _, step := range []int{1, len(fixture.raw)} {
+			var got []lineObservation
+			err := ScanLines(t.Context(), func(emit func([]byte) error) error {
+				for offset := 0; offset < len(fixture.raw); offset += step {
+					if err := emit(fixture.raw[offset:min(len(fixture.raw), offset+step)]); err != nil {
+						return err
+					}
+				}
+				return nil
+			}, fixture.format, nil, collectLines(t, &got))
+			if err != nil || !reflect.DeepEqual(got, fixture.want) {
+				t.Fatal(fixture.format.Encoding, step, got, err)
+			}
+		}
 	}
 }

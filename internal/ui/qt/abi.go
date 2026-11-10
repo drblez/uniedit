@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"runtime"
-	"unicode/utf8"
 	"unsafe"
 )
 
@@ -383,8 +382,10 @@ type EditFrame struct {
 
 // BrowseFragmentPayload содержит только один ограниченный горизонтальный
 // фрагмент. OriginalLine==0 означает неизвестный номер; synthetic не нумеруется.
+// Text — байты проекции: недопустимые в UTF-8 байты передаются как есть, их
+// показывает BigFileView блоками xHH.
 func BrowseFragmentPayload(originalLine, offset, flags uint64, text []byte) ([]byte, error) {
-	if len(text) == 0 || len(text) > 64<<10 || flags&^uint64(7) != 0 || flags&4 != 0 && originalLine != 0 || !utf8.Valid(text) {
+	if len(text) == 0 || len(text) > 64<<10 || flags&^uint64(7) != 0 || flags&4 != 0 && originalLine != 0 {
 		return nil, &Error{Status: Invalid}
 	}
 	for i, b := range text {

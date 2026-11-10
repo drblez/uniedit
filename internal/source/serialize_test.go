@@ -119,6 +119,41 @@ func TestSerializeFrozenWholeRootPreservesRawEncodingBOMAndMixedEOL(t *testing.T
 	}
 }
 
+// TestSerializeKeepsInvalidUnitsRawAndRejectsTranscoding проверяет, что при
+// прежней кодировке недопустимые единицы сохраняются побайтно, а перекодирование
+// документа с ними останавливается ErrUnrepresentable.
+func TestSerializeKeepsInvalidUnitsRawAndRejectsTranscoding(t *testing.T) {
+	for _, test := range []struct {
+		from       document.Encoding
+		to         document.Format
+		projection string
+		want       []byte
+		failure    error
+	}{
+		{document.UTF8, document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, "A\xff\xe2\x82", []byte("A\xff\xe2\x82"), nil},
+		{document.UTF16LE, document.Format{Encoding: document.UTF16LE, BOM: true, InsertionEOL: document.LF}, "A\xed\xa0\x80", []byte{0xff, 0xfe, 0x41, 0, 0, 0xd8}, nil},
+		{document.CP1252, document.Format{Encoding: document.CP1252, InsertionEOL: document.LF}, "\x81A", []byte{0x81, 0x41}, nil},
+		{document.UTF16LE, document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, "A\xed\xa0\x80", nil, ErrUnrepresentable},
+		{document.UTF8, document.Format{Encoding: document.UTF16LE, BOM: true, InsertionEOL: document.LF}, "A\xff", nil, ErrUnrepresentable},
+		{document.CP1252, document.Format{Encoding: document.CP1251, InsertionEOL: document.LF}, "\x81", nil, ErrUnrepresentable},
+	} {
+		snapshot, resolver := serializeFixture(t, test.from, test.projection, test.to)
+		codec, err := NewRootSerializer(resolver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		err = snapshot.Serialize(context.Background(), codec, func(data []byte) error { _, err := out.Write(data); return err })
+		if test.failure != nil {
+			if !errors.Is(err, test.failure) {
+				t.Fatal(test.from, test.to.Encoding, err)
+			}
+		} else if err != nil || !bytes.Equal(out.Bytes(), test.want) {
+			t.Fatal(test.from, test.to.Encoding, out.Bytes(), err)
+		}
+	}
+}
+
 func TestSerializeEncodingChangeIsStrictAndBOMAppearsOnce(t *testing.T) {
 	for _, test := range []struct {
 		from, to document.Encoding

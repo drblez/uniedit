@@ -150,8 +150,8 @@ func (f *Follow) change(kind FollowEventKind, m Metadata) (FollowUpdate, error) 
 }
 
 // Poll наблюдает descriptor и путь и декодирует максимум 64 КиБ raw за вызов.
-// ctx управляет отменой/I/O; input и emit заимствуются. emit получает UTF-8
-// порциями ≤64 КиБ как draft, который caller публикует только при nil error.
+// ctx управляет отменой/I/O; input и emit заимствуются. emit получает проекцию
+// UTF-8 порциями ≤64 КиБ как draft, который caller публикует только при nil error.
 // Возвращает явное событие/состояние и ошибку; ошибка не продвигает offset/codec.
 // Неполный конечный scalar/CR ждёт дописывания: final decode не вызывается.
 func (f *Follow) Poll(ctx context.Context, input FollowInput, emit func([]byte) error) (FollowUpdate, error) {
@@ -225,16 +225,18 @@ func (f *Follow) Poll(ctx context.Context, input FollowInput, emit func([]byte) 
 		buffer = buffer[:0]
 		return ctx.Err()
 	}
+	// Недопустимые единицы выдаются байтами проекции сразу; ждут дописывания
+	// только корректный незавершённый символ, нечётный байт и старший суррогат.
 	err = decoder.Feed(ctx, data, false, func(r DecodedRune) error {
 		if _, _, err := lines.Feed(r); err != nil {
 			return err
 		}
-		if len(buffer)+utf8.RuneLen(r.Value) > cap(buffer) {
+		if len(buffer)+r.Len() > cap(buffer) {
 			if err := flush(); err != nil {
 				return err
 			}
 		}
-		buffer = utf8.AppendRune(buffer, r.Value)
+		buffer = r.AppendUTF8(buffer)
 		return nil
 	})
 	if err != nil {

@@ -1,4 +1,5 @@
 #include "results_model.h"
+#include "byte_display.h"
 #include <QFont>
 #include <QStringDecoder>
 #include <QtEndian>
@@ -21,10 +22,10 @@ bool text(const QByteArray &bytes, QString &out, bool nul) {
     out = std::move(value);
     return true;
 }
-/** Проверяет начало UTF-8 rune; end == size допустим. */
+/** Проверяет границу единицы preview по правилам Go: недопустимый байт — отдельная
+ * единица, поэтому граница возможна и перед байтом продолжения; end == size допустим. */
 bool boundary(const QByteArray &bytes, uint32_t at) {
-    return at <= uint64_t(bytes.size()) && (at == uint64_t(bytes.size()) ||
-           (static_cast<unsigned char>(bytes[at]) & 0xc0) != 0x80);
+    return at <= uint64_t(bytes.size()) && unitStart(bytes, int(at)) == int(at);
 }
 } // namespace
 
@@ -158,21 +159,24 @@ ue_status ResultsModel::applyPage(const QByteArray &payload) {
         if (!text(payload.mid(cursor, name), row.sourceName, true)) return UE_INVALID;
         cursor += name;
         const auto preview = payload.mid(cursor, bytes);
-        if (!text(preview, row.text, false)) return UE_INVALID;
+        // Preview — байты проекции строки без замены на U+FFFD: экранный текст с
+        // мнемониками и блоками xHH строит byte_display, как Scintilla в редакторе.
+        auto shown = displayBytes(preview);
+        row.text = std::move(shown.text);
+        row.blobs = std::move(shown.blobs);
         cursor += bytes;
         uint32_t previous = 0;
         for (uint32_t j = 0; j < spans; ++j) {
             const auto start = u32(payload.constData() + cursor), end = u32(payload.constData() + cursor + 4);
             cursor += 8;
             if (start < previous || end < start || !boundary(preview, start) || !boundary(preview, end)) return UE_INVALID;
-            row.spans.append({int(QString::fromUtf8(preview.constData(), start).size()),
-                              int(QString::fromUtf8(preview.constData(), end).size())});
+            row.spans.append({shown.utf16[start], shown.utf16[end]});
             previous = start;
         }
         row.truncated = flags != 0;
         // Запас учитывает std::map/list/QString headers и фактические capacities.
         page.cost += 256 + uint64_t(row.sourceName.capacity() + row.text.capacity()) * 2 +
-                     uint64_t(row.spans.capacity()) * sizeof(QPair<int, int>);
+                     uint64_t(row.spans.capacity() + row.blobs.capacity()) * sizeof(QPair<int, int>);
         page.rows.push_back(std::move(row));
     }
     if (cursor != payload.size()) return UE_INVALID;
@@ -206,5 +210,9 @@ ue_status ResultsModel::applyPage(const QByteArray &payload) {
 QList<QPair<int, int>> ResultsModel::highlights(const QModelIndex &index) const {
     const auto *row = index.row() >= 0 && index.row() < rowCount() ? find(first_ + uint64_t(index.row())) : nullptr;
     return row ? row->spans : QList<QPair<int, int>>();
+}
+QList<QPair<int, int>> ResultsModel::blobs(const QModelIndex &index) const {
+    const auto *row = index.row() >= 0 && index.row() < rowCount() ? find(first_ + uint64_t(index.row())) : nullptr;
+    return row ? row->blobs : QList<QPair<int, int>>();
 }
 } // namespace uniedit

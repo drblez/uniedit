@@ -1,6 +1,7 @@
 package qt
 
 import (
+	"bytes"
 	"encoding/binary"
 	"strings"
 	"testing"
@@ -27,6 +28,30 @@ func TestResultsWireKeepsUint64AndRejectsBrokenBoundaries(t *testing.T) {
 	row.Source = strings.Repeat("x", MaxPayloadBytes)
 	if _, err = ResultsPagePayload(state, row.Row, []ResultsRow{row}); err == nil {
 		t.Fatal("слишком большая transport порция принята")
+	}
+}
+
+// TestResultsPageKeepsInvalidBytes проверяет, что страница результатов передаёт
+// байты проекции без замены, принимает границы диапазонов рядом с недопустимыми
+// байтами и отвергает границы внутри корректной последовательности.
+func TestResultsPageKeepsInvalidBytes(t *testing.T) {
+	state := ResultsState{ID: 3, Generation: 4, Sequence: 5, Rows: 1, Matches: 4, Completeness: 3, Actuality: 1, Title: "Поиск"}
+	// Единицы: ff [0,1), € [1,4), e2 [4,5), 82 [5,6), ed [6,7), a0 [7,8), 80 [8,9).
+	text := []byte("\xff€\xe2\x82\xed\xa0\x80")
+	row := ResultsRow{SourceID: 1, Line: 1, Matches: 4, Source: "/bin.dat", Text: text, Highlights: []ResultsHighlight{{0, 1}, {1, 4}, {5, 6}, {7, 8}}}
+	data, err := ResultsPagePayload(state, 0, []ResultsRow{row})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset := 48 + 48 + len(row.Source)
+	if binary.LittleEndian.Uint32(data[48+32:]) != uint32(len(text)) || !bytes.Equal(data[offset:offset+len(text)], text) {
+		t.Fatal(data)
+	}
+	for _, span := range []ResultsHighlight{{2, 4}, {1, 3}} {
+		row.Highlights = []ResultsHighlight{span}
+		if _, err = ResultsPagePayload(state, 0, []ResultsRow{row}); err == nil {
+			t.Fatal("граница внутри корректной последовательности принята", span)
+		}
 	}
 }
 

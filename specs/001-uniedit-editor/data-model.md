@@ -12,8 +12,16 @@ Native Scintilla full/windowed и Browse — проекции; переключ�
   редактировать без полного предварительного подсчёта UTF-8/строк всего файла.
 - NativePosition — UTF-8 offset внутри полного буфера или рабочего окна, не обязательно
   глобальное смещение документа. WindowMap переводит его в DocPosition той же revision.
+  Позиции внутри тройки проекции недопустимой единицы UTF-16 существуют только
+  в native: Go выдаёт позиции только на границах единиц, отображение внутренней
+  позиции даёт ErrInvalidEncoding. При захвате состояния каретка и viewport
+  привязываются к началу единицы, концы непустого выделения — наружу.
 - RawOffset и UTF8Offset различаются; QString использует UTF-16. Известные агрегаты
   и неизвестные значения отмечаются явно, неизвестное не подменяется нулём.
+- UTF8Offset отсчитывается в UTF-8-проекции без потерь (research.md R-04).
+  Недопустимая единица занимает в ней 1 байт (UTF-8, legacy) или 3 байта (UTF-16).
+  Для UTF-8 проекция совпадает с raw, поэтому RawOffset равен UTF8Offset;
+  Piece.UTF8Bytes — длина проекции куска.
 - Ограничения целочисленного адреса/ОС проверяются до арифметики и объясняются;
   размер 64 МиБ/4 ГиБ не является правилом допустимости документа.
 
@@ -26,7 +34,7 @@ Native Scintilla full/windowed и Browse — проекции; переключ�
 | DocumentRoot | rootPageID, revision, immutable stores, ordered pieces, known/unknown byte and line aggregates, checksum | Персистентный корень неизменяем; правка создаёт новый root, без полной копии текста и обязательного полного индекса |
 | EditHistory | historyID, transactionID, beforeRoot, afterRoot, groupID, cursor, redoBranch, durableSeq | Одна глобальная история во всех проекциях; native undo отключён; прежние roots не теряются при смене буфера |
 | NativeDocument | handle, documentID, projectedRevision, Full/Windowed, windowGeneration, WindowMap, pendingSeq, references | Это проекция; native позиции переводятся через актуальный WindowMap; после dispose handle недействителен |
-| Provenance | rootID, ordered raw base/add ranges, decoded mappings, EOL data, encoding | Неизменённое сохраняется исходными байтами; вставка хранится в add store; нет второго полного RAM-буфера |
+| Provenance | rootID, ordered raw base/add ranges, decoded mappings, EOL data, encoding | Неизменённое сохраняется исходными байтами; вставка хранится в add store; нет второго полного RAM-буфера; decoded mappings описывают проекцию без потерь, недопустимые единицы обратимо восстанавливаются в исходные байты |
 | SparseAnchor | sourceVersion/rootID, rawOffset, knownUTF8Offset?, completedLines?, currentLineStart, decoderCarry, pendingCR | Индекс необязателен; опоры создаются при нужном чтении, не требуют отдельного полного прохода |
 | View | ID, documentID/revision, Browse/Edit, Full/Windowed?, cursor, logicalSelection, viewport, filterID, themeID | Ctrl+A/поиск/сохранение/undo работают со всем документом; переход сохраняет курсор, выделение и прокрутку |
 | ViewportPage | revision, windowGeneration, original line references, text fragments, WindowMap, continuation flags, styles? | Ограничена текущая порция, не весь документ; искусственный разрыв фрагмента не является строкой файла |
@@ -34,8 +42,8 @@ Native Scintilla full/windowed и Browse — проекции; переключ�
 | VisibilityPage | generation, firstSourceLine, count, All/None/Bitmap, visibleCount, prefixVisibleCount | Битовые страницы на диске; кэш ограничен; rank/select возвращает исходную строку, а не индекс экрана |
 | SearchRequest | ID, pattern, literal/regexp, caseMode, wholeWord, scope, root/source versions, regexpCallBudget | Нет предела файла/числа результатов; бюджет одного regexp вызова настраивается и не ограничивает весь поиск |
 | ResultSet | ID, request, versions, completeness, actuality, rows, matches, skippedFiles, storeGeneration | Минимум три набора, без максимума числа строк/совпадений; Incomplete не является Completed |
-| ResultRow | source/root version, sourceLine, DocRange, payloadRef, matchRangesRef | Одна запись на исходную строку со всеми совпадениями; текст доступен после изменения источника |
-| MatchRange | document revision, DocRange, known raw/UTF8 mapping, rune position | Одна версия; нулевое совпадение regexp продвигается по кодовой точке; нет скрытого усечения |
+| ResultRow | source/root version, sourceLine, DocRange, payloadRef, matchRangesRef | Одна запись на исходную строку со всеми совпадениями; текст доступен после изменения источника; payload — байты проекции строки без замены недопустимых на U+FFFD |
+| MatchRange | document revision, DocRange, known raw/UTF8 mapping, rune position | Одна версия; нулевое совпадение regexp продвигается по кодовой точке; нет скрытого усечения; rune position считает шаги utf8.DecodeRune по проекции (недопустимый байт — одна позиция, тройка UTF-16 — три); границы regexp внутри тройки расширяются до границ единицы |
 | Operation | ID, kind, expectedRevision, state, progress, cancellation, resourcePolicy, checkpoint?, error? | Один терминальный исход; общий объём/время большого файла не ограничены константой |
 | Checkpoint | queryHash, root/source version, confirmed range, prefix SHA, committed store offset, decoder state | Только подтверждённая строка/порция; при настоящем restart проверяется версия, не после каждой порции живой операции |
 | ExportCheckpoint | schema, exportID, resultSetID/storeGeneration, committed boundary/completeness, selectionRef/hash, order/format/encoding, destination/directory identity, temp identity, confirmedOutputBytes/prefixSHA, row/payload cursor, encoder state, publication stage | Удерживает immutable payload; Sync temp предшествует подтверждению точки; продолжение без дублей, публикация no-clobber; полный контракт в storage.md |
@@ -61,6 +69,12 @@ history group) → Project. Данные на диске записываютс�
 До Commit нет изменения авторитетного документа. Native отображение допускает
 ограниченное предварительное изменение; при отклонении оно восстанавливается
 из root. Отсутствие кредита очереди останавливает приём нового ввода заранее.
+Правка допускается только на границах единиц проекции, вставка — всегда корректный
+текст. Предложение, хотя бы один конец которого лежит внутри недопустимой единицы,
+отклоняется с перепроецированием и возвратом каретки к началу единицы; удаление
+единицы целиком — обычная правка. Для корня UTF-16 Commit отклоняется, если add store
+имеет нечётную длину, а правка не доходит до конца документа, либо если вставка
+приходится на конец документа с нечётным числом хранимых байтов.
 
 Undo/redo выбирают before/after roots общей истории, создают новую revision и
 обновляют представление. Форматирование/массовая замена/строковой набор — одна
@@ -110,7 +124,11 @@ Save выбранного root: Prepared → VersionChecked → Published → Du
 До Published возможен Cancel/Conflict/FailedBeforePublish; после публикации
 фактический исход отражается точно, backup/manifest сохраняются при неопределённости.
 Пишется весь root, не native буфер. Непредставимый символ выбранной кодировки
-останавливает подготовку до публикации.
+останавливает подготовку до публикации. В исходной кодировке куски пишутся
+raw-диапазонами без отказа на недопустимых байтах; кодировщик восстанавливает
+исходные байты по проекции. Недопустимая единица при перекодировании, а также
+разорванная тройка, одиночный недопустимый байт и данные после нечётного байта
+при кодировании UTF-16 дают ErrUnrepresentable до публикации.
 
 Защита: PreparingBase → Protected → Lagging/ProtectionFailed. Go WAL Sync работает
 независимо от Qt, продвигает durable root/history только после полного Commit;

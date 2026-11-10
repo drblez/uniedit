@@ -10,6 +10,50 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
 
+// TestMapRootUTF8RangeAroundInvalidUnits переводит границы недопустимых единиц
+// в raw позиции и отвергает позиции внутри тройки UTF-16.
+func TestMapRootUTF8RangeAroundInvalidUnits(t *testing.T) {
+	for _, test := range []struct {
+		encoding   document.Encoding
+		projection string
+		// raw[i] — raw позиция UTF-8 offset i; -1 — позиция внутри единицы.
+		raw []int
+	}{
+		{document.UTF8, "A\xff\xe2\x82B", []int{0, 1, 2, 3, 4, 5}},
+		{document.UTF16LE, "A\xed\xa0\x80B", []int{0, 2, -1, -1, 4, 6}},
+		{document.UTF16BE, "\xed\xbf\xbfя", []int{0, -1, -1, 2, -1, 4}},
+		{document.CP1252, "A\x81B", []int{0, 1, 2, 3}},
+	} {
+		snapshot, resolver := serializeFixture(t, test.encoding, test.projection, document.Format{})
+		err := snapshot.Use(context.Background(), func(root *document.Root, _ document.DocumentSnapshot) error {
+			p, err := document.NewProvenance(root)
+			if err != nil {
+				return err
+			}
+			span, err := p.WholeRange(context.Background())
+			if err != nil {
+				return err
+			}
+			for offset, raw := range test.raw {
+				mapped, err := MapRootUTF8Range(context.Background(), p, span, resolver, 0, uint64(offset))
+				if raw < 0 {
+					if !errors.Is(err, ErrInvalidEncoding) {
+						t.Fatal("позиция внутри единицы отображена", test.encoding, offset, mapped, err)
+					}
+					continue
+				}
+				if err != nil || mapped.End.Offset != uint64(raw) || mapped.Start.Offset != 0 {
+					t.Fatal(test.encoding, offset, mapped, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(test.encoding, err)
+		}
+	}
+}
+
 func TestMapRootUTF8RangeStrictCodePointOracle(t *testing.T) {
 	for _, encoding := range []document.Encoding{document.UTF8, document.UTF16LE, document.UTF16BE, document.CP1251, document.CP1252, document.KOI8R, document.CP866} {
 		text := "Aя\r\n"

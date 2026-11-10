@@ -4,7 +4,22 @@
 #include <QTemporaryDir>
 #include <QtTest/QTest>
 #include <array>
+#include <forward_list>
+#include <map>
 #include <memory>
+// Document эталонной Scintilla нужен как IDocument для сверки символов и позиций.
+#include "ILoader.h"
+#include "CharacterCategoryMap.h"
+#include "Position.h"
+#include "SplitVector.h"
+#include "Partitioning.h"
+#include "RunStyles.h"
+#include "CellBuffer.h"
+#include "PerLine.h"
+#include "CharClassify.h"
+#include "Decoration.h"
+#include "CaseFolder.h"
+#include "Document.h"
 
 #include "lex_style_test.h"
 using uniedit::test::DiskIO;
@@ -36,6 +51,20 @@ private slots:
     QTest::newRow("xml-standalone-cr")
         << QByteArray("<r>\r<x/>\r\n<y>z</y>\n</r>") << int(UE_LEX_XML);
     QTest::newRow("empty") << QByteArray("") << int(UE_LEX_JSON);
+    QTest::newRow("invalid-surrogate-triple")
+        << QByteArray::fromHex("eda080") << int(UE_LEX_JSON);
+    QTest::newRow("invalid-truncated") << QByteArray::fromHex("f09f") << int(UE_LEX_JSON);
+    QTest::newRow("invalid-ff") << QByteArray::fromHex("ff") << int(UE_LEX_JSON);
+    QTest::newRow("noncharacter") << QByteArray::fromHex("efbfbe") << int(UE_LEX_JSON);
+    QTest::newRow("json-string-with-triple")
+        << QByteArray("{\"key\": \"a") + QByteArray::fromHex("eda080") +
+               QByteArray("b\", \"odd\": \"") + QByteArray::fromHex("e08181ff") +
+               QByteArray("\",\r\n\"n\": 1}\n")
+        << int(UE_LEX_JSON);
+    QTest::newRow("xml-invalid-bytes")
+        << QByteArray("<r a=\"") + QByteArray::fromHex("ff80") + QByteArray("\"><x>") +
+               QByteArray::fromHex("eda080f09f") + QByteArray("</x></r>\n")
+        << int(UE_LEX_XML);
   }
   void fullAndPaged() {
     QFETCH(QByteArray, text);
@@ -56,14 +85,37 @@ private slots:
                              unsupported.DecorationSetCurrentIndicator(0));
     QCOMPARE(unsupported.status(), UE_LEX_UNSUPPORTED);
   }
-  void malformedUTF8CannotPublishStyles() {
-    for (const auto &text :
-         {QByteArray::fromHex("eda080"), QByteArray::fromHex("f09f"),
-          QByteArray::fromHex("ff")}) {
-      DiskIO io(text);
-      uniedit::lex::PagedDocument paged(io, uint64_t(text.size()));
-      QCOMPARE(uniedit::lex::runLexer(UE_LEX_JSON, paged), UE_LEX_INVALID);
+  /** Символы, ширины и относительные позиции у недопустимых байтов совпадают с
+   * Document эталонной Scintilla, включая несимволы и неполный конец текста. */
+  void invalidBytesMatchScintillaDocument() {
+    const auto text =
+        QByteArray("a") + QString::fromUtf8("я😀").toUtf8() +
+        QByteArray::fromHex("eda080" "e080" "f09f" "78" "efbfbe" "efb790"
+                            "f4908080" "f48fbfbf" "c0af" "80" "bf" "f8") +
+        QByteArray("\r\n") + QByteArray::fromHex("e282ac" "f09f98");
+    ScintillaEditBase reference;
+    reference.send(SCI_SETCODEPAGE, SC_CP_UTF8);
+    reference.sends(SCI_ADDTEXT, text.size(), text.constData());
+    // SCI_GETDOCPOINTER возвращает IDocumentEditable (Editor.cxx:8441-8442).
+    Scintilla::IDocument *expected = static_cast<Scintilla::Internal::Document *>(
+        reinterpret_cast<Scintilla::IDocumentEditable *>(reference.send(SCI_GETDOCPOINTER)));
+    DiskIO io(text);
+    uniedit::lex::PagedDocument paged(io, uint64_t(text.size()), 256 * 1024, 7);
+    for (Sci_Position position = 0; position < text.size(); ++position) {
+      Sci_Position width = 0, expectedWidth = 0;
+      QCOMPARE(paged.GetCharacterAndWidth(position, &width),
+               expected->GetCharacterAndWidth(position, &expectedWidth));
+      QCOMPARE(width, expectedWidth);
     }
+    for (Sci_Position position = 0; position <= text.size(); ++position)
+      for (const Sci_Position offset : {-3, -2, -1, 1, 2, 3})
+        QCOMPARE(paged.GetRelativePosition(position, offset),
+                 expected->GetRelativePosition(position, offset));
+    QCOMPARE(paged.status(), UE_LEX_OK);
+    QCOMPARE(paged.GetCharacterAndWidth(1, nullptr), 0x44f);
+    Sci_Position width = 0;
+    QCOMPARE(paged.GetCharacterAndWidth(7, &width), 0xdc80 + 0xed);
+    QCOMPARE(width, Sci_Position(1));
   }
   void unicodeCoordinatesAndPreviousLineValuesMatchScintilla() {
     const auto text = QString::fromUtf8("a😀я\r\nb").toUtf8();
