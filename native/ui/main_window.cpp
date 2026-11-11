@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "view_layout.h"
 #include "structure_model.h"
 #include "column_ruler.h"
 #include "command_bar.h"
@@ -123,7 +124,10 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
            QKeySequence(Qt::Key_Escape));
     auto *search = menuBar()->addMenu(QStringLiteral("Поиск"));
     action(search, UE_ACTION_FIND, QStringLiteral("Найти…"), QKeySequence::Find);
-    action(search, UE_ACTION_FIND_NEXT, QStringLiteral("Найти далее"), QKeySequence::FindNext);
+    // GTK3 задаёт StandardKey::FindNext = Ctrl+G, занятый переходом к строке.
+    // F3 согласована с profileKeys Go и Windows; иначе начальный профиль
+    // отклоняется из-за конфликта и приложение завершает запуск.
+    action(search, UE_ACTION_FIND_NEXT, QStringLiteral("Найти далее"), QKeySequence(Qt::Key_F3));
     action(search, UE_ACTION_FIND_FILES, QStringLiteral("Найти в файлах…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
     action(search, UE_ACTION_REPLACE, QStringLiteral("Заменить…"), QKeySequence::Replace);
     action(search, UE_ACTION_HIGHLIGHT, QStringLiteral("Обновить подсветку"), QKeySequence());
@@ -134,6 +138,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     action(filter, UE_ACTION_EXCLUDE, QStringLiteral("Исключить видимые совпадения…"), QKeySequence());
     action(filter, UE_ACTION_RESET_FILTER, QStringLiteral("Сбросить все фильтры"), QKeySequence());
     auto *viewMenu=menuBar()->addMenu(QStringLiteral("Вид"));
+    action(viewMenu, UE_ACTION_WRAP, QStringLiteral("Перенос строк по ширине окна"), {})->setCheckable(true);
     action(viewMenu,UE_ACTION_COMMAND,QStringLiteral("Command ===>"),QKeySequence(Qt::Key_F2));
     action(viewMenu,UE_ACTION_PROFILE,QStringLiteral("Профиль и клавиши…"),{});
     action(viewMenu,UE_ACTION_LINE_COMMANDS,QStringLiteral("Строковые команды"),{});
@@ -227,6 +232,10 @@ QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
     return item;
 }
 void MainWindow::trigger(uint64_t id, ue_handle view) {
+    if (id == UE_ACTION_WRAP) {
+        const auto found = views_.find(active());
+        actions_.at(id)->setChecked(found != views_.end() && found->second.wrap);
+    }
     // Очередь занята Go-командами (общий кредит UE_QUEUE_CAPACITY): действие
     // ждёт кредита, как выбор Dialogs и команда CommandBar, а не теряется без
     // сигнала. Следующее действие до доставки удержанного отклоняется сигналом,
@@ -271,6 +280,13 @@ ue_status MainWindow::send(uint64_t id, ue_handle handle, uint64_t argument) noe
                 const auto status = captureEditorState(editor, event.payload_handle);
                 if (status != UE_OK)
                     return status;
+            } else if (auto *browse = dynamic_cast<BigFileView *>(tab.widget.data());
+                       browse && browse->wrappedEditor()) {
+                ue_event snapshot{};
+                const auto status = browse->captureWrapped(snapshot);
+                if (status != UE_OK) return status;
+                event.payload_handle = snapshot.payload_handle;
+                event.request_id = snapshot.arg0;
             }
         }
         const auto status = sink_(event);
@@ -416,6 +432,8 @@ ue_status MainWindow::addView(ue_handle handle, uint64_t document, uint64_t revi
     widget->installEventFilter(this);
     if (auto *editor = qobject_cast<ScintillaEditBase *>(widget))
         connect(editor, &ScintillaEditBase::updateUi, this, [this] { refresh(); });
+    if (auto *preview = widget->findChild<ScintillaEditBase *>(QStringLiteral("uniedit-browse-wrapped")))
+        connect(preview, &ScintillaEditBase::updateUi, this, [this] { refresh(); });
     for (auto *child : widget->findChildren<QWidget *>())
         child->installEventFilter(this);
     connect(widget, &QObject::destroyed, this, [this, handle] { removeView(handle); });
@@ -451,11 +469,18 @@ ue_status MainWindow::replaceView(ue_handle oldHandle, ue_handle handle, uint64_
     tab.widget = widget;
     tab.revision = revision;
     tab.generation = generation;
+    if (auto *editor = qobject_cast<ScintillaEditBase *>(widget)) setEditorWrap(editor, tab.wrap);
+    else if (auto *browse = dynamic_cast<BigFileView *>(widget)) {
+        const auto status = browse->setWrapEnabled(tab.wrap);
+        if (status != UE_OK) return status;
+    }
     views_.emplace(handle, std::move(tab));
     widget->setProperty("uniedit-view", QVariant::fromValue<qulonglong>(handle));
     widget->installEventFilter(this);
     if (auto *editor = qobject_cast<ScintillaEditBase *>(widget))
         connect(editor, &ScintillaEditBase::updateUi, this, [this] { refresh(); });
+    if (auto *preview = widget->findChild<ScintillaEditBase *>(QStringLiteral("uniedit-browse-wrapped")))
+        connect(preview, &ScintillaEditBase::updateUi, this, [this] { refresh(); });
     for (auto *child : widget->findChildren<QWidget *>())
         child->installEventFilter(this);
     connect(widget, &QObject::destroyed, this, [this, handle] { removeView(handle); });
@@ -559,6 +584,9 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
 }
 void MainWindow::refresh() {
     const auto rulerTab = views_.find(active());
+    if (rulerTab != views_.end())
+        if (auto *browse = dynamic_cast<BigFileView *>(rulerTab->second.widget.data()))
+            browse->setNumberPrefixColumns(gutter_->isVisible() ? 6 : 0);
     if (rulerTab == views_.end()) ruler_->hide();
     else {
         auto &tab = rulerTab->second;
@@ -577,6 +605,7 @@ void MainWindow::refresh() {
 
     const auto found = views_.find(active());
     const Tab *tab = found == views_.end() ? nullptr : &found->second;
+    actions_.at(UE_ACTION_WRAP)->setChecked(tab && tab->wrap);
     navigation_->metrics(active(), tab ? tab->total : 0, tab ? tab->offset : 0,
                          tab ? tab->normalized : 0, tab && tab->globalScroll);
     for (const auto &entry : actions_) {

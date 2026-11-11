@@ -15,6 +15,12 @@ func (o *desktopOwner) filterNavigation(ctx context.Context, r *desktopRecord, j
 	if f == nil {
 		return view.ErrFilterInvalid
 	}
+	if r.editor == nil && job.action == qt.NavigateAction {
+		handled, _, err := o.wrappedBrowseStep(ctx, r, job, nil)
+		if err != nil || handled {
+			return err
+		}
+	}
 	if r.editor != nil {
 		if err := o.capture(ctx, r, job.snapshot); err != nil {
 			return err
@@ -55,6 +61,9 @@ func (o *desktopOwner) filterNavigation(ctx context.Context, r *desktopRecord, j
 	if err != nil {
 		return err
 	}
+	if handled, err := o.wrappedFilterEdge(ctx, r, job, input.Input); err != nil || handled {
+		return err
+	}
 	if r.editor == nil && job.action == qt.NavigateAction && job.arg&(1<<33) == 0 {
 		handled, e := o.filterBrowseLocalStep(ctx, r, uint32(job.arg), job.arg&(1<<32) != 0)
 		if e != nil || handled {
@@ -64,6 +73,28 @@ func (o *desktopOwner) filterNavigation(ctx context.Context, r *desktopRecord, j
 	count := f.visible.Stats().Visible
 	if count == 0 && job.action != qt.GoToLineAction {
 		return nil
+	}
+	// Локальная visual навигация может пройти несколько исходных строк без
+	// перепубликации страницы. Перед её краем синхронизируем ordinal с кареткой.
+	if o.wrapped[r.source.Document.Snapshot().ID] {
+		state := r.source.View.Snapshot()
+		if r.editor != nil {
+			state = r.editor.View.Snapshot()
+		}
+		if local, ok := pageLocal(r.page, state.Cursor); ok {
+			for i, segment := range r.page.WindowMap.Segments {
+				if local < segment.LocalEnd || i == len(r.page.WindowMap.Segments)-1 && local == segment.LocalEnd {
+					number := r.page.Fragments[i].OriginalLine.Number.Value
+					if number != 0 {
+						f.ordinal, err = f.visible.Rank(ctx, number)
+						if err != nil {
+							return err
+						}
+					}
+					break
+				}
+			}
+		}
 	}
 	previousOrdinal, previousOffset := f.ordinal, f.offset
 	published := false

@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QKeySequenceEdit>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QAbstractScrollArea>
 #include <QScrollBar>
 #include <QComboBox>
@@ -40,10 +41,45 @@ ScintillaEditBase *findView(uint64_t handle) {
         if (auto *editor =
                 widget->findChild<ScintillaEditBase *>(name, Qt::FindChildrenRecursively))
             return editor;
+        if (auto *browse = dynamic_cast<uniedit::BigFileView *>(widget->findChild<QWidget *>(
+                QStringLiteral("uniedit-browse-%1").arg(handle))))
+            if (auto *editor = browse->wrappedEditor()) return editor;
     }
     return nullptr;
 }
 } // namespace
+namespace {
+// wrapSample публикует согласованный результат GUI-пробы по token после полей.
+std::atomic<uint64_t> wrapSample[7]{};
+}
+/** Снимает параметры активной проекции после необязательного resize.
+ * @param token Номер завершения, публикуемый последним.
+ * @param width Положительная ширина окна либо 0 для сохранения размера.
+ * @return Принята ли работа очередью GUI; поля читаются после совпадения token. */
+extern "C" int ue_probe_wrap_sample(uint64_t token, int width) {
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [=] {
+        for (auto *window : QApplication::topLevelWidgets()) {
+            auto *tabs = window->findChild<QTabWidget *>(QStringLiteral("document-tabs"));
+            if (!tabs || !tabs->currentWidget()) continue;
+            if (width > 0) window->resize(width, 700);
+            auto *widget = tabs->currentWidget();
+            const auto handle = widget->property("uniedit-view").toULongLong();
+            auto *editor = findView(handle);
+            wrapSample[1] = handle;
+            wrapSample[2] = editor ? editor->send(SCI_GETWRAPMODE) : 0;
+            wrapSample[3] = editor ? editor->send(SCI_GETLENGTH) : 0;
+            wrapSample[4] = editor ? editor->send(SCI_WRAPCOUNT, 0) : 0;
+            wrapSample[5] = editor ? editor->send(SCI_GETLINECOUNT) : 0;
+            wrapSample[6] = editor ? editor->send(SCI_GETMARGINWIDTHN, 0) : 0;
+            wrapSample[0] = token;
+            return;
+        }
+    }, Qt::QueuedConnection);
+}
+/** @param field Индекс поля 0..6. @return Копия поля без доступа к QObject. */
+extern "C" uint64_t ue_probe_wrap_field(int field) {
+    return field >= 0 && field < 7 ? wrapSample[field].load() : 0;
+}
 extern "C" int ue_probe_watch_start() {
     if (!QCoreApplication::instance())
         return 0;
@@ -219,7 +255,20 @@ extern "C" int ue_probe_close_tab(int index) {
 #include <QAction>
 namespace {
 std::atomic<uint64_t> activeEditorHandle{0};
+// actionReady содержит только GUI-снимок доступности команды запуска.
+std::atomic<bool> actionReady{false};
 }
+/** @param id Номер проверяемого действия. @return Принята ли GUI-проба. */
+extern "C" int ue_probe_action_ready(uint64_t id) {
+    actionReady.store(false);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [=] {
+        if (auto *window = mainShell())
+            if (auto *action = window->findChild<QAction *>(QStringLiteral("action-%1").arg(id)))
+                actionReady.store(action->isEnabled());
+    }, Qt::QueuedConnection);
+}
+/** @return Доступна ли команда по последней завершённой GUI-пробе. */
+extern "C" int ue_probe_action_is_ready() { return actionReady.load(); }
 extern "C" int ue_probe_active_editor() {
     return QMetaObject::invokeMethod(
         QCoreApplication::instance(),

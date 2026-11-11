@@ -324,9 +324,12 @@ func TestReplaceAllPendingIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime.ReadMemStats(&after)
-	// Линейный проход выделяет около 32 МиБ, разрез по началу руны — около 160 МиБ.
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
-		t.Fatal("выделено байтов", allocated)
+	// Считается TotalAlloc за операцию, а не resident память. Обычная и race
+	// сборки имеют отдельные пороги; правильность байтов проверяется ниже независимо.
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("выделено байтов=%d, бюджет=%d", allocated, replaceAllAllocationBudget)
+	if allocated > replaceAllAllocationBudget {
+		t.Fatal("выделено байтов", allocated, "бюджет", replaceAllAllocationBudget)
 	}
 	var tail [2]byte
 	if _, err := (source.RootRawReader{Root: e.Root, Resolver: e.Resolver()}).ReadAt(t.Context(), tail[:], size-1); err != nil {

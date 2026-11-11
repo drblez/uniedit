@@ -17,6 +17,29 @@ class BigFileView final : public QAbstractScrollArea {
   public:
 /** @param sink Bounded очередь действий/selection; UE_OK принимает owned payload. */
     explicit BigFileView(NativeEventSink sink);
+    /** Включает readonly перенос той же bounded страницы.
+     * @param enabled true — перенос у края области текста.
+     * @return UE_OK либо ошибка выделения/раскладки; исходные байты не меняются. */
+    ue_status setWrapEnabled(bool enabled);
+    /** @return Заимствованная GUI-проекция при переносе, nullptr без переноса. */
+    ScintillaEditBase *wrappedEditor() const;
+    /** Возвращает снимок wrapped byte positions, Arg1=1; без переноса Arg1=0.
+     * @param reply Получает owned payload стандартного ViewSnapshot.
+     * @return UE_OK либо ошибка создания payload. */
+    ue_status captureWrapped(ue_event &reply) const;
+    /** Выполняет один visual шаг в readonly проекции.
+     * @param key Проверенная клавиша Qt навигации.
+     * @param modifiers Биты Shift=1, Control=2.
+     * @param reply Получает owned снимок новых позиций.
+     * @return UE_OK либо UE_INVALID без включённого переноса. */
+    ue_status navigateWrapped(uint32_t key, uint64_t modifiers, ue_event &reply);
+    /** @param offset Локальная UTF-8 позиция.
+     * @return Исходная строка фрагмента либо 0 для синтетической/неизвестной. */
+    uint64_t sourceLineAt(uint64_t offset) const;
+    /** Задаёт минимальную ширину поля при вводе строковых команд.
+     * @param columns Число символов префикса, 0 отключает дополнительный минимум.
+     * Текст/позиции не меняются; область номеров пересчитывается немедленно. */
+    void setNumberPrefixColumns(int columns);
     /** Готовит отдельный draft; текущий текст и прокрутка остаются видимыми. */
     void beginPage();
     /** Возвращает число UTF-8 bytes draft для проверки полного Finish, без I/O. */
@@ -32,8 +55,9 @@ class BigFileView final : public QAbstractScrollArea {
  * @return UE_OK либо UE_INVALID без Begin; старый кадр сохраняется до swap. */
     ue_status finishPage();
     /** Выделяет диапазон текущей страницы без изменения текста.
-     * @param start Начальный UTF-8 byte offset, включая нулевой диапазон.
-     * @param end Конечный UTF-8 byte offset; обе границы — границы единиц по правилам Go
+     * @param start Anchor в UTF-8 byte offsets, включая нулевой диапазон.
+     * @param end Caret в UTF-8 byte offsets, может быть меньше anchor;
+     * обе границы — границы единиц по правилам Go
      * (недопустимый байт — отдельная единица).
      * @return UE_OK либо UE_BUSY/UE_INVALID; ошибочный запрос сохраняет выделение. */
     ue_status setSelection(uint64_t start, uint64_t end);
@@ -56,13 +80,13 @@ class BigFileView final : public QAbstractScrollArea {
      * @return UE_OK либо invalid/busy/resource; текст и selection сохранены. */
     ue_status scroll(uint64_t offset, uint64_t xOffset);
     /** Возвращает pixel inset текста для display-only шкалы, без I/O. */
-    int rulerInset() const { return gutterWidth(); }
+    int rulerInset() const;
 /** @return Resident bytes текста/стилей/draft и консервативный overhead страницы. */
     uint64_t pageBytes() const;
 /** @return Полная длина опубликованной страницы в UTF-8 bytes, не длина файла. */
     uint64_t textLength() const { return textBytes_; }
 /** @return Наибольшая обработанная paint порция bytes текущего кадра для проверки bounded layout. */
-    uint64_t maxPaintBytes() const { return maxPaintBytes_; }
+    uint64_t maxPaintBytes() const { return wrap_ ? textBytes_ : maxPaintBytes_; }
 /** @param index Локальный ordinal фрагмента. @return Исходный uint64 номер строки либо 0 вне массива. */
     uint64_t originalLine(size_t index) const;
 /** @return Число resident фрагментов опубликованной страницы. */
@@ -83,6 +107,11 @@ class BigFileView final : public QAbstractScrollArea {
     void mouseReleaseEvent(QMouseEvent *event) override;
     /** Запрашивает закрытие через Go coordinator. @param event Заимствованное Qt событие GUI-потока. */
     void closeEvent(QCloseEvent *event) override;
+    /** Перехватывает глобальные действия readonly проекции, не выполняя I/O.
+     * @param watched Заимствованный child/viewport.
+     * @param event Событие GUI-потока.
+     * @return true, если действие передано Go. */
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
 /** Fragment владеет text/roles одного фрагмента; line/flags сохраняют только исходный номер/продолжение. */
@@ -114,6 +143,30 @@ class BigFileView final : public QAbstractScrollArea {
     QTimer selectionTimer_;
     uint64_t pendingSelection_ = 0, pendingKind_ = UE_ACTION_SELECT_POSITION;
     bool selecting_ = false;
+    /** wrapEditor_ показывает лишь resident страницу; её история отключена. */
+    QPointer<ScintillaEditBase> wrapEditor_;
+    /** wrap_/wrapUpdating_ отделяют пользовательские перемещения от публикации Go. */
+    bool wrap_ = false, wrapUpdating_ = false;
+    /** serial/anchor/caret отсеивают отложенные updateUi программного SetSelection. */
+    uint64_t wrapSerial_ = 0, wrapAnchor_ = 0, wrapCaret_ = 0;
+    /** anchor/caret сохраняют направление выделения между двумя представлениями. */
+    uint64_t selectionAnchor_ = 0, selectionCaret_ = 0;
+    /** Первый видимый document-line ограничивает сужение margin при soft reflow. */
+    int64_t wrapMarginFirst_ = -1;
+    /** Метка исходной строки, содержащей offset; EOF не получает нового номера. */
+    QString numberLabelAt(uint64_t offset) const;
+    /** Создаёт пустую readonly проекцию и соединения GUI. */
+    void createWrappedEditor();
+    /** Публикует текущие fragments/roles в bounded wrapped проекции. */
+    void loadWrappedPage();
+    /** Сужает/расширяет номера по видимым исходным строкам. */
+    void updateWrappedMargin();
+    /** Запоминает программные anchor/caret перед асинхронным updateUi. */
+    void rememberWrappedSelection();
+    /** Возвращает локальный byte offset верхнего фрагмента без переноса. */
+    uint64_t fragmentViewportOffset() const;
+    /** Оценка только исходных fragments/draft, без производной Scintilla. */
+    uint64_t fragmentPageBytes() const;
     /** Возвращает фиксированную ширину поля исходных uint64 номеров в pixels. */
     int gutterWidth() const;
     /** Локальная UTF-8 позиция под мышью, без чтения/изменения текста. */

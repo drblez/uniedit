@@ -434,9 +434,13 @@ class FilePanelTests final : public QObject {
     }
     /** Пути длиннее MAX_PATH открываются и сохраняются при включённом LongPathsEnabled. */
     void longPath() {
+#ifdef Q_OS_WIN
+        // Реестр ограничивает Windows. Linux/macOS проверяют собственные длинные
+        // пути, не обращаясь к Windows-настройке и не пропуская весь native gate.
         QSettings registry(QStringLiteral("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\FileSystem"), QSettings::NativeFormat);
         if (registry.value(QStringLiteral("LongPathsEnabled")).toInt() != 1)
             QSKIP("LongPathsEnabled выключен: длинные пути Windows недоступны");
+#endif
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         QString deep = dir.path();

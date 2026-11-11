@@ -26,7 +26,10 @@ LineGutterFrame MainWindow::lineFrame() const {
     const auto origin = viewport->mapTo(gutter_->parentWidget(), QPoint(0, 0));
     return QRect(origin, QSize(width, viewport->height()));
   };
-  if (auto *editor = qobject_cast<ScintillaEditBase *>(widget)) {
+  auto *browse = dynamic_cast<BigFileView *>(widget);
+  auto *editor = qobject_cast<ScintillaEditBase *>(widget);
+  if (browse && browse->wrappedEditor()) editor = browse->wrappedEditor();
+  if (editor) {
     const auto first = editor->send(SCI_GETFIRSTVISIBLELINE);
     frame.height = std::max(1, int(editor->send(SCI_TEXTHEIGHT, 0)));
     // Метки вида CC, DD или I10 должны помещаться: поле номеров не уже шести знаков.
@@ -42,8 +45,15 @@ LineGutterFrame MainWindow::lineFrame() const {
       const auto line = editor->send(SCI_DOCLINEFROMVISIBLE, first + row);
       if (line < 0 || line >= lines)
         break;
+      // Продолжение soft wrap не является новой исходной строкой/командой.
+      if (first + row != editor->send(SCI_VISIBLEFROMDOCLINE, line)) {
+        frame.rows.push_back({0});
+        continue;
+      }
       uint64_t source = 0;
-      if (editor->property("uniedit-projection").toInt() == UE_FULL)
+      if (browse)
+        source = browse->sourceLineAt(uint64_t(editor->send(SCI_POSITIONFROMLINE, line)));
+      else if (editor->property("uniedit-projection").toInt() == UE_FULL)
         source = uint64_t(line) + 1;
       else if (tab.sourceRowsGeneration == tab.generation &&
                tab.sourceRowsRevision == tab.revision) {
@@ -58,7 +68,7 @@ LineGutterFrame MainWindow::lineFrame() const {
       }
       frame.rows.push_back({source});
     }
-  } else if (auto *browse = dynamic_cast<BigFileView *>(widget)) {
+  } else if (browse) {
     frame.height = std::max(1, browse->fontMetrics().height());
     frame.column = column(browse->viewport(), browse->rulerInset());
     frame.font = browse->font();

@@ -227,6 +227,7 @@ func (o *desktopOwner) closeDocument(ctx context.Context, job desktopJob) (Deskt
 		}
 		r.releaseSearchQuery()
 		delete(o.records, document.DocumentID(job.document))
+		delete(o.wrapped, document.DocumentID(job.document))
 		return DesktopEvent{Kind: "Closed", DocumentID: document.DocumentID(job.document)}, nil
 	}
 	return o.closeTab(ctx, job)
@@ -398,6 +399,7 @@ func (o *desktopOwner) reloadDocument(ctx context.Context, r *desktopRecord) (De
 	o.protection.remove(r.editor.Log)
 	r.releaseSearchQuery()
 	delete(o.records, id)
+	delete(o.wrapped, id)
 	event.Kind = "Reloaded"
 	return event, nil
 }

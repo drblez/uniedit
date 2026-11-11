@@ -242,10 +242,12 @@ type desktopOwner struct {
 	governor      *worker.MemoryGovernor
 	index         *OpenDocuments
 	records       map[document.DocumentID]*desktopRecord
-	state         *worker.RemoteDirectory
-	namespace     uint64
-	protection    *desktopProtection
-	prompts       chan qt.Event
+	// wrapped хранит визуальный режим вкладки независимо от смены её проекции.
+	wrapped    map[document.DocumentID]bool
+	state      *worker.RemoteDirectory
+	namespace  uint64
+	protection *desktopProtection
+	prompts    chan qt.Event
 
 	registry       *session.Registry
 	registryFile   *worker.RemoteFile
@@ -430,6 +432,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 			failure = errors.Join(failure, closeErr)
 			if closeErr == nil {
 				delete(o.records, state.ID)
+				delete(o.wrapped, state.ID)
 			}
 		}
 	}()
@@ -527,6 +530,7 @@ func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEve
 	}
 	record.releaseSearchQuery()
 	delete(o.records, document.DocumentID(job.document))
+	delete(o.wrapped, document.DocumentID(job.document))
 	if err := o.index.Forget(document.DocumentID(job.document)); err != nil {
 		return DesktopEvent{}, err
 	}
@@ -594,6 +598,7 @@ func (o *desktopOwner) shutdown() error {
 		failure = errors.Join(failure, stageError("native view", err))
 		if err == nil {
 			delete(o.records, id)
+			delete(o.wrapped, id)
 		}
 	}
 	// Native копии очищаются до release Go admission, даже при повторном RunDesktop.

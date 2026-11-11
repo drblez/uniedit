@@ -1,5 +1,6 @@
 // Общие семантические роли SourceRoot: bounded byte arrays текущего окна.
 #include "big_file_view.h"
+#include "ScintillaEditBase.h"
 #include <algorithm>
 #include <cstring>
 namespace uniedit {
@@ -13,6 +14,7 @@ ue_status BigFileView::applyPalette(const StylePalette &palette) {
     for (auto &fragment : fragments_)
         fragment.roles.clear();
     styleBytes_ = 0;
+    if (wrap_) applyEditorPalette(wrapEditor_, palette_);
     viewport()->update();
     return UE_OK;
 }
@@ -30,7 +32,7 @@ ue_status BigFileView::applyRoles(uint64_t offset, const QByteArray &roles) {
             needed += fragment.text.size();
         start = end;
     }
-    if (needed > pageBudget - pageBytes())
+    if (needed > pageBudget - fragmentPageBytes())
         return UE_RESOURCE;
     start = 0;
     for (auto &fragment : fragments_) {
@@ -48,6 +50,7 @@ ue_status BigFileView::applyRoles(uint64_t offset, const QByteArray &roles) {
         start = end;
     }
     viewport()->update();
+    if (wrap_) return applyEditorRoles(wrapEditor_, offset, roles, textBytes_);
     return UE_OK;
 }
 uint8_t BigFileView::roleAt(uint64_t offset) const {

@@ -158,6 +158,9 @@ func (o *desktopOwner) paintBrowseSelection(ctx context.Context, r *desktopRecor
 	req.Arg0, req.Arg1 = local(state.Cursor), local(state.Cursor)
 	if state.Selection.Active {
 		req.Arg0, req.Arg1 = local(state.Selection.Range.Start), local(state.Selection.Range.End)
+		if state.Cursor == state.Selection.Range.Start {
+			req.Arg0, req.Arg1 = req.Arg1, req.Arg0
+		}
 	}
 	_, err := o.client.Call(ctx, req, nil)
 	if err != nil {

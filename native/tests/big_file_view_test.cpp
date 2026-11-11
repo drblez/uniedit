@@ -19,7 +19,10 @@ class BigFileViewTest final : public QObject {
         QCOMPARE(widget.setSelection(2, 6), UE_OK);
         QCOMPARE(widget.setSelection(3, 6), UE_INVALID);
         QCOMPARE(widget.setSelection(2, 5), UE_INVALID);
-        QCOMPARE(widget.setSelection(8, 7), UE_INVALID);
+        // Anchor/caret могут идти в обратном порядке; ошибки единиц по-прежнему
+        // отклоняются независимо от направления выделения.
+        QCOMPARE(widget.setSelection(8, 7), UE_OK);
+        QCOMPARE(widget.setSelection(8, 3), UE_INVALID);
         QCOMPARE(widget.setSelection(0, uint64_t(text.size()+1)), UE_INVALID);
         widget.resize(900, 240);
         widget.show();

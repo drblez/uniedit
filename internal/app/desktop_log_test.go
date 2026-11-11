@@ -3,7 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
-	"regexp"
+	"regexp/syntax"
 	"strings"
 	"testing"
 )
@@ -17,7 +17,9 @@ func TestDesktopLogErrorMasksPathsAndSearchPattern(t *testing.T) {
 			t.Fatal(text)
 		}
 	}
-	_, err := regexp.Compile(`tajnoe(`)
+	// Готовая ошибка parser сохраняет секретный образец в Expr; компилировать
+	// заведомо неверный строковый литерал ради проверки маскирования не нужно.
+	err := &syntax.Error{Code: syntax.ErrMissingParen, Expr: "tajnoe("}
 	if text := desktopLogError(errors.Join(ErrInvalid, err)); strings.Contains(text, "tajnoe") || !strings.HasPrefix(text, "регулярное выражение: ") {
 		t.Fatal(text)
 	}

@@ -100,6 +100,7 @@ typedef enum ue_command_kind {
     UE_CMD_LINE_ROWS = 65, /**< Binding, arg0 clear/append, LE offset/source line pairs. */
     UE_CMD_STRUCTURE_PAGE = 69, /**< Bounded lazy tree/XPath schema 1 page. */
     UE_CMD_STRUCTURE_CLEAR = 70, /**< Clear Qt tree cache before Go admission release. */
+    UE_CMD_WRAP = 71, /**< Перенос вкладки: arg0=0/1, остальные args/payload пусты. */
     UE_CMD_RESULT_CONTEXT = 68, /**< Bounded JSON context preview, checked set identity. */
     UE_CMD_PROFILE = 67, /**< schema 1 UI settings, arg0=validate/apply. */
     UE_CMD_LINE_CLEAR = 66, /**< Очистить session marks после drain. */
@@ -204,6 +205,7 @@ typedef enum ue_action {
     UE_ACTION_SEEK = 26, /**< arg1 — нормализованный offset 0..1000000. */
     UE_ACTION_EXPORT_RECOVERY = 24, /**< Незавершённые экспорты независимо от вкладок. */
     UE_ACTION_SHOW_LOG = 56, /**< Открыть журнал редактора в просмотре, доступно без документа. */
+    UE_ACTION_WRAP = 57, /**< Переключить визуальный перенос текущей вкладки. */
     UE_ACTION_CANCEL = 20         /**< Отмена текущей операции без завершения приложения. */
 } ue_action;
 

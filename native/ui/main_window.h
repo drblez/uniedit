@@ -98,6 +98,10 @@ class MainWindow final : public QMainWindow {
     ue_status dialog(const ue_request &request, const QByteArray &payload);
     /** Закрывает открытый диалог с доставкой отмены. */
     void cancelDialog();
+    /** Задаёт перенос вкладки после выбора bounded режима Go.
+     * @param request Полный binding, arg0=0/1.
+     * @return UE_OK либо invalid/stale/resource; текст и история не меняются. */
+    ue_status wrapView(const ue_request &request);
     /** Выполняет global results command без обращения к документу.
      * @param kind State/Page/Close; @param arg0 ID для Close.
      * @param arg1 Store generation для Close; @param payload Проверяемая LE metadata/page.
@@ -172,6 +176,8 @@ class MainWindow final : public QMainWindow {
         bool dirty = false, readOnly = true;
         /** columns/unknownColumns — display-only состояние вкладки. */
         bool columns = false, unknownColumns = false;
+        /** wrap — визуальная настройка до закрытия вкладки, не формат файла. */
+        bool wrap = false;
         /** Исходные строки только полностью подтверждённого текущего viewport. */
         std::vector<std::pair<uint64_t,uint64_t>> sourceRows;
         uint64_t sourceRowsGeneration=0,sourceRowsRevision=0;

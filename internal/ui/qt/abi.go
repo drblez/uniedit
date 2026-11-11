@@ -131,6 +131,10 @@ const (
 	ExportRecoveryAction = C.UE_ACTION_EXPORT_RECOVERY
 	// ShowLogAction — Открыть журнал редактора в просмотре, доступно без документа.
 	ShowLogAction = C.UE_ACTION_SHOW_LOG
+	// WrapAction переключает перенос по краю текстовой области текущей вкладки.
+	WrapAction = C.UE_ACTION_WRAP
+	// WrapCommand задаёт перенос: Arg0=0/1 при полном binding, без payload.
+	WrapCommand = C.UE_CMD_WRAP
 	// SearchDialogCommand — Открыть scope/query dialog без materialize pattern.
 	SearchDialogCommand = C.UE_CMD_SEARCH_DIALOG
 	// ReplacementReadCommand — Порция replacement: token/UTF-16 cursor.

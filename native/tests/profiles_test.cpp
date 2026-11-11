@@ -34,6 +34,17 @@ QString prompt(QDialog *panel, QWidget *widget) {
 class ProfilesTest final : public QObject {
   Q_OBJECT
 private slots:
+  /** F3 для поиска и Ctrl+G для перехода остаются различными при любой теме Qt.
+   * GTK3 задаёт FindNext=Ctrl+G, поэтому StandardKey здесь недостаточно. */
+  void findNextUsesPortableF3() {
+    uniedit::MainWindow window([](ue_event) { return UE_OK; });
+    auto *findNext = window.findChild<QAction *>("action-16");
+    auto *goToLine = window.findChild<QAction *>("action-25");
+    QVERIFY(findNext);
+    QVERIFY(goToLine);
+    QCOMPARE(findNext->shortcut(), QKeySequence(Qt::Key_F3));
+    QCOMPARE(goToLine->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_G));
+  }
   /** Validation не изменяет keys/panels; apply не посылает edit delta. */
   void conflictsAndPureUI() {
     std::vector<ue_event> events;

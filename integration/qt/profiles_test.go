@@ -26,6 +26,30 @@ func answerProfile(t *testing.T, name, key string) {
 	t.Fatal("missing profile dialog")
 }
 
+// TestDesktopInitializesWithoutStartupFiles проверяет полный запуск controller
+// без входных файлов, включая применение профиля, новый буфер и shutdown workers.
+// t владеет изолированным каталогом; проверка не читает пользовательский сеанс.
+// При UNIEDIT_QT_NATIVE=1 используются реальные платформа и тема Qt хоста.
+func TestDesktopInitializesWithoutStartupFiles(t *testing.T) {
+	base := localDesktopDir(t)
+	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state")})
+	// Initialized — внутреннее событие; новый буфер доступен после initialize.
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		if !sampleActionReady(qt.NewAction) {
+			t.Fatal("startup readiness probe")
+		}
+		time.Sleep(20 * time.Millisecond)
+		if actionIsReady() {
+			break
+		}
+	}
+	if !actionIsReady() {
+		t.Fatal("меню не стало доступным после запуска")
+	}
+	h.action(qt.NewAction, "Opened")
+	h.stop()
+}
+
 // TestProfilesPreserveDirtyFilterAndRestore подтверждает UI-only переключение,
 // отказ конфликтов до применения и восстановление после повторного RunDesktop.
 func TestProfilesPreserveDirtyFilterAndRestore(t *testing.T) {

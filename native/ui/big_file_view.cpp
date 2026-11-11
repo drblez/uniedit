@@ -1,7 +1,10 @@
 #include "big_file_view.h"
+#include "ScintillaEditBase.h"
 #include "byte_display.h"
 #include "terminal_theme.h"
 #include "bridge_internal.h"
+#include "view_layout.h"
+#include "actions.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QKeyEvent>
@@ -31,6 +34,7 @@ BigFileView::BigFileView(NativeEventSink sink) : sink_(std::move(sink)) {
     setWindowTitle(QStringLiteral("UniEdit"));
     resize(960, 640);
     setFocusPolicy(Qt::StrongFocus);
+    createWrappedEditor();
     selectionTimer_.setSingleShot(true);
     selectionTimer_.setInterval(20);
     connect(&selectionTimer_, &QTimer::timeout, this, [this] { sendSelection(); });
@@ -49,6 +53,11 @@ void BigFileView::beginPage() {
     loading_ = true;
 }
 uint64_t BigFileView::pageBytes() const {
+    // Оценка включает текст/стили и запас на layout производной bounded проекции.
+    return fragmentPageBytes() + (wrap_ ? textBytes_ * 4 +
+        uint64_t(wrapEditor_->send(SCI_GETLINECOUNT)) * 32 : 0);
+}
+uint64_t BigFileView::fragmentPageBytes() const {
     return pageCost + uint64_t(fragments_.capacity()) * fragmentCost + textBytes_ + styleBytes_ +
            uint64_t(draft_.capacity()) * fragmentCost + draftBytes_;
 }
@@ -94,6 +103,7 @@ ue_status BigFileView::finishPage() {
     std::vector<Fragment>().swap(draft_);
     textBytes_ = draftBytes_;
     selected_ = false;
+    selectionAnchor_ = selectionCaret_ = 0;
     draftBytes_ = styleBytes_ = maxPaintBytes_ = 0;
     loading_ = false;
     selectionTimer_.stop();
@@ -102,13 +112,14 @@ ue_status BigFileView::finishPage() {
     horizontalScrollBar()->setRange(0, 0);
     verticalScrollBar()->setValue(0);
     updateScroll();
+    if (wrap_) loadWrappedPage();
     viewport()->update();
     return UE_OK;
 }
 ue_status BigFileView::setSelection(uint64_t start, uint64_t end) {
     if (loading_)
         return UE_BUSY;
-    if (start > end || end > textBytes_)
+    if (start > textBytes_ || end > textBytes_)
         return UE_INVALID;
     // Граница определяется правилами Go: каждый недопустимый байт — отдельная единица,
     // включая байты продолжения вне корректной последовательности.
@@ -122,9 +133,17 @@ ue_status BigFileView::setSelection(uint64_t start, uint64_t end) {
     };
     if (!boundary(start) || !boundary(end))
         return UE_INVALID;
-    selectionStart_ = start;
-    selectionEnd_ = end;
+    selectionAnchor_ = start;
+    selectionCaret_ = end;
+    selectionStart_ = std::min(start, end);
+    selectionEnd_ = std::max(start, end);
     selected_ = true;
+    if (wrap_) {
+        wrapUpdating_ = true;
+        wrapEditor_->send(SCI_SETSEL, start, end);
+        rememberWrappedSelection();
+        wrapUpdating_ = false;
+    }
     viewport()->update();
     return UE_OK;
 }
@@ -135,9 +154,12 @@ void BigFileView::updateScroll() {
 }
 void BigFileView::resizeEvent(QResizeEvent *event) {
     QAbstractScrollArea::resizeEvent(event);
+    if (wrapEditor_) wrapEditor_->setGeometry(viewport()->rect());
+    if (wrap_) { wrapMarginFirst_ = -1; updateWrappedMargin(); }
     updateScroll();
 }
 void BigFileView::paintEvent(QPaintEvent *) {
+    if (wrap_) return;
     QPainter painter(viewport());
     painter.fillRect(viewport()->rect(), palette().base());
     const auto status = guarded([&]() -> ue_status {
@@ -341,6 +363,10 @@ ue_status BigFileView::scroll(uint64_t offset, uint64_t xOffset) {
     if (loading_) return UE_BUSY;
     if (offset > textBytes_) return UE_INVALID;
     if (xOffset > uint64_t(std::numeric_limits<int>::max())) return UE_RESOURCE;
+    if (wrap_) {
+        scrollEditorViewport(wrapEditor_, offset, 0);
+        return UE_OK;
+    }
     uint64_t at = 0;
     for (size_t index = 0; index < fragments_.size(); ++index) {
         const auto &text = fragments_[index].text;
@@ -362,7 +388,22 @@ ue_status BigFileView::scroll(uint64_t offset, uint64_t xOffset) {
 
 namespace uniedit {
 int BigFileView::gutterWidth() const {
-    return fontMetrics().horizontalAdvance(QStringLiteral("18446744073709551615 ↪ "));
+    // Размер задают только видимые номера, а не полный диапазон uint64.
+    // Поле строковых команд при необходимости задаёт дополнительный минимум.
+    int width = fontMetrics().horizontalAdvance(QStringLiteral("?"));
+    const auto first = size_t(verticalScrollBar()->value());
+    const auto count = size_t((viewport()->height() + lineHeight() - 1) / lineHeight());
+    const auto last = std::min(fragments_.size(), first + count);
+    for (size_t index = first; index < last; ++index) {
+        const auto &fragment = fragments_[index];
+        QString label = fragment.line ? QString::number(fragment.line) : QStringLiteral("?");
+        if (fragment.flags & 4) label = QStringLiteral("…");
+        if (fragment.flags & 1) label += QStringLiteral(" ↪");
+        width = std::max(width, fontMetrics().horizontalAdvance(label));
+    }
+    const auto prefix = property("uniedit-prefix-columns").toInt();
+    width = std::max(width, prefix * fontMetrics().horizontalAdvance(QLatin1Char('M')));
+    return width + 8;
 }
 uint64_t BigFileView::hitPosition(const QPoint &point) const {
     if (fragments_.empty()) return 0;
@@ -394,11 +435,17 @@ void BigFileView::sendSelection() noexcept {
         ue_event event{};event.kind=UE_EVENT_ACTION;
         event.arg0=pendingKind_;event.arg1=pendingSelection_;
         if(pendingKind_==UE_ACTION_SELECT_POSITION){
-            uint64_t first=0;
-            for(size_t i=0;i<size_t(verticalScrollBar()->value())&&i<fragments_.size();++i)first+=uint64_t(fragments_[i].text.size());
+            const uint64_t first = wrap_ ? editorViewportOffset(wrapEditor_) : fragmentViewportOffset();
             event.arg1|=first<<32;
         }
-        return sink_(event);
+        if (wrap_) {
+            event.request_id = wrapSerial_;
+            const auto status = captureEditorState(wrapEditor_, event.payload_handle);
+            if (status != UE_OK) return status;
+        }
+        const auto status = sink_(event);
+        if (status != UE_OK && event.payload_handle) ue_payload_free(event.payload_handle);
+        return status;
     });
     if(status==UE_BUSY)selectionTimer_.start(20);
     else if(status==UE_OK&&selecting_&&pendingKind_==UE_ACTION_NAVIGATE)selectionTimer_.start(100);

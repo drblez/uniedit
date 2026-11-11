@@ -87,6 +87,9 @@ func (o *desktopOwner) projectMode(ctx context.Context, r *desktopRecord, forceW
 	if err != nil {
 		return err
 	}
+	// Раскладка soft wrap одной огромной строки Scintilla не должна читать
+	// весь root в GUI: крупный документ остаётся bounded Windowed-проекцией.
+	forceWindow = forceWindow || o.wrapped[e.Document.Snapshot().ID] && upper > 256<<10
 	full, err := projectionPeak(upper, e.Root.Stats().LineBreaks, !r.full)
 	if err != nil {
 		full.Known = false
@@ -393,6 +396,23 @@ func (o *desktopOwner) navigate(ctx context.Context, r *desktopRecord, job deskt
 		if err = errors.Join(err, decodeErr); err != nil {
 			return err
 		}
+		wrapped := ack.Arg1 != 0
+		if wrapped && !r.full && snap.Caret == old {
+			refreshed, err := o.reloadWrappedEditorEdge(ctx, r, key, old)
+			if err != nil {
+				return err
+			}
+			if refreshed {
+				state = r.editor.View.Snapshot()
+				retry := o.request(r, qt.NavigateLocalCommand)
+				retry.Arg0, retry.Arg1 = req.Arg0, req.Arg1
+				ack, err = o.client.Call(ctx, retry, nil)
+				snap, decodeErr = qt.DecodeViewSnapshot(ack)
+				if err = errors.Join(err, decodeErr); err != nil {
+					return err
+				}
+			}
+		}
 		mapped, err := r.localRange(ctx, snap.Caret, snap.Caret)
 		if err != nil {
 			return err
@@ -406,7 +426,7 @@ func (o *desktopOwner) navigate(ctx context.Context, r *desktopRecord, job deskt
 		state.Viewport = viewport.Start
 		r.xOffset = snap.XOffset
 		r.serial = snap.Serial
-		if !r.full && (snap.Caret == old || key == 0x01000010 || key == 0x01000011) {
+		if !r.full && !wrapped && (snap.Caret == old || key == 0x01000010 || key == 0x01000011) {
 			nativePositioned = false
 			if key == 0x01000010 || key == 0x01000011 || key == 0x01000013 || key == 0x01000015 || key == 0x01000016 || key == 0x01000017 {
 				target, err = r.editor.lineMotion(ctx, state.Cursor, key)

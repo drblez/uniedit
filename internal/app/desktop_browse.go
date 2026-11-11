@@ -23,6 +23,20 @@ func (o *desktopOwner) browsePage(ctx context.Context, r *desktopRecord, input *
 	if !observedSource(r.source.Source, metadata) {
 		return source.ErrStaleSource
 	}
+	// Native знает visual rows, Go — глобальные raw позиции. На границе страницы
+	// подгружаем соседний участок, сохраняя исходную каретку для повторного шага.
+	var wrappedRetry *desktopJob
+	if job.action == qt.NavigateAction && o.wrapped[r.source.Document.Snapshot().ID] {
+		handled, reload, err := o.wrappedBrowseStep(ctx, r, job, r.fileNavigator(input))
+		if err != nil || handled {
+			return err
+		}
+		if reload != nil {
+			copy := job
+			wrappedRetry = &copy
+			job.action, job.arg, job.position = qt.SeekAction, 0, reload
+		}
+	}
 	state := r.source.Document.Snapshot()
 	state.RootID = r.root
 	state.Revision = document.Revision(r.revision)
@@ -138,6 +152,11 @@ func (o *desktopOwner) browsePage(ctx context.Context, r *desktopRecord, input *
 	}
 	if err = o.tabMetadata(ctx, r); err != nil {
 		return err
+	}
+	if wrappedRetry != nil {
+		if _, _, err = o.wrappedBrowseStep(ctx, r, *wrappedRetry, nil); err != nil {
+			return err
+		}
 	}
 	select {
 	case o.progress <- DesktopEvent{Kind: "Browsed", DocumentID: state.ID, Bytes: offset, Revision: state.Revision, Mode: document.Browse, ReadOnly: true, View: r.source.View.Snapshot()}:

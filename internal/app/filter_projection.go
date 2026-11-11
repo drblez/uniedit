@@ -346,9 +346,31 @@ func (o *desktopOwner) resetFilterMoves(ctx context.Context, r *desktopRecord, r
 	if f == nil {
 		return nil
 	}
+	// Перенос мог быть включён уже после фильтра. Сохранённый Full в таком
+	// случае нельзя раскладывать целиком: сначала возвращаем его без soft wrap,
+	// затем строим bounded окно и включаем layout на нём. Пустого кадра нет.
+	boundedWrap := false
+	if r.editor != nil && f.original.full && o.wrapped[r.source.Document.Snapshot().ID] {
+		upper, err := r.editor.storedUpperUTF8()
+		if err != nil {
+			return err
+		}
+		boundedWrap = upper > 256<<10
+	}
+	if boundedWrap {
+		if _, err := o.client.Call(ctx, o.request(r, qt.WrapCommand), nil); err != nil {
+			return err
+		}
+	}
 	req := o.request(r, qt.FilterRestoreCommand)
 	req.Arg0 = uint64(f.original.handle)
 	if _, err := o.client.Call(ctx, req, nil); err != nil {
+		if boundedWrap {
+			restore := o.request(r, qt.WrapCommand)
+			restore.Arg0 = 1
+			_, failure := o.client.Call(ctx, restore, nil)
+			return errors.Join(err, failure)
+		}
 		return err
 	}
 	if !retain {
@@ -382,6 +404,16 @@ func (o *desktopOwner) resetFilterMoves(ctx context.Context, r *desktopRecord, r
 		}
 	} else {
 		if err := r.source.View.Apply(f.originalView.Revision, f.originalView); err != nil {
+			return err
+		}
+	}
+	if boundedWrap {
+		if err := o.project(ctx, r); err != nil {
+			return err
+		}
+		restore := o.request(r, qt.WrapCommand)
+		restore.Arg0 = 1
+		if _, err := o.client.Call(ctx, restore, nil); err != nil {
 			return err
 		}
 	}

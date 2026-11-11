@@ -95,41 +95,40 @@ func (o *desktopOwner) promptSearchMode(ctx context.Context, r *desktopRecord, m
 		}
 		offset = end
 	}
-	for {
-		var event qt.Event
-		select {
-		case <-ctx.Done():
-			return answer, false, ctx.Err()
-		case event = <-o.prompts:
-		}
-		if event.Kind != qt.SearchQueryEvent || event.Payload != 0 || event.Status != qt.OK || event.RequestID != token || event.View != request.View || event.DocumentID != request.DocumentID || event.Revision != request.ExpectedRevision || event.WindowGeneration != request.WindowGeneration || event.Arg0 > 1 {
-			return answer, false, ErrInvalid
-		}
-		if event.Arg0 == 0 {
-			return answer, false, nil
-		}
-		upper := event.Arg1
-		if upper%4 != 0 || upper > uint64(math.MaxInt)-(2<<20) {
-			return answer, false, worker.ErrNoMemory
-		}
-		credit := upper + 2<<20
-		lease, err := o.admitSearchQuery(ctx, credit)
-		if err != nil {
-			return answer, false, err
-		}
-		answer, err = o.readSearchQuery(ctx, token, upper, credit)
-		if err != nil {
-			lease.Release()
-			return answer, false, err
-		}
-		_, err = o.client.Call(ctx, qt.Request{Kind: qt.SearchResolveCommand, Arg0: token}, nil)
-		if err != nil {
-			lease.Release()
-			return answer, false, err
-		}
-		answer.memory = lease
-		return answer, true, nil
+	// Один ответ завершает transfer; повторного запроса допуска по памяти нет.
+	var event qt.Event
+	select {
+	case <-ctx.Done():
+		return answer, false, ctx.Err()
+	case event = <-o.prompts:
 	}
+	if event.Kind != qt.SearchQueryEvent || event.Payload != 0 || event.Status != qt.OK || event.RequestID != token || event.View != request.View || event.DocumentID != request.DocumentID || event.Revision != request.ExpectedRevision || event.WindowGeneration != request.WindowGeneration || event.Arg0 > 1 {
+		return answer, false, ErrInvalid
+	}
+	if event.Arg0 == 0 {
+		return answer, false, nil
+	}
+	upper := event.Arg1
+	if upper%4 != 0 || upper > uint64(math.MaxInt)-(2<<20) {
+		return answer, false, worker.ErrNoMemory
+	}
+	credit := upper + 2<<20
+	lease, err := o.admitSearchQuery(ctx, credit)
+	if err != nil {
+		return answer, false, err
+	}
+	answer, err = o.readSearchQuery(ctx, token, upper, credit)
+	if err != nil {
+		lease.Release()
+		return answer, false, err
+	}
+	_, err = o.client.Call(ctx, qt.Request{Kind: qt.SearchResolveCommand, Arg0: token}, nil)
+	if err != nil {
+		lease.Release()
+		return answer, false, err
+	}
+	answer.memory = lease
+	return answer, true, nil
 }
 
 // maxSearchSelection ограничивает выделенный блок, подставляемый в поле запроса:

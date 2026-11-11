@@ -90,3 +90,8 @@ SOURCES += $$PWD/help.cpp
 
 HEADERS += $$PWD/panel_memory.h
 SOURCES += $$PWD/panel_memory.cpp
+
+HEADERS += $$PWD/view_layout.h
+SOURCES += $$PWD/view_layout.cpp
+SOURCES += $$PWD/browse_wrapping.cpp
+SOURCES += $$PWD/wrap_view.cpp

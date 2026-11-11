@@ -488,6 +488,11 @@ CaptureView и Action возвращают owned 32-byte LE payload: anchor, car
 видимой строки и горизонтальная прокрутка. ACK.arg0 либо Action.requestID содержит
 selection serial пользователя. Программный clamp не увеличивает serial; Ctrl+A
 хранится как глобальный DocRange даже при частично показанном выделении.
+При soft wrap начало видимой строки означает начало верхней экранной подстроки.
+CaptureView/NavigateLocal ACK.arg1 содержит 0 без переноса и 1 с переносом.
+Browse без переноса возвращает CaptureView ACK.arg1=0 без payload; Browse с
+переносом использует тот же снимок и serial, что и редактор. SetSelection Browse
+принимает anchor/caret в любом порядке, сохраняя направление выделения.
 Все Windowed navigation actions переводятся в Go, чтобы сохранить логический
 anchor через края окна. Native undo не включается.
 
@@ -503,6 +508,14 @@ CreateEditor.arg1 может ссылаться на старый вид тог�
 сохраняя title/активность. Старый handle становится недействительным. Во время
 перехода native binding хранится отдельно от уже продвинувшегося DocumentSnapshot.
 Проекция не является ещё одной историей или владельцем текста.
+
+Action 57 `WRAP` переключает перенос текущей вкладки. Команда 71 `WRAP` задаёт
+его явно: Arg0=0/1, Arg1=0, flags=0, payload отсутствует, полный актуальный
+document/view/revision/generation binding обязателен. Режим переживает SwapView,
+фильтр/RESET и переключение вкладок; после закрытия вкладки удаляется. Он не
+меняет байты, revision и Undo. Full/Windowed используют SC_WRAP_CHAR, Browse —
+readonly Scintilla той же ограниченной страницы без вставленных LF. При переносе
+крупный edit root использует Windowed; горизонтальная прокрутка отключена.
 
 Dialog — неблокирующий запрос с requestID и исходным binding. Результат Event 7
 Dialog повторяет binding/requestID, arg0=вид, arg1=выбор и optional owned UTF-8

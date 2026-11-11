@@ -1,4 +1,5 @@
 #include "actions.h"
+#include "view_layout.h"
 #include "ScintillaEditBase.h"
 #include <QApplication>
 #include <QClipboard>
@@ -13,11 +14,9 @@ ue_status captureEditorState(ScintillaEditBase *editor, ue_handle &payload) {
     // bytes хранит именно offsets UTF-8 текущей проекции. Строка viewport сначала
     // переводится из display-line (с учётом fold) в document-line Scintilla.
     uint8_t bytes[32]{};
-    const auto firstLine =
-        editor->send(SCI_DOCLINEFROMVISIBLE, editor->send(SCI_GETFIRSTVISIBLELINE));
     const uint64_t values[] = {uint64_t(editor->send(SCI_GETANCHOR)),
                                uint64_t(editor->send(SCI_GETCURRENTPOS)),
-                               uint64_t(editor->send(SCI_POSITIONFROMLINE, firstLine)),
+                               editorViewportOffset(editor),
                                uint64_t(editor->send(SCI_GETXOFFSET))};
     for (int index = 0; index < 4; ++index)
         qToLittleEndian<quint64>(values[index], bytes + index * 8);

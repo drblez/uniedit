@@ -263,7 +263,7 @@ func (o *desktopOwner) tabMetadata(ctx context.Context, r *desktopRecord) error 
 		return err
 	}
 	req := o.request(r, qt.SetTabStateCommand)
-	for _, a := range []uint64{qt.JSONTreeAction, qt.XMLTreeAction, qt.StructureCursorAction, qt.XPathAction, qt.XMLValidateAction, qt.XMLTextAction, qt.XMLAttributesAction, qt.XMLFoldAction, qt.FoldBlockAction, qt.UnfoldAllAction, qt.JSONValidateAction, qt.JSONLValidateAction, qt.JSONKeysAction, qt.JSONValuesAction, qt.OnlyAction, qt.ContextAction, qt.ExcludeAction, qt.ResetFilterAction, qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction, qt.GoToLineAction} {
+	for _, a := range []uint64{qt.WrapAction, qt.JSONTreeAction, qt.XMLTreeAction, qt.StructureCursorAction, qt.XPathAction, qt.XMLValidateAction, qt.XMLTextAction, qt.XMLAttributesAction, qt.XMLFoldAction, qt.FoldBlockAction, qt.UnfoldAllAction, qt.JSONValidateAction, qt.JSONLValidateAction, qt.JSONKeysAction, qt.JSONValuesAction, qt.OnlyAction, qt.ContextAction, qt.ExcludeAction, qt.ResetFilterAction, qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction, qt.GoToLineAction} {
 		req.Arg0 |= 1 << a
 	}
 	if r.editor == nil && r.filter == nil {
@@ -273,7 +273,7 @@ func (o *desktopOwner) tabMetadata(ctx context.Context, r *desktopRecord) error 
 		req.Arg0 |= 1 << qt.PrepareEditAction
 	}
 	if r.pendingProjection {
-		req.Arg0 = 1<<qt.CloseTabAction | 1<<qt.FindAction | 1<<qt.FindNextAction | 1<<qt.GoToLineAction
+		req.Arg0 = 1<<qt.WrapAction | 1<<qt.CloseTabAction | 1<<qt.FindAction | 1<<qt.FindNextAction | 1<<qt.GoToLineAction
 	}
 	if !readonly {
 		for _, a := range []uint64{qt.XMLFormatAction, qt.JSONFormatAction, qt.JSONLFormatAction, qt.UndoAction, qt.RedoAction, qt.SaveAction, qt.SaveAsAction, qt.CutAction, qt.PasteAction, qt.ReplaceAction} {
@@ -358,7 +358,21 @@ func (r *desktopRecord) unitRange(ctx context.Context, start, end uint64) (docum
 // capture хранит логическое выделение, пока native serial не подтверждает новый ввод.
 func (o *desktopOwner) capture(ctx context.Context, r *desktopRecord, s *qt.ViewSnapshot) error {
 	if r.editor == nil {
-		return nil
+		if s == nil {
+			ack, err := o.client.Call(ctx, o.request(r, qt.CaptureViewCommand), nil)
+			if err != nil {
+				return err
+			}
+			if ack.Arg1 == 0 {
+				return nil
+			}
+			snapshot, err := qt.DecodeViewSnapshot(ack)
+			if err != nil {
+				return err
+			}
+			s = &snapshot
+		}
+		return o.captureBrowseView(r, *s, false)
 	}
 	if s == nil {
 		ack, err := o.client.Call(ctx, o.request(r, qt.CaptureViewCommand), nil)
@@ -891,6 +905,33 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 	// после завершения ранее принятой native proposal.
 	if job.action != qt.SaveAction && job.action != qt.SaveAsAction && (job.revision != r.revision || job.generation != r.generation) {
 		return DesktopEvent{}, document.ErrStale
+	}
+	if r.editor == nil && job.snapshot != nil {
+		snapshot := *job.snapshot
+		// Shift-click использует глобальный anchor, даже когда native показывает
+		// только его обрезанный край на resident странице. selectBrowse применит target.
+		if job.action == qt.SelectPositionAction && job.arg&(1<<63) != 0 {
+			state := r.source.View.Snapshot()
+			anchor := state.Cursor
+			if state.Selection.Active {
+				anchor = state.Selection.Range.Start
+				if anchor == state.Cursor {
+					anchor = state.Selection.Range.End
+				}
+			}
+			if _, visible := pageLocal(r.page, anchor); !visible {
+				snapshot.Serial = r.serial
+			}
+		}
+		if err := o.capture(ctx, r, &snapshot); err != nil {
+			return DesktopEvent{}, err
+		}
+		r.serial = job.snapshot.Serial
+	}
+	if job.action == qt.WrapAction {
+		err := o.toggleWrap(ctx, r)
+		state := r.source.Document.Snapshot()
+		return DesktopEvent{Kind: "WrapChanged", DocumentID: state.ID, Mode: state.Mode, Revision: state.Revision}, err
 	}
 	if job.action >= qt.XMLValidateAction && job.action <= qt.XMLFoldAction {
 		return o.xmlAction(ctx, r, job.action)

@@ -9,6 +9,8 @@ package qtprobe
 #include <stdint.h>
 #include <stdlib.h>
 int ue_probe_theme_snapshot(const char *path);
+int ue_probe_wrap_sample(uint64_t token,int width);
+uint64_t ue_probe_wrap_field(int field);
 int ue_probe_theme_snapshot_status();
 int ue_probe_context(const char *expected);
 int ue_probe_context_checked();
@@ -54,6 +56,8 @@ int ue_probe_style_disabled_shown(void);
 int ue_probe_active_editor(void);
 uint64_t ue_probe_editor_handle(void);
 int ue_probe_action(uint64_t id);
+int ue_probe_action_ready(uint64_t id);
+int ue_probe_action_is_ready();
 int ue_probe_global_scroll(uint64_t position);
 int ue_probe_sample_browse();
 int ue_probe_browse_click(uint64_t handle,int row,int shift);
@@ -76,6 +80,14 @@ int ue_probe_modal_active(void);
 */
 import "C"
 import "unsafe"
+
+// sampleWrap ставит resize/снимок активной проекции в GUI очередь.
+func sampleWrap(token uint64, width int) bool {
+	return C.ue_probe_wrap_sample(C.uint64_t(token), C.int(width)) != 0
+}
+
+// wrapField читает атомарную копию поля; field 0 содержит token готовности.
+func wrapField(field int) uint64 { return uint64(C.ue_probe_wrap_field(C.int(field))) }
 
 // replaceDialog заполняет общий диалог замены с явным regexp режимом.
 func replaceDialog(pattern, replacement string, regexp bool) bool {
@@ -117,6 +129,12 @@ func closeTab(index int) bool { return C.ue_probe_close_tab(C.int(index)) != 0 }
 func sampleEditor() bool           { return C.ue_probe_active_editor() != 0 }
 func editorHandle() uint64         { return uint64(C.ue_probe_editor_handle()) }
 func triggerAction(id uint64) bool { return C.ue_probe_action(C.uint64_t(id)) != 0 }
+
+// sampleActionReady запрашивает GUI-снимок доступности команды без её вызова.
+func sampleActionReady(id uint64) bool { return C.ue_probe_action_ready(C.uint64_t(id)) != 0 }
+
+// actionIsReady читает атомарный результат последней GUI-пробы.
+func actionIsReady() bool { return C.ue_probe_action_is_ready() != 0 }
 
 // checkClipboard сравнивает только синтетическое значение внутри GUI thread.
 func checkClipboard(text string) bool {

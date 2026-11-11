@@ -7,6 +7,7 @@
 #include "edit_events.h"
 #include "editor_styling.h"
 #include "main_window.h"
+#include "view_layout.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
@@ -759,9 +760,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         editor->send(SCI_EMPTYUNDOBUFFER);
         lineNumberMargin(editor, document.mode);
         editor->send(SCI_SETSEL, anchor, caret);
-        const auto line = editor->send(SCI_LINEFROMPOSITION, viewport);
-        editor->send(SCI_SETFIRSTVISIBLELINE, editor->send(SCI_VISIBLEFROMDOCLINE, line));
-        editor->send(SCI_SETXOFFSET, xOffset);
+        scrollEditorViewport(editor, viewport, xOffset);
         document.programmatic = false;
         delete document.draftEditor.data();
         reply.arg0 = document.lastNativeSeq;
@@ -836,6 +835,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         return clipboard_->execute(request, payload);
     if (request.kind == UE_CMD_CAPTURE_VIEW) {
         reply.arg0 = document.selectionSerial;
+        reply.arg1 = editor->send(SCI_GETWRAPMODE) != SC_WRAP_NONE;
         return captureEditorState(editor, reply.payload_handle);
     }
     if (request.kind == UE_CMD_NAVIGATE_LOCAL) {
@@ -852,15 +852,14 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
             modifiers |= Qt::ControlModifier;
         static_cast<Editor *>(editor)->navigateLocal(key, modifiers);
         reply.arg0 = document.selectionSerial;
+        reply.arg1 = editor->send(SCI_GETWRAPMODE) != SC_WRAP_NONE;
         return captureEditorState(editor, reply.payload_handle);
     }
     if (request.kind == UE_CMD_SCROLL_VIEW) {
         if (request.arg0 > binding.length || !nativeRange(request.arg0) ||
             request.arg1 > uint64_t(std::numeric_limits<int>::max()))
             return UE_INVALID;
-        const auto line = editor->send(SCI_LINEFROMPOSITION, request.arg0);
-        editor->send(SCI_SETFIRSTVISIBLELINE, editor->send(SCI_VISIBLEFROMDOCLINE, line));
-        editor->send(SCI_SETXOFFSET, request.arg1);
+        scrollEditorViewport(editor, request.arg0, request.arg1);
         return UE_OK;
     }
     if (request.kind == UE_CMD_PASTE)
@@ -1052,6 +1051,13 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
         return clipboard_->execute(request, payload);
     if (request.kind == UE_CMD_SCROLL_VIEW)
         return payload.isEmpty() ? widget->scroll(request.arg0, request.arg1) : UE_INVALID;
+    if (request.kind == UE_CMD_CAPTURE_VIEW)
+        return widget->captureWrapped(reply);
+    if (request.kind == UE_CMD_NAVIGATE_LOCAL) {
+        const auto key = int(request.arg0);
+        if (key < Qt::Key_Home || key > Qt::Key_PageDown) return UE_INVALID;
+        return widget->navigateWrapped(uint32_t(key), request.arg1, reply);
+    }
     if (request.kind == UE_CMD_SET_SELECTION)
         return request.flags & ~uint32_t(UE_SELECTION_REVEAL) ? UE_INVALID : widget->setSelection(request.arg0, request.arg1);
     if (request.kind == UE_CMD_STYLE_PALETTE) {
