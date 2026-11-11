@@ -74,14 +74,21 @@ func (c *RootSerializer) WriteRange(ctx context.Context, raw document.RawRange, 
 				return nil
 			}
 			// При прежней кодировке недопустимые единицы сохраняются raw-путём
-			// побайтно; в другой кодировке их исходные байты не представимы.
-			if value.Invalid != 0 {
-				return ErrUnrepresentable
-			}
+			// побайтно. UTF-8 принимает их байтами проекции, как показывает их
+			// редактор (документ переводится в UTF-8 при непредставимой вставке);
+			// в остальных кодировках их исходные байты не представимы.
 			var scalar [4]byte
-			n, err := encodeScalar(format.Encoding, value.Value, &scalar)
-			if err != nil {
-				return err
+			n := 0
+			if value.Invalid != 0 {
+				if format.Encoding != document.UTF8 {
+					return ErrUnrepresentable
+				}
+				n = len(value.AppendUTF8(scalar[:0]))
+			} else {
+				var err error
+				if n, err = encodeScalar(format.Encoding, value.Value, &scalar); err != nil {
+					return err
+				}
 			}
 			if len(output)-used < n {
 				if err = flush(); err != nil {

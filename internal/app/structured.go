@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/search"
@@ -159,7 +158,7 @@ func (o *desktopOwner) revealStructuredRange(ctx context.Context, r *desktopReco
 		return err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		failure = errors.Join(failure, file.Close(cleanup))
 	}()
@@ -200,7 +199,7 @@ func (o *desktopOwner) structuredCursor(ctx context.Context, r *desktopRecord) (
 		return 0, err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		failure = errors.Join(failure, file.Close(cleanup))
 	}()

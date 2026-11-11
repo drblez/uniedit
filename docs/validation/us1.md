@@ -121,7 +121,8 @@ Sparse anchor origin не может одновременно называть r
 
 Flusher использует один принадлежащий caller Go loop с периодом 1 с, без Qt timer
 и без внутренних дополнительных горутин. ObserveProtection читает отдельный WAL
-status: 4 с — backpressure, 5 с — ProtectionFailed; его не блокирует Sync.
+status: отставание — Lagging без ограничения ввода, ProtectionFailed — только
+отказ записи; его не блокирует Sync.
 Sync error/panic не продвигает DurableSequence и не вызывает retry; panic содержит
 безопасный trace. В настоящий offscreen QDialog (≈5102,7 мс) durable point пришла
 через ≈1006,7 мс, пока диалог был открыт. Go/Qt tests с race — PASS; timing под

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
@@ -33,14 +32,14 @@ func (o *desktopOwner) openFilterInput(ctx context.Context, r *desktopRecord) (*
 	state := r.source.Document.Snapshot()
 	_, snapshots, err := o.captureSearch(ctx, nativeSearchQuery{Scope: 1, CurrentDocument: state.ID})
 	if err != nil {
-		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		detached, cancel := worker.Detached(ctx)
 		defer cancel()
 		return nil, nil, errors.Join(err, scratch.Close(detached), scratchDir.Close(detached), f.close(detached))
 	}
 	snapshot := snapshots[state.ID]
 	var input *SearchInput
 	cleanup := func() error {
-		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		detached, cancel := worker.Detached(ctx)
 		defer cancel()
 		var failure error
 		if input != nil {
@@ -122,6 +121,7 @@ func (o *desktopOwner) validateFilterEdit(ctx context.Context, r *desktopRecord,
 	if r.filter == nil {
 		return nil
 	}
+	r.filter.reveal = false
 	release, err := o.pool.AcquireBulk(ctx, true)
 	if err != nil {
 		return err
@@ -155,7 +155,11 @@ func (o *desktopOwner) validateFilterEdit(ctx context.Context, r *desktopRecord,
 			return emit(line)
 		})
 	}
-	if err = view.ValidateVisibleEdit(ctx, input.Input, r.filter.visible, first, last); err != nil {
+	// Диапазон со скрытыми строками не отклоняет правку: она выполняется над всем
+	// диапазоном, а rebuildFilterAfterEdit затем раскрывает строки снятием фильтра.
+	if err = view.ValidateVisibleEdit(ctx, input.Input, r.filter.visible, first, last); errors.Is(err, view.ErrHiddenRange) {
+		r.filter.reveal = true
+	} else if err != nil {
 		return err
 	}
 	if changedFirst == 0 && first == input.Input.Bytes {

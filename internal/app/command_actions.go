@@ -160,7 +160,7 @@ func (o *desktopOwner) withCommandInput(ctx context.Context, r *desktopRecord, r
 		if ack.Arg0 == 1 && session.ObserveProtection(r.editor.Log.Snapshot(), time.Now()).BlockInput {
 			return
 		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		req.Arg0 = ack.Arg0
 		_, err := o.client.Call(cleanup, req, nil)
@@ -259,7 +259,7 @@ func (o *desktopOwner) commandFindSpan(ctx context.Context, r *desktopRecord, qu
 		input, err := OpenSearchRoot(ctx, c.pool, c.path, snapshot.root, scratch)
 		if input != nil {
 			defer func() {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				cleanup, cancel := worker.Detached(ctx)
 				defer cancel()
 				failure = errors.Join(failure, input.Close(cleanup))
 			}()

@@ -63,19 +63,38 @@ func (o *desktopOwner) promptSearchMode(ctx context.Context, r *desktopRecord, m
 		request = o.request(r, qt.SearchDialogCommand)
 	}
 	request.Arg0 = mode
-	ack, err := o.client.Call(ctx, request, nil)
+	var selection []byte
+	if r != nil && mode <= 2 {
+		var err error
+		if selection, err = o.searchSelection(ctx, r); err != nil {
+			return answer, false, err
+		}
+	}
+	first := selection[:min(len(selection), qt.MaxPayloadBytes)]
+	request.Arg1 = uint64(len(selection))
+	ack, err := o.client.Call(ctx, request, first)
 	if err != nil {
 		return answer, false, err
 	}
 	token := ack.RequestID
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		_, err := o.client.Call(cleanup, qt.Request{Kind: qt.SearchResolveCommand, Arg0: token, Arg1: 2}, nil)
 		if !qt.IsStatus(err, qt.StaleHandle) {
 			failure = errors.Join(failure, err)
 		}
 	}()
+	// Остаток выделения передаётся порциями; панель показывается после последней.
+	for offset := len(first); offset < len(selection); {
+		part := request
+		part.Flags, part.Arg0, part.Arg1 = 1, token, uint64(offset)
+		end := offset + min(len(selection)-offset, qt.MaxPayloadBytes)
+		if _, err = o.client.Call(ctx, part, selection[offset:end]); err != nil {
+			return answer, false, err
+		}
+		offset = end
+	}
 	for {
 		var event qt.Event
 		select {
@@ -111,6 +130,35 @@ func (o *desktopOwner) promptSearchMode(ctx context.Context, r *desktopRecord, m
 		answer.memory = lease
 		return answer, true, nil
 	}
+}
+
+// maxSearchSelection ограничивает выделенный блок, подставляемый в поле запроса:
+// больший блок оставляет поле пустым, чтобы не копировать в панель гигабайтное
+// выделение целиком.
+const maxSearchSelection = 1 << 20
+
+// errSearchSelectionLarge прекращает чтение выделения сверх maxSearchSelection.
+var errSearchSelectionLarge = errors.New("выделение больше предела поля запроса")
+
+// searchSelection возвращает выделенный блок текущего вида для поля запроса либо
+// nil, если выделения нет или оно больше maxSearchSelection.
+func (o *desktopOwner) searchSelection(ctx context.Context, r *desktopRecord) ([]byte, error) {
+	stream, selected, err := o.selectionStream(r)
+	if err != nil || !selected {
+		return nil, err
+	}
+	var text []byte
+	err = stream(ctx, func(data []byte) error {
+		if len(text)+len(data) > maxSearchSelection {
+			return errSearchSelectionLarge
+		}
+		text = append(text, data...)
+		return nil
+	})
+	if errors.Is(err, errSearchSelectionLarge) {
+		return nil, nil
+	}
+	return text, err
 }
 
 // admitSearchQuery учитывает aggregate peak native chunks/owned payload/Go builder

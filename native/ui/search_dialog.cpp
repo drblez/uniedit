@@ -140,6 +140,10 @@ void SearchDialog::hideRow(QWidget *widget) {
         return;
     }
 }
+void SearchDialog::setPattern(const QString &text) {
+    pattern_->setPlainText(text);
+    pattern_->selectAll();
+}
 void SearchDialog::prepareHandler(std::function<ue_status(uint64_t)> handler) { prepare_ = std::move(handler); }
 uint64_t SearchDialog::patternUpperBytes() const { return uint64_t(std::max(0, pattern_->document()->characterCount() - 1)) * 4; }
 void SearchDialog::scopeChanged() {

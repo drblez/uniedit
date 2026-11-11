@@ -19,16 +19,22 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
-// errInsideUnit означает правку, конец которой лежит внутри недопустимой единицы
-// проекции (тройки UTF-16), адресуемой native побайтно.
-var errInsideUnit = errors.New("правка внутри недопустимой единицы")
-
 // desktopEdit удерживает одну незавершённую native транзакцию и её причину отказа.
 type desktopEdit struct {
 	proposal         *PreparedEdit
 	sequence, origin uint64
 	failure          error
+	// widened отмечает диапазон, расширенный до целых недопустимых единиц: native
+	// показывает иной результат, и проекция перестраивается из root.
+	widened bool
+	// retained копирует принятый ввод документа не в UTF-8 до maxRetainedInput,
+	// чтобы повторить его после перехода на UTF-8; dropped — ввод больше предела.
+	retained []byte
+	dropped  bool
 }
+
+// maxRetainedInput ограничивает копию ввода для повтора после перехода на UTF-8.
+const maxRetainedInput = 64 << 20
 
 // stateDirectory открывает одну capability State; имена поколений создаются только no-clobber.
 func (o *desktopOwner) stateDirectory(ctx context.Context) error {
@@ -88,7 +94,7 @@ func (o *desktopOwner) prepareRecord(ctx context.Context, r *desktopRecord) (fai
 		input, err = o.pool.OpenSource(ctx, worker.ViewportRole, r.source.Source.CanonicalPath, []worker.ResourceKey{{VolumeID: options.Expected.Identity.VolumeID, Generation: 1, Known: true}})
 		if input != nil {
 			defer func() {
-				cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				cleanup, cancel := worker.Detached(ctx)
 				defer cancel()
 				failure = errors.Join(failure, input.Close(worker.WithOperationID(cleanup, o.operation)))
 			}()
@@ -171,7 +177,7 @@ func (o *desktopOwner) installEditor(ctx context.Context, r *desktopRecord) (fai
 		}
 		var disposeErr error
 		if r.handle != previous.handle {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			_, disposeErr = o.client.Call(cleanup, o.request(r, qt.DisposeViewCommand), nil)
 		}
@@ -182,7 +188,7 @@ func (o *desktopOwner) installEditor(ctx context.Context, r *desktopRecord) (fai
 			r.hidden = &failed
 			failure = errors.Join(failure, disposeErr)
 		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		failure = errors.Join(failure, o.tabMetadata(cleanup, r))
 	}()
@@ -331,6 +337,24 @@ func snapLocal(offset uint64, up bool, position func(uint64) (document.DocPositi
 	}
 }
 
+// unitRange переводит native диапазон, конец которого лежит внутри недопустимой
+// единицы проекции, в логический диапазон, охватывающий такие единицы целиком.
+func (r *desktopRecord) unitRange(ctx context.Context, start, end uint64) (document.DocRange, error) {
+	local := func(offset uint64) (document.DocPosition, error) {
+		span, err := r.localRange(ctx, offset, offset)
+		return span.Start, err
+	}
+	lo, _, err := snapLocal(start, false, local)
+	if err != nil {
+		return document.DocRange{}, err
+	}
+	hi, _, err := snapLocal(end, true, local)
+	if err != nil {
+		return document.DocRange{}, err
+	}
+	return document.DocRange{Start: lo, End: hi}, nil
+}
+
 // capture хранит логическое выделение, пока native serial не подтверждает новый ввод.
 func (o *desktopOwner) capture(ctx context.Context, r *desktopRecord, s *qt.ViewSnapshot) error {
 	if r.editor == nil {
@@ -391,7 +415,7 @@ func (o *desktopOwner) capture(ctx context.Context, r *desktopRecord, s *qt.View
 		state.Selection = view.Selection{Active: true, Range: document.DocRange{Start: lo, End: hi}}
 	}
 	// Привязанное выделение не совпадает с native, поэтому serial не принимается:
-	// editFrame тогда отображает native-позиции правки и отклоняет правку внутри
+	// editFrame тогда отображает native-позиции правки и сам расширяет её до целой
 	// единицы, а не подставляет расширенное логическое выделение.
 	if !anchorSnapped && !caretSnapped {
 		r.serial = s.Serial
@@ -419,20 +443,24 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		}
 		r.seq = f.Event.Arg0
 		span, err := r.localRange(ctx, f.Start, f.End)
-		// Конец правки внутри единицы проекции не имеет raw-позиции: такая правка
-		// отклоняется, а Resolve и перепроецирование возвращают прежний текст.
+		// Конец правки внутри недопустимой единицы проекции (тройки UTF-16, которую
+		// native адресует побайтно) не имеет raw-позиции: правка охватывает единицу
+		// целиком — начало привязывается вниз, конец вверх.
+		widened := false
 		if errors.Is(err, source.ErrInvalidEncoding) {
-			err = errInsideUnit
+			span, err = r.unitRange(ctx, f.Start, f.End)
+			widened = err == nil
 		}
 		logical := r.editor.View.Snapshot()
 		if logical.Selection.Active && r.serial == f.Event.RequestID {
 			span = logical.Selection.Range
 			err = nil
+			widened = false
 		}
 		if err == nil {
 			err = o.validateFilterEdit(ctx, r, span)
 		}
-		edit := &desktopEdit{sequence: f.Event.Arg0, origin: f.Event.Arg1, failure: err}
+		edit := &desktopEdit{sequence: f.Event.Arg0, origin: f.Event.Arg1, failure: err, widened: widened}
 		r.edit = edit
 		if err == nil {
 			// Native seq локален для пересоздаваемого view. Группу общей истории
@@ -450,6 +478,13 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		return DesktopEvent{}, document.ErrSequence
 	}
 	if f.Event.Kind == qt.EditDataEvent {
+		if r.editor.Root.Format().Encoding != document.UTF8 && !edit.dropped {
+			if len(edit.retained)+len(f.Data) > maxRetainedInput {
+				edit.retained, edit.dropped = nil, true
+			} else {
+				edit.retained = append(edit.retained, f.Data...)
+			}
+		}
 		if edit.failure == nil {
 			if edit.proposal.Received() != f.Event.Arg1 {
 				edit.failure = document.ErrSequence
@@ -515,7 +550,7 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 			return DesktopEvent{}, err
 		}
 	}
-	accept := edit.failure == nil && committed && keepFull && edit.origin == uint64(document.KeyboardEdit)
+	accept := edit.failure == nil && committed && keepFull && edit.origin == uint64(document.KeyboardEdit) && !edit.widened && !edit.proposal.relocated
 	// Native уже разместил каретку внутри сведённой единицы, а Go такую позицию
 	// не выдаёт: вместо ACCEPT проекция перестраивается из root.
 	if accept && deletion {
@@ -532,12 +567,89 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 	} else if err := o.resolveEdit(ctx, r, edit.sequence, committed); err != nil {
 		return DesktopEvent{}, errors.Join(edit.failure, err)
 	}
+	if !committed && errors.Is(edit.failure, source.ErrUnrepresentable) && edit.proposal != nil {
+		handled, err := o.offerUTF8(ctx, r, edit)
+		if err != nil {
+			return DesktopEvent{}, err
+		}
+		if handled {
+			edit.failure = nil
+		}
+	}
 	if err := o.tabState(ctx, r); err != nil {
 		return DesktopEvent{}, errors.Join(edit.failure, err)
 	}
 	o.tryStyling(ctx, r, false)
 	after = r.editor.Document.Snapshot()
 	return DesktopEvent{Kind: "Edited", DocumentID: after.ID, Mode: after.Mode}, edit.failure
+}
+
+// offerUTF8 предлагает перевести документ в UTF-8, когда ввод не представим в его
+// кодировке, и после согласия повторяет отклонённую правку edit. Возвращает
+// handled=true, если правка выполнена либо пользователь отказался от перехода.
+func (o *desktopOwner) offerUTF8(ctx context.Context, r *desktopRecord, edit *desktopEdit) (bool, error) {
+	e := r.editor
+	encoding := e.Root.Format().Encoding
+	if encoding == document.UTF8 {
+		return false, nil
+	}
+	// Переход на UTF-8 не меняет stored offsets прежних pieces, поэтому диапазон
+	// переносится в новый root через них.
+	start, err := e.Root.StoredOffsetOf(ctx, edit.proposal.span.Start)
+	if err != nil {
+		return false, err
+	}
+	end, err := e.Root.StoredOffsetOf(ctx, edit.proposal.span.End)
+	if err != nil {
+		return false, err
+	}
+	choice, _, err := o.prompt(ctx, r, 9, "Введённый символ не представим в кодировке "+string(encoding)+". Перевести документ в UTF-8 и выполнить ввод?")
+	if err != nil || choice == 0 {
+		return choice == 0, err
+	}
+	group, err := e.History.NextGroupID(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err = e.ConvertToUTF8(ctx, e.Document.Snapshot().Revision, group); err != nil {
+		return false, err
+	}
+	if edit.dropped {
+		// Ввод больше maxRetainedInput не сохранён: документ уже в UTF-8, ввод повторяет пользователь.
+		if err = o.project(ctx, r); err != nil {
+			return false, err
+		}
+		_, err = o.client.Call(ctx, qt.Request{Kind: qt.NoticeCommand}, []byte("Документ переведён в UTF-8. Повторите вставку."))
+		return true, err
+	}
+	from, err := e.Root.PositionAtStoredOffset(ctx, start)
+	if err != nil {
+		return false, err
+	}
+	to, err := e.Root.PositionAtStoredOffset(ctx, end)
+	if err != nil {
+		return false, err
+	}
+	if group, err = e.History.NextGroupID(ctx); err != nil {
+		return false, err
+	}
+	var stream func(func([]byte) error) error
+	if len(edit.retained) != 0 {
+		stream = func(emit func([]byte) error) error {
+			for data := edit.retained; len(data) > 0; {
+				n := min(len(data), 256<<10)
+				if err := emit(data[:n]); err != nil {
+					return err
+				}
+				data = data[n:]
+			}
+			return nil
+		}
+	}
+	if err = e.Replace(ctx, e.Document.Snapshot().Revision, document.DocRange{Start: from, End: to}, group, stream); err != nil {
+		return false, err
+	}
+	return true, o.project(ctx, r)
 }
 
 // acceptEdit подтверждает native правку sequence командой ACCEPT: native
@@ -1019,7 +1131,7 @@ func (o *desktopOwner) copySelection(ctx context.Context, r *desktopRecord) (fai
 	done := false
 	defer func() {
 		if !done {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			abort := o.request(r, qt.ClipboardAbortCommand)
 			abort.Arg1 = o.operation

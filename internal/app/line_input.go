@@ -6,7 +6,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/command"
@@ -30,7 +29,7 @@ func (o *desktopOwner) executeLineInput(ctx context.Context, job desktopJob) (ev
 		if failure != nil {
 			message = lineCommandNotice(failure)
 		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		_, err := o.client.Call(cleanup, qt.Request{Kind: qt.LineResolveCommand, Arg0: job.commandToken, Arg1: outcome}, []byte(message))
 		// Native frozen bytes освобождаются раньше кредита. Неизвестный ACK
@@ -127,10 +126,13 @@ func (o *desktopOwner) executeLineInput(ctx context.Context, job desktopJob) (ev
 			}, Visible: func(ctx context.Context, span command.LineRange) error { return o.visibleLineRange(ctx, r, span) }, PrepareVisibility: func(ctx context.Context, draft LineDraft, plan *command.LinePlan) (func(context.Context) error, func(context.Context) error, error) {
 				return o.prepareLineVisibility(ctx, r, draft, plan)
 			}}
+			if r.filter != nil {
+				r.filter.reveal = false
+			}
 			if err = r.editor.ExecuteLineCommands(ctx, r.editor.Document.Snapshot().Revision, marks, group, options); err != nil {
 				return err
 			}
-			commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			commit, cancel := worker.Detached(ctx)
 			defer cancel()
 			state := r.editor.Document.Snapshot()
 			if r.revision != uint64(state.Revision) || r.root != state.RootID {
@@ -219,7 +221,7 @@ func (o *desktopOwner) visibleLineRange(ctx context.Context, r *desktopRecord, s
 		return err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		failure = errors.Join(failure, f.close(cleanup))
 	}()
@@ -234,8 +236,10 @@ func (o *desktopOwner) visibleLineRange(ctx context.Context, r *desktopRecord, s
 	if err != nil {
 		return err
 	}
+	// Скрытые строки в диапазоне не отклоняют команду: она выполняется над всем
+	// диапазоном, а prepareLineVisibility раскрывает строки снятием фильтра.
 	if after < before || after-before != span.Last-span.First+1 {
-		return view.ErrHiddenRange
+		f.reveal = true
 	}
 	return nil
 }

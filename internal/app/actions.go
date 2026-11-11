@@ -270,6 +270,12 @@ type PreparedEdit struct {
 	// failed запоминает первый отказ; finished запрещает повторное завершение.
 	failed   error
 	finished bool
+	// relocated отмечает вставку, перенесённую перед нечётным последним байтом
+	// UTF-16: native показывает её в другом месте, проекция перестраивается.
+	relocated bool
+	// format — формат нового root: прежний либо UTF-8 после согласия пользователя
+	// на смену кодировки, когда вставка не представима в прежней.
+	format document.Format
 }
 
 // BeginEdit резервирует одну транзакцию на expected revision и span этого
@@ -290,6 +296,16 @@ func (e *Editor) BeginEdit(ctx context.Context, expected document.Revision, span
 	if err = p.CheckRange(ctx, span, e.boundary); err != nil {
 		return nil, err
 	}
+	relocated := false
+	if span.Start == span.End {
+		var before document.DocPosition
+		if before, relocated, err = e.beforeUTF16Tail(ctx, span.Start); err != nil {
+			return nil, err
+		}
+		if relocated {
+			span = document.DocRange{Start: before, End: before}
+		}
+	}
 	capture, err := e.Generations.Capture()
 	if err != nil {
 		return nil, err
@@ -298,9 +314,45 @@ func (e *Editor) BeginEdit(ctx context.Context, expected document.Revision, span
 	if err != nil {
 		return nil, err
 	}
-	edit := &PreparedEdit{owner: e, expected: expected, span: span, group: group, mutation: mutation, normalizer: source.InsertionEOL{Ending: e.Root.Format().InsertionEOL}}
+	edit := &PreparedEdit{owner: e, expected: expected, span: span, group: group, mutation: mutation, normalizer: source.InsertionEOL{Ending: e.Root.Format().InsertionEOL}, relocated: relocated, format: e.Root.Format()}
 	e.pending = edit
 	return edit, nil
+}
+
+// ConvertToUTF8 одной записью истории group переводит документ ревизии expected
+// в UTF-8 без BOM с прежним InsertionEOL. Текст не меняется: прежние pieces
+// сохраняют свою кодировку, новые вставки и сохранение используют UTF-8.
+// Возвращает ошибку проверки/I/O/Commit.
+func (e *Editor) ConvertToUTF8(ctx context.Context, expected document.Revision, group uint64) error {
+	whole, err := e.WholeRange(ctx)
+	if err != nil {
+		return err
+	}
+	p, err := e.BeginEdit(ctx, expected, document.DocRange{Start: whole.Start, End: whole.Start}, group)
+	if err != nil {
+		return err
+	}
+	p.format = document.Format{Encoding: document.UTF8, InsertionEOL: e.Root.Format().InsertionEOL}
+	return p.Commit(ctx)
+}
+
+// beforeUTF16Tail возвращает позицию перед нечётным последним байтом UTF-16, если
+// position стоит после него: вставка туда выполняется перед этим байтом, чтобы
+// неполная единица оставалась в конце документа, а не отклоняла ввод.
+func (e *Editor) beforeUTF16Tail(ctx context.Context, position document.DocPosition) (document.DocPosition, bool, error) {
+	if encoding := e.Root.Format().Encoding; encoding != document.UTF16LE && encoding != document.UTF16BE {
+		return position, false, nil
+	}
+	stored := e.Root.Stats().StoredBytes
+	if stored%2 == 0 {
+		return position, false, nil
+	}
+	offset, err := e.Root.StoredOffsetOf(ctx, position)
+	if err != nil || offset != stored {
+		return position, false, err
+	}
+	before, err := e.Root.PositionAtStoredOffset(ctx, stored-1)
+	return before, err == nil, err
 }
 
 // Append принимает очередную заимствованную UTF-8 порцию data длиной 1..256 КиБ.
@@ -342,7 +394,7 @@ func (p *PreparedEdit) appendEncoded(ctx context.Context, data []byte) error {
 			p.failed = err
 			return err
 		}
-		p.builder, err = document.NewStoreBuilder(ctx, e.Pages, raw, e.nextStore, e.Generation, document.AddPiece, e.Root.Format().Encoding)
+		p.builder, err = document.NewStoreBuilder(ctx, e.Pages, raw, e.nextStore, e.Generation, document.AddPiece, p.format.Encoding)
 		if err != nil {
 			p.failed = err
 			return err
@@ -454,7 +506,7 @@ func (p *PreparedEdit) Commit(ctx context.Context) (failure error) {
 			return session.WALStore{ID: d.ID, Generation: d.Generation, Kind: d.Kind, Seal: d.Seal}, true, ctx.Err()
 		}
 	}
-	tx, err := document.PrepareTransaction(ctx, e.Document, e.Root, p.span, input, e.Root.Format(), e.boundary)
+	tx, err := document.PrepareTransaction(ctx, e.Document, e.Root, p.span, input, p.format, e.boundary)
 	if err != nil {
 		return err
 	}
@@ -485,11 +537,11 @@ func (p *PreparedEdit) Commit(ctx context.Context) (failure error) {
 
 // checkUTF16Tail допускает нечётный байт UTF-16 только в конце документа: add
 // store нечётной длины insertBytes (Encoder восстановил последний байт из тройки
-// проекции) должен заканчивать документ, а вставка после нечётного конца root
-// запрещена.
+// проекции) должен заканчивать документ. Вставку после нечётного конца root
+// BeginEdit уже перенёс перед ним.
 func (p *PreparedEdit) checkUTF16Tail(ctx context.Context, insertBytes uint64) error {
 	root := p.owner.Root
-	if encoding := root.Format().Encoding; encoding != document.UTF16LE && encoding != document.UTF16BE {
+	if encoding := p.format.Encoding; encoding != document.UTF16LE && encoding != document.UTF16BE {
 		return nil
 	}
 	stored := root.Stats().StoredBytes

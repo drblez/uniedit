@@ -38,10 +38,15 @@ func TestPoolKeepsFourRoleSlotsAndBlocksOnlyIdentifiedVolume(t *testing.T) {
 		}
 	})
 	frame := Frame{Header: Header{Kind: StartMessage, OperationID: 1}}
-	ticket, err := pool.Submit(context.Background(), BulkRole, []ResourceKey{{VolumeID: 42, Generation: 1, Known: true}}, frame)
+	// Зависший вызов по сроку не отменяется: отмену запрашивает пользователь.
+	stuck, stop := context.WithCancel(context.Background())
+	defer stop()
+	ticket, err := pool.Submit(stuck, BulkRole, []ResourceKey{{VolumeID: 42, Generation: 1, Known: true}}, frame)
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-children[0].actionStarted
+	stop()
 	result := awaitResult(t, ticket.Future)
 	if !errors.Is(result.Err, ErrIOStalled) {
 		t.Fatal(result)

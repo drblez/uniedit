@@ -38,7 +38,7 @@ func (o *desktopOwner) withSearchScanner(ctx context.Context, c *desktopSearches
 	var files [2]*worker.RemoteFile
 	names := [2]platform.ObjectName{{Kind: platform.CacheObject, ID: 1, Generation: generation}, {Kind: platform.CacheObject, ID: 2, Generation: generation}}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		closed := true
 		for i, file := range files {
@@ -115,7 +115,7 @@ func (o *desktopOwner) findNextQuery(ctx context.Context, c *desktopSearches, r 
 		}
 		if input != nil {
 			defer func() {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				cleanup, cancel := worker.Detached(ctx)
 				defer cancel()
 				failure = errors.Join(failure, input.Close(cleanup))
 			}()

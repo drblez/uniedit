@@ -217,7 +217,7 @@ func (r *SearchScopeRunner) Run(ctx context.Context) (report SearchScopeReport, 
 				if input == nil {
 					return nil
 				}
-				closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				closeCtx, cancel := worker.Detached(ctx)
 				defer cancel()
 				return input.Close(closeCtx)
 			}

@@ -172,7 +172,7 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 							status = qt.StyleSlow
 							message = "Подсветка отключена: лексер не уложился в срок. Текст и история доступны."
 						}
-						notice, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+						notice, cancel := worker.Detached(ctx)
 						_, _ = s.client.Call(notice, qt.Request{Kind: qt.NoticeCommand}, []byte(message))
 						cancel()
 					}
@@ -377,7 +377,7 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 	// Только подтверждённый Close разрешает unlink производных объектов.
 	// Неизвестный результат удерживает pin до общего Pool.Wait и обследования.
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		var closeErr error
 		for i := len(files) - 1; i >= 0; i-- {
@@ -799,7 +799,7 @@ func (o *desktopOwner) tryStyling(ctx context.Context, r *desktopRecord, retry b
 			o.styles.disabled[uint64(r.source.Document.Snapshot().ID)] = true
 			o.styles.mu.Unlock()
 		}
-		notice, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		notice, cancel := worker.Detached(ctx)
 		defer cancel()
 		_, _ = o.client.Call(notice, qt.Request{Kind: qt.NoticeCommand}, []byte("Подсветка отключена: производный кэш недоступен. Текст и история сохранены."))
 	}
@@ -870,7 +870,7 @@ func (s *desktopStyles) collectClosed(ctx context.Context, all bool) {
 	}
 	// GC начинается только для существующего кэша и завершается независимо от
 	// логической отмены. Реальный deadline/I/O отказ по-прежнему сохраняет участников.
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	cleanup, cancel := worker.Detached(ctx)
 	defer cancel()
 	ctx = cleanup
 	dir, err := s.pool.OpenRootForRole(ctx, worker.BulkRole, s.statePath, []worker.ResourceKey{{Generation: 1}})

@@ -22,20 +22,24 @@ type Client struct {
 	native  Submitter
 	next    uint64
 	pending map[uint64]chan Event
-	// abandoned помечает только pending ACK после таймаута Call (не более4).
+	// abandoned помечает только pending ACK после прекращения ожидания Call (не более 4).
 	abandoned map[uint64]bool
+	// stop закрывается, когда пользователь при закрытии приложения согласился
+	// прервать долгую операцию; только он прекращает ожидание ACK.
+	stop <-chan struct{}
 }
 
 // Receipt содержит принятый ID и внутренний reply канал одного ACK.
 // Ненулевой ID сохраняет ownership даже при последующей ошибке cleanup;
-// timeout освобождает поздний payload через Client.abandon, без retry Submit.
+// прекращённое ожидание освобождает поздний payload через Client.abandon, без retry Submit.
 type Receipt struct {
 	ID    uint64
 	reply <-chan Event
 }
 
-// CallTimeoutError адресует native ACK, не полученный в установленный срок.
-// Command — только enum C ABI, без текста/пути; Cause сохраняет context причины.
+// CallTimeoutError адресует native ACK, ожидание которого прекращено по согласию
+// пользователя прервать долгую операцию при закрытии. Command — только enum C ABI,
+// без текста/пути; Cause сохраняет context причины.
 type CallTimeoutError struct {
 	Command uint32
 	Cause   error
@@ -43,17 +47,19 @@ type CallTimeoutError struct {
 
 // Error возвращает безопасный номер команды и фиксированную причину без payload.
 func (e *CallTimeoutError) Error() string {
-	return fmt.Sprintf("истёк срок native ACK команды %d", e.Command)
+	return fmt.Sprintf("ожидание native ACK команды %d прервано при закрытии приложения", e.Command)
 }
 
 // Unwrap возвращает context причину для errors.Is, не объявляя Submit отменённым.
 func (e *CallTimeoutError) Unwrap() error { return e.Cause }
 
-// NewClient принимает заимствованный native Submitter и возвращает ACK router
-// без goroutines. Nil transport обнаруживается Start как Invalid; caller
+// NewClient принимает заимствованный native Submitter и канал stop, закрываемый
+// по согласию пользователя прервать долгую операцию при закрытии (nil — не
+// закрывается), и возвращает
+// ACK router без goroutines. Nil transport обнаруживается Start как Invalid; caller
 // единолично Poll/Deliver-ит native события до закрытия pending/view owners.
-func NewClient(native Submitter) *Client {
-	return &Client{native: native, pending: map[uint64]chan Event{}, abandoned: map[uint64]bool{}}
+func NewClient(native Submitter, stop <-chan struct{}) *Client {
+	return &Client{native: native, pending: map[uint64]chan Event{}, abandoned: map[uint64]bool{}, stop: stop}
 }
 
 // IsStatus принимает err и искомый status, возвращает true при совпавшем
@@ -65,7 +71,7 @@ func IsStatus(err error, status Status) bool {
 }
 
 // Pending возвращает число принятых запросов, ещё ожидающих ACK, до четырёх.
-// Таймаут Call сохраняет pending до позднего ACK, не создавая право retry.
+// Прекращённое ожидание Call сохраняет pending до позднего ACK, не создавая право retry.
 func (c *Client) Pending() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.pending) }
 
 // Start принимает request с Payload=0 и заимствованные payload bytes.
@@ -170,26 +176,27 @@ func (c *Client) abandon(receipt Receipt) {
 }
 
 // После принятого Submit Cancel не уничтожает ACK: caller получает view handle
-// и может закрыть уже созданный объект. Если GUI не ответил за 3 с, outcome
-// неизвестен: pending остаётся до позднего ACK, автоматического retry нет.
+// и может закрыть уже созданный объект. Срока по часам нет: при загруженном
+// процессоре GUI отвечает позже любого фиксированного срока, и такой срок давал
+// отказ исправной операции. Ожидание ACK прекращает только stop из NewClient;
+// тогда outcome неизвестен, pending остаётся до позднего ACK, retry нет.
 // Call принимает обязательный ctx, request с Payload=0 и заимствованные payload.
-// Пробует bounded Start до 3 с, затем отдельно ждёт ACK до 3 с, сохраняя реальный
-// исход даже при Cancel ctx. Возвращает owned Event и native/context ошибку
-// либо CallTimeoutError неизвестного исхода. Caller освобождает event.Payload;
-// при таймауте client сохраняет pending и сам освобождает payload позднего ACK.
-// Принятый Submit автоматически не повторяется и не отменяется задним числом.
+// Повторяет Start при Busy до приёма либо отмены ctx/stop, затем ждёт ACK до его
+// прихода или stop, сохраняя реальный исход даже при Cancel ctx. Возвращает owned
+// Event и native/context ошибку либо CallTimeoutError неизвестного исхода. Caller
+// освобождает event.Payload; при прекращении ожидания client сохраняет pending и
+// сам освобождает payload позднего ACK. Принятый Submit не повторяется и не
+// отменяется задним числом.
 func (c *Client) Call(ctx context.Context, request Request, payload []byte) (Event, error) {
 	if ctx == nil {
 		return Event{}, &Error{Status: Invalid}
 	}
-	submitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	ticker := time.NewTicker(8 * time.Millisecond)
 	defer ticker.Stop()
 	var receipt Receipt
 	var submitCleanupError error
 	for {
-		if err := submitCtx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return Event{}, err
 		}
 		var err error
@@ -205,22 +212,22 @@ func (c *Client) Call(ctx context.Context, request Request, payload []byte) (Eve
 			return Event{}, err
 		}
 		select {
-		case <-submitCtx.Done():
-			return Event{}, submitCtx.Err()
+		case <-ctx.Done():
+			return Event{}, ctx.Err()
+		case <-c.stop:
+			return Event{}, context.Canceled
 		case <-ticker.C:
 		}
 	}
-	timeout := time.NewTimer(3 * time.Second)
-	defer timeout.Stop()
-	// Этот этап ограничен своим timer, но сохраняет фактический ACK при Cancel.
+	// Отмена ctx не прерывает ожидание: фактический ACK сохраняется при Cancel.
 	select {
 	case event := <-receipt.reply:
 		if event.Status != OK {
 			return event, errors.Join(&Error{Status: event.Status}, submitCleanupError, ctx.Err())
 		}
 		return event, errors.Join(submitCleanupError, ctx.Err())
-	case <-timeout.C:
+	case <-c.stop:
 		c.abandon(receipt)
-		return Event{}, &CallTimeoutError{Command: request.Kind, Cause: errors.Join(context.DeadlineExceeded, submitCleanupError, ctx.Err())}
+		return Event{}, &CallTimeoutError{Command: request.Kind, Cause: errors.Join(context.Canceled, submitCleanupError, ctx.Err())}
 	}
 }

@@ -97,8 +97,8 @@ func TestFilterEmptyAndResetRetainsNativeBuffer(t *testing.T) {
 }
 
 // TestFilterGUIIntersectionContextExclusionAndCopy проверяет все действия одной
-// цепочки на исходном root; копирование не включает hidden строки, а попытка
-// заменить глобальное выделение отклоняется до изменения модели.
+// цепочки на исходном root; копирование не включает hidden строки, а замена
+// глобального выделения раскрывает их и выполняется без записи на диск.
 func TestFilterGUIIntersectionContextExclusionAndCopy(t *testing.T) {
 	base := localDesktopDir(t)
 	path := filepath.Join(base, "filter.log")
@@ -142,30 +142,20 @@ func TestFilterGUIIntersectionContextExclusionAndCopy(t *testing.T) {
 	if !triggerAction(qt.PasteAction) {
 		t.Fatal("paste")
 	}
-	select {
-	case event := <-h.events:
-		for event.Kind != "Failed" {
-			select {
-			case event = <-h.events:
-			case <-time.After(3 * time.Second):
-				t.Fatal("hidden edit was not rejected")
-			}
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("hidden edit outcome absent")
-	}
-	reset := h.action(qt.ResetFilterAction, "FilterApplied")
-	if reset.Revision != opened.Revision {
-		t.Fatal("hidden edit changed revision", reset)
+	// Правка диапазона со скрытыми строками раскрывает их и выполняется над всем
+	// диапазоном: выделение всего документа заменяется целиком, фильтр снимается.
+	edited := h.wait("Edited")
+	if edited.Revision <= opened.Revision || edited.View.FilterID != 0 {
+		t.Fatal("hidden edit not revealed", edited)
 	}
 	h.action(qt.SelectAllAction, "Action")
 	h.action(qt.CopyAction, "Action")
-	checkClipboard(string(original))
+	checkClipboard("REPLACEMENT")
 	for i := 0; i < 100 && !clipboardMatches(); i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !clipboardMatches() {
-		t.Fatal("root changed after rejected edit")
+		t.Fatal("hidden range not replaced")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || sha256.Sum256(raw) != sha256.Sum256(original) {

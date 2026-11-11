@@ -61,7 +61,7 @@ func (o *desktopOwner) xpathAction(ctx context.Context, r *desktopRecord) error 
 			return err
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, pattern.Close(cleanup))
 		}()
@@ -70,7 +70,7 @@ func (o *desktopOwner) xpathAction(ctx context.Context, r *desktopRecord) error 
 			return err
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, output.Close(cleanup))
 		}()
@@ -150,7 +150,7 @@ func (o *desktopOwner) xpathHit(ctx context.Context, st *desktopStructure, d *wo
 		return hit, err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		failure = errors.Join(failure, file.Close(cleanup))
 	}()
@@ -185,7 +185,7 @@ func (o *desktopOwner) xpathPage(ctx context.Context, r *desktopRecord, st *desk
 			return err
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, file.Close(cleanup))
 		}()
@@ -220,7 +220,7 @@ func (o *desktopOwner) copyXPathScalar(ctx context.Context, st *desktopStructure
 		return err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		failure = errors.Join(failure, file.Close(cleanup))
 	}()

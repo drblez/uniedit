@@ -9,7 +9,6 @@ import (
 	"math"
 	"sort"
 	"strconv"
-	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
@@ -36,9 +35,12 @@ type desktopFilter struct {
 	// ordinal/offset описывают начало страницы видимого множества и длинный fragment.
 	ordinal, offset      uint64
 	editFirst, editAfter uint64
-	moves                *filterMove
-	keepSelection        bool
-	generation           uint64
+	// reveal отмечает правку диапазона со скрытыми строками: она выполняется над
+	// всем диапазоном, а после неё фильтр снимается и строки раскрываются.
+	reveal        bool
+	moves         *filterMove
+	keepSelection bool
+	generation    uint64
 }
 
 // close подтверждает физические Close всех owned capabilities; при ошибке
@@ -80,9 +82,11 @@ func (o *desktopOwner) filterRequestAction(ctx context.Context, r *desktopRecord
 	}
 	if r.filterPending != nil {
 		if r.filterPending.first == 0 {
-			return view.ErrFilterStale
-		}
-		if err := o.filterApply(ctx, r, qt.OnlyAction, r.filterPending, true); err != nil {
+			// Устаревшие ручные исключения нельзя перенести на новый текст: они
+			// сбрасываются, и новый фильтр применяется к показанному полному документу.
+			releaseFilterMoves(r.filterPending.old.moves)
+			r.filterPending = nil
+		} else if err := o.filterApply(ctx, r, qt.OnlyAction, r.filterPending, true); err != nil {
 			return err
 		}
 	}
@@ -243,7 +247,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 	published := false
 	defer func() {
 		if !published {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, f.close(cleanup))
 		}
@@ -253,7 +257,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 			return err
 		}
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, previous.close(cleanup))
 		}()
@@ -304,7 +308,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 	}
 	if input != nil {
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, input.Close(cleanup))
 		}()
@@ -488,7 +492,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 				return err
 			}
 			defer func() {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				cleanup, cancel := worker.Detached(ctx)
 				defer cancel()
 				failure = errors.Join(failure, rebuild.old.close(cleanup))
 			}()
@@ -586,7 +590,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 		f.preparedMemory = memory
 		memoryTransferred = true
 		published = true
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		return f.close(cleanup)
 	}
@@ -619,7 +623,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 	f.keepSelection = false
 	r.filterPending = nil
 	published = true
-	cleanupMasks, cancelMasks := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	cleanupMasks, cancelMasks := worker.Detached(ctx)
 	err = f.close(cleanupMasks)
 	cancelMasks()
 	if err != nil {
@@ -627,7 +631,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 	}
 	stage = "Закрытие предыдущей маски"
 	if previous != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		if err = previous.close(cleanup); err != nil {
 			return err
@@ -723,7 +727,7 @@ func (f *desktopFilter) openMasks(ctx context.Context, pool *worker.Pool, path s
 	success := false
 	defer func() {
 		if !success {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, f.close(cleanup))
 		}

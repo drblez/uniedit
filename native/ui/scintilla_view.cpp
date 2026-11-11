@@ -80,8 +80,15 @@ class Editor final : public ScintillaEditBase {
         QObject::connect(&inputRetry_, &QTimer::timeout, this, [this] { drainInput(); });
     }
     void resolveProposal() { edits_->abortProduction(); }
-    /** paste заимствует clipboard QString, producer владеет ею до End/Abort. */
-    bool paste() { return edits_->proposeText(QApplication::clipboard()->text(), 3); }
+    /** paste передаёт producer байты проекции из kProjectionMime, если clipboard
+     * заполнен копированием uniedit с недопустимыми единицами, иначе текст. */
+    bool paste() {
+        const auto *data = QApplication::clipboard()->mimeData();
+        const auto format = QString::fromLatin1(kProjectionMime);
+        if (data && data->hasFormat(format))
+            return edits_->proposeBytes(data->data(format), 3);
+        return edits_->proposeText(QApplication::clipboard()->text(), 3);
+    }
     /** dataDone возвращает кредит только подтверждённой Go порции insert store. */
     ue_status dataDone(uint64_t seq, uint64_t offset) { return edits_->dataDone(seq, offset); }
     /** navigateLocal вызывает только базовую навигацию, не повторяя Go action. */
@@ -205,9 +212,7 @@ class Editor final : public ScintillaEditBase {
         }
         if (event->matches(QKeySequence::Paste)) {
             // Вставка при занятом канале правок откладывается, а не теряется.
-            deferInput([this] {
-                return edits_->ready() && edits_->proposeText(QApplication::clipboard()->text(), 3);
-            });
+            deferInput([this] { return edits_->ready() && paste(); });
             event->accept();
             return;
         }
@@ -272,18 +277,16 @@ class Editor final : public ScintillaEditBase {
             return;
         }
         // ScintillaQt::StartDrag строит MIME выделения через fromUtf8, и недопустимые байты
-        // проекции дошли бы до вставки как U+FFFD. Перенос такого диапазона отклоняется
-        // целиком; проверка совпадает с utf8.Valid Go: суррогаты, избыточная длина и
-        // неполные последовательности недопустимы, несимволы допустимы.
+        // проекции дошли бы до вставки как U+FFFD. Для такого диапазона вставляются
+        // исходные байты проекции; проверка совпадает с utf8.Valid Go: суррогаты,
+        // избыточная длина и неполные последовательности недопустимы, несимволы допустимы.
+        QByteArray projection;
         if (event->source() == this) {
             const auto start = send(SCI_GETSELECTIONSTART), end = send(SCI_GETSELECTIONEND);
             const auto *bytes = reinterpret_cast<const char *>(
                 send(SCI_GETRANGEPOINTER, uptr_t(start), end - start));
-            if (!QUtf8StringView(bytes, end - start).isValidUtf8()) {
-                event->ignore();
-                QApplication::beep();
-                return;
-            }
+            if (!QUtf8StringView(bytes, end - start).isValidUtf8())
+                projection = QByteArray(bytes, end - start);
         }
         const auto point = event->position().toPoint();
         const auto position = send(SCI_POSITIONFROMPOINTCLOSE, uptr_t(point.x()), point.y());
@@ -296,7 +299,8 @@ class Editor final : public ScintillaEditBase {
             return;
         }
         send(SCI_SETEMPTYSELECTION, uptr_t(position));
-        if (edits_->proposeText(event->mimeData()->text(), 3))
+        if (projection.isEmpty() ? edits_->proposeText(event->mimeData()->text(), 3)
+                                 : edits_->proposeBytes(std::move(projection), 3))
             event->acceptProposedAction();
         else
             event->ignore();

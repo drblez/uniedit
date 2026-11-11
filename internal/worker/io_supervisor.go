@@ -6,17 +6,21 @@ import (
 	"time"
 )
 
-// ErrIOTimedOut — истёк срок файлового шага.
-var ErrIOTimedOut = errors.New("истёк срок файлового шага")
+// ErrIOTimedOut — истёк заданный пользователем срок вызова регулярного выражения.
+var ErrIOTimedOut = errors.New("истёк срок вызова регулярного выражения")
 
-// IOPolicy задаёт FileBudget файлового и RegexpBudget вычислительного вызова,
-// CancelGrace до Kill, CancelBudget до IOStalled, PollInterval между проверками.
-// Все значения — time.Duration; Validate проверяет допустимые границы.
+// IOPolicy задаёт FileBudget файлового шага и запуска процесса, RegexpBudget
+// вычислительного вызова, CancelGrace до Kill, CancelBudget до IOStalled,
+// PollInterval между проверками. FileBudget не отменяет операцию, а только
+// помечает её как долгую (IOSnapshot.Overdue): срок по часам не отличает
+// зависший вызов от процесса, которому не досталось процессорного времени, и
+// при загруженном процессоре отменял исправные операции. Отмену запрашивает
+// пользователь. Все значения — time.Duration; Validate проверяет границы.
 type IOPolicy struct{ FileBudget, RegexpBudget, CancelGrace, CancelBudget, PollInterval time.Duration }
 
-// DefaultIOPolicy возвращает копию сроков: FileBudget 2 с на вызов,
-// RegexpBudget 30 с на вычисление, CancelGrace 250 мс до Kill, CancelBudget
-// 1 с до IOStalled и PollInterval 50 мс. Общего срока поиска здесь нет.
+// DefaultIOPolicy возвращает копию сроков: FileBudget 2 с до признака долгой
+// операции, RegexpBudget 30 с на вычисление, CancelGrace 250 мс до Kill,
+// CancelBudget 1 с до IOStalled и PollInterval 50 мс. Общего срока поиска здесь нет.
 func DefaultIOPolicy() IOPolicy {
 	return IOPolicy{FileBudget: 2 * time.Second, RegexpBudget: 30 * time.Second, CancelGrace: 250 * time.Millisecond, CancelBudget: time.Second, PollInterval: 50 * time.Millisecond}
 }
@@ -68,8 +72,9 @@ const (
 // KillRequested — запрос сигнала, ResourceBlocked — запрет новых обращений.
 // PublicationPermitted/Confirmed и DurabilityConfirmed различают разрешение,
 // фактический эффект и Sync; Outcome не подменяет эти независимые доказательства.
+// Overdue — текущий шаг или запуск идёт дольше FileBudget; операция продолжается.
 type IOSnapshot struct {
-	Backpressured                                                                                           bool
+	Backpressured, Overdue                                                                                  bool
 	Phase                                                                                                   MonitorPhase
 	OperationID, RequestID, StepID                                                                          uint64
 	Kind                                                                                                    string
@@ -159,16 +164,16 @@ func (m *IOMonitor) clock(now time.Time) error {
 	return nil
 }
 
-// timeoutCode различает вычислительный TimeLimit и файловый IOTimeLimit.
-func (m *IOMonitor) timeoutCode() string {
-	if m.state.Kind == "Regexp" {
-		return "TimeLimit"
-	}
-	return "IOTimeLimit"
+// regexpExpired сообщает, что активный вызов регулярного выражения исчерпал
+// заданный пользователем срок; файловые шаги по сроку не завершаются.
+func (m *IOMonitor) regexpExpired(now time.Time) bool {
+	return m.state.Active && m.state.Kind == "Regexp" && !now.Before(m.state.Deadline)
 }
 
-// begin фиксирует выданный permit нового step, проверяя bindings/deadline,
+// begin фиксирует выданный permit нового step, проверяя bindings,
 // единственный active вызов, kind и publication право до назначения срока шага.
+// Просроченный промежуток между шагами операцию не отменяет: это признак долгой
+// операции, а не отказа (см. IOPolicy).
 func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishing, compute bool, now time.Time, regexpBudget time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -180,10 +185,6 @@ func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishi
 	}
 	if m.state.Phase != RunningPhase {
 		return ErrLateReply
-	}
-	if !now.Before(m.state.Deadline) {
-		m.cancel(m.state.Deadline, m.timeoutCode())
-		return ErrIOTimedOut
 	}
 	if m.state.Active || step <= m.state.StepID || step == 0 {
 		return ErrProtocol
@@ -208,6 +209,7 @@ func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishi
 		}
 	}
 	m.state.Deadline = now.Add(budget)
+	m.state.Overdue = false
 	if publishing {
 		m.state.PublicationPermitted = true
 	}
@@ -277,13 +279,14 @@ func (m *IOMonitor) End(operation, request, step uint64, success, published, dur
 		}
 		return ErrLateReply
 	}
-	if !now.Before(m.state.Deadline) {
-		m.cancel(m.state.Deadline, m.timeoutCode())
+	if m.regexpExpired(now) {
+		m.cancel(m.state.Deadline, "TimeLimit")
 		return ErrIOTimedOut
 	}
 	m.state.Active = false
 	m.state.Kind = ""
 	m.state.Deadline = now.Add(m.policy.FileBudget)
+	m.state.Overdue = false
 	return nil
 }
 
@@ -341,10 +344,12 @@ func (m *IOMonitor) CancelWithOutcome(now time.Time, outcome string) error {
 }
 
 // Tick принимает монотонное now и возвращает новые ControlAction для owner:
-// Cancel по deadline, Kill после CancelGrace и IOStalled после CancelBudget.
-// Переходы однократны; неверные часы дают пустой список. Метод сам не посылает
-// сигналов и не выполняет Wait. Backpressure не имеет общего рабочего deadline,
-// но запрос Cancel продолжает ограничиваться теми же grace/budget.
+// Cancel по сроку вызова регулярного выражения, Kill после CancelGrace и IOStalled
+// после CancelBudget. Просроченный файловый шаг или запуск только получает
+// Overdue: отмену запрашивает пользователь (см. IOPolicy). Переходы однократны;
+// неверные часы дают пустой список. Метод сам не посылает сигналов и не
+// выполняет Wait. Backpressure не имеет общего рабочего deadline, но запрос
+// Cancel продолжает ограничиваться теми же grace/budget.
 func (m *IOMonitor) Tick(now time.Time) []ControlAction {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -353,12 +358,12 @@ func (m *IOMonitor) Tick(now time.Time) []ControlAction {
 	}
 	var actions []ControlAction
 	if m.state.Phase == RunningPhase && !m.state.Backpressured && !now.Before(m.state.Deadline) {
-		kind := "IOTimeLimit"
-		if m.state.Kind == "Regexp" {
-			kind = "TimeLimit"
+		if m.regexpExpired(now) {
+			m.cancel(m.state.Deadline, "TimeLimit")
+			actions = append(actions, CancelAction)
+		} else {
+			m.state.Overdue = true
 		}
-		m.cancel(m.state.Deadline, kind)
-		actions = append(actions, CancelAction)
 	}
 	if m.state.Phase == CancellingPhase && !now.Before(m.state.CancelledAt.Add(m.policy.CancelGrace)) {
 		m.state.Phase = KillingPhase
@@ -380,9 +385,10 @@ func (m *IOMonitor) Tick(now time.Time) []ControlAction {
 // Backpressure — ожидание кредита потребителя, а не исполняемый файловый вызов.
 // Его срок не ограничивает объём операции; Cancel продолжает иметь бюджет ≤1 с.
 // PauseOutput принимает монотонное now и приостанавливает рабочий deadline
-// при ожидании кредита потребителя между вызовами. Возвращает protocol/timeout
+// при ожидании кредита потребителя между вызовами. Возвращает ErrProtocol
 // либо nil; Active вызов или повторная пауза запрещены. Физическая отмена
-// остаётся ограниченной, отсутствие новых данных не означает медленный I/O.
+// остаётся ограниченной, отсутствие новых данных не означает медленный I/O,
+// поэтому признак Overdue на время паузы снимается.
 func (m *IOMonitor) PauseOutput(now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -392,11 +398,8 @@ func (m *IOMonitor) PauseOutput(now time.Time) error {
 	if m.state.Phase != RunningPhase || m.state.Active || m.state.Backpressured {
 		return ErrProtocol
 	}
-	if !now.Before(m.state.Deadline) {
-		m.cancel(m.state.Deadline, m.timeoutCode())
-		return ErrIOTimedOut
-	}
 	m.state.Backpressured = true
+	m.state.Overdue = false
 	return nil
 }
 
@@ -417,6 +420,7 @@ func (m *IOMonitor) ResumeOutput(now time.Time) error {
 	}
 	m.state.Backpressured = false
 	m.state.Deadline = now.Add(m.policy.FileBudget)
+	m.state.Overdue = false
 	return nil
 }
 
@@ -428,10 +432,11 @@ func (m *IOMonitor) Complete(operation, request uint64, now time.Time) error {
 }
 
 // Finish принимает текущие operation/request, outcome Completed/Incomplete/
-// Failed и монотонное now. Возвращает protocol/stale/late/timeout либо nil
+// Failed и монотонное now. Возвращает protocol/stale/late либо nil
 // после CompletedPhase без Active вызова. Разрешённая, но неподтверждённая
 // публикация даёт RecoveryRequired и сохраняет блокировку; нет общего cutoff
-// по суммарной длительности множества быстрых шагов.
+// по суммарной длительности множества быстрых шагов, а поздний ответ после
+// FileBudget принимается (см. IOPolicy).
 func (m *IOMonitor) Finish(operation, request uint64, outcome string, now time.Time) error {
 	if outcome != "Completed" && outcome != "Incomplete" && outcome != "Failed" {
 		return ErrProtocol
@@ -450,11 +455,8 @@ func (m *IOMonitor) Finish(operation, request uint64, outcome string, now time.T
 	if m.state.Active {
 		return ErrProtocol
 	}
-	if !now.Before(m.state.Deadline) {
-		m.cancel(m.state.Deadline, "IOTimeLimit")
-		return ErrIOTimedOut
-	}
 	m.state.Phase = CompletedPhase
+	m.state.Overdue = false
 	m.state.Outcome = outcome
 	if m.state.PublicationPermitted && !m.state.PublicationConfirmed {
 		m.state.Outcome = "RecoveryRequired"

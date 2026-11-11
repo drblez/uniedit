@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/command"
@@ -29,7 +28,7 @@ func (o *desktopOwner) executeCommandInput(ctx context.Context, job desktopJob) 
 		if failure != nil {
 			message = commandNotice(failure)
 		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		_, err := o.client.Call(cleanup, qt.Request{Kind: qt.CommandResolveCommand, Arg0: job.commandToken, Arg1: outcome}, []byte(message))
 		// Native frozen bytes освобождаются раньше кредита. Неизвестный ACK

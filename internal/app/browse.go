@@ -9,7 +9,6 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/view"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 	"strings"
-	"time"
 )
 
 // desktopFollowTick — низкоприоритетная порция без самостоятельной goroutine.
@@ -74,7 +73,7 @@ func (o *desktopOwner) stopFollow(ctx context.Context, r *desktopRecord) error {
 // closeFollowFile подтверждает Close без изменения decoder/state будущего Bind.
 func (o *desktopOwner) closeFollowFile(ctx context.Context, r *desktopRecord) error {
 	if r.followFile != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		if err := r.followFile.Close(cleanup); err != nil {
 			return err
@@ -300,7 +299,7 @@ func followStatusText(kind source.FollowEventKind) string {
 // closeSource отделяет cleanup от отменённой полезной работы. Если readonly
 // owner завершился, физический Wait снимает fence до следующего обращения State.
 func (o *desktopOwner) closeSource(ctx context.Context, file *worker.RemoteFile) error {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	cleanup, cancel := worker.Detached(ctx)
 	defer cancel()
 	id, oldGeneration := file.WorkerBinding()
 	closeErr := file.Close(cleanup)

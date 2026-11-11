@@ -359,7 +359,7 @@ func (c *desktopSearches) writerLoop() error {
 			c.active = nil
 			c.mu.Unlock()
 			c.releasePins(set)
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), time.Second)
+			cleanup, cancel := worker.Detached(c.ctx)
 			_ = c.publish(c.context(cleanup), set, nil, status)
 			cancel()
 			c.collectClosed()
@@ -387,7 +387,7 @@ func (c *desktopSearches) run(set *desktopSearchSet) (failure error) {
 	var directory *worker.RemoteDirectory
 	var files [9]*worker.RemoteFile
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		for i := len(files) - 1; i >= 0; i-- {
 			if files[i] != nil {
@@ -567,7 +567,7 @@ func (c *desktopSearches) page(request qt.ResultsRequest) (failure error) {
 	directory, err := c.pool.OpenRootForRole(ctx, worker.ViewportRole, c.path, []worker.ResourceKey{{Generation: set.generation}})
 	if directory != nil {
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, directory.Close(cleanup))
 		}()
@@ -648,7 +648,7 @@ func (c *desktopSearches) collectClosed() {
 	}
 	c.mu.Unlock()
 	for _, set := range closed {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), time.Second)
+		ctx, cancel := worker.Detached(c.ctx)
 		_, err := c.call(c.context(ctx), qt.Request{Kind: qt.ResultsCloseCommand, Arg0: set.request.ID, Arg1: set.generation}, nil)
 		cancel()
 		if err == nil || qt.IsStatus(err, qt.StaleHandle) {
@@ -698,7 +698,7 @@ func (c *desktopSearches) Close(ctx context.Context) error {
 func (c *desktopSearches) recoverSearchOwners(failed bool) error {
 	c.recoveryMu.Lock()
 	defer c.recoveryMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), time.Second)
+	ctx, cancel := worker.Detached(c.ctx)
 	defer cancel()
 	if _, err := c.pool.RecoverReadOnly(ctx, c.executable); err != nil {
 		return err

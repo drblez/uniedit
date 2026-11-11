@@ -40,7 +40,10 @@ func (p *protectionProbe) Sync(ctx context.Context) error {
 	p.status.DurableSequence = p.status.CommittedSequence
 	return nil
 }
-func TestProtectionClockThresholdsRemainObservableDuringBlockedSync(t *testing.T) {
+
+// TestProtectionLagNeverBlocksInputDuringBlockedSync проверяет, что отставание
+// Sync любой длительности остаётся Lagging и не ограничивает ввод.
+func TestProtectionLagNeverBlocksInputDuringBlockedSync(t *testing.T) {
 	start := time.Unix(100, 0)
 	probe := &protectionProbe{status: WALStatus{CommittedSequence: 2, DurableSequence: 1, PendingSince: start}, started: make(chan struct{}, 1), permit: make(chan struct{})}
 	ticks := make(chan time.Time, 1)
@@ -58,13 +61,13 @@ func TestProtectionClockThresholdsRemainObservableDuringBlockedSync(t *testing.T
 		age   time.Duration
 		state document.RecoveryState
 		block bool
-	}{{3 * time.Second, document.Lagging, false}, {4 * time.Second, document.Lagging, true}, {5 * time.Second, document.ProtectionFailed, true}} {
+	}{{3 * time.Second, document.Lagging, false}, {4 * time.Second, document.Lagging, false}, {time.Hour, document.Lagging, false}} {
 		status := ObserveProtection(probe.Snapshot(), start.Add(test.age))
 		if status.Recovery != test.state || status.BlockInput != test.block || status.DurableSequence != 1 {
 			t.Fatal(status)
 		}
 	}
-	// Подтверждённый Sync снимает временное ограничение, не повторяя транзакцию.
+	// Подтверждённый Sync возвращает Protected, не повторяя транзакцию.
 	close(probe.permit)
 	deadline := time.Now().Add(time.Second)
 	for probe.Snapshot().DurableSequence != 2 && time.Now().Before(deadline) {

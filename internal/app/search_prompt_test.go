@@ -72,7 +72,7 @@ func (f *queryReplyNative) Submit(request qt.Request) error {
 func TestReplacementTransferHasIndependentUnicodeCursor(t *testing.T) {
 	template := strings.Repeat("я", 150000) + "$1\n"
 	f := &queryReplyNative{text: "🙂", metadata: `{"action":"replace","scope":1,"encoding":0,"regexp":true,"case":true,"budget_seconds":30,"pattern_units":2,"replacement_units":150003}`}
-	f.client = qt.NewClient(f)
+	f.client = qt.NewClient(f, nil)
 	f.replacement = &queryReplyNative{client: f.client, text: template}
 	o := desktopOwner{client: f.client}
 	upper := uint64(150005 * 4)
@@ -94,7 +94,7 @@ func TestReplacementTransferHasIndependentUnicodeCursor(t *testing.T) {
 func TestSearchQueryTransferExceedsTransportFrame(t *testing.T) {
 	text := strings.Repeat("A", 16383) + "🙂" + strings.Repeat("я", 150000)
 	f := &queryReplyNative{text: text}
-	f.client = qt.NewClient(f)
+	f.client = qt.NewClient(f, nil)
 	owner := desktopOwner{client: f.client}
 	units := uint64(0)
 	for _, r := range text {
@@ -118,7 +118,7 @@ func TestSearchQueryTransferExceedsTransportFrame(t *testing.T) {
 // при несоответствии cursor фактическому UTF-8 содержимому кадра.
 func TestSearchQueryTransferRejectsWrongUTF16Cursor(t *testing.T) {
 	f := &queryReplyNative{text: "🙂", badCursor: true}
-	f.client = qt.NewClient(f)
+	f.client = qt.NewClient(f, nil)
 	owner := desktopOwner{client: f.client}
 	if _, err := owner.readSearchQuery(t.Context(), 1, 8, 8+(2<<20)); err == nil {
 		t.Fatal("неверный cursor принят")

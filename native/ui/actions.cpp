@@ -2,6 +2,7 @@
 #include "ScintillaEditBase.h"
 #include <QApplication>
 #include <QClipboard>
+#include <QMimeData>
 #include <QtEndian>
 #include <limits>
 
@@ -46,13 +47,13 @@ ue_status sendEditorAction(const NativeDocument &document, ScintillaEditBase *ed
 }
 
 void ClipboardTransfer::reset() {
-    draft_ = QString();
-    decoder_ = QStringDecoder(QStringDecoder::Utf8);
+    draft_ = QByteArray();
     binding_ = {};
     received_ = expected_ = 0;
     remaining_ = 0;
     low_ = 0x80;
     high_ = 0xbf;
+    valid_ = true;
     active_ = false;
 }
 
@@ -101,8 +102,8 @@ ue_status ClipboardTransfer::execute(const ue_request &request, const QByteArray
         reset();
         binding_ = request;
         expected_ = request.arg0;
-        // Каждая UTF-8 byte требует не более одной UTF-16 unit. Резерв создан
-        // после допуска Go; Qt allocation failure перехватывается guarded boundary.
+        // Резерв создан после допуска Go; Qt allocation failure перехватывается
+        // guarded boundary.
         draft_.reserve(qsizetype(expected_));
         active_ = true;
         return UE_OK;
@@ -117,26 +118,31 @@ ue_status ClipboardTransfer::execute(const ue_request &request, const QByteArray
         return UE_OK;
     }
     if (request.kind == UE_CMD_CLIPBOARD_CHUNK) {
-        if (request.arg0 != received_ || uint64_t(payload.size()) > expected_ - received_ ||
-            !validate(payload)) {
+        if (request.arg0 != received_ || uint64_t(payload.size()) > expected_ - received_) {
             reset();
             return UE_INVALID;
         }
-        draft_ += decoder_(payload);
-        if (decoder_.hasError()) {
-            reset();
-            return UE_INVALID;
-        }
+        // Недопустимые байты проекции не отклоняют копирование: они уходят в
+        // kProjectionMime, а текстовый формат получает U+FFFD.
+        if (valid_ && !validate(payload))
+            valid_ = false;
+        draft_.append(payload);
         received_ += uint64_t(payload.size());
         return UE_OK;
     }
     if (request.kind == UE_CMD_CLIPBOARD_COMMIT) {
-        if (!payload.isEmpty() || request.arg0 != received_ || received_ != expected_ ||
-            remaining_) {
+        if (!payload.isEmpty() || request.arg0 != received_ || received_ != expected_) {
             reset();
             return UE_INVALID;
         }
-        QApplication::clipboard()->setText(draft_);
+        if (valid_ && !remaining_) {
+            QApplication::clipboard()->setText(QString::fromUtf8(draft_));
+        } else {
+            auto *data = new QMimeData;
+            data->setText(QString::fromUtf8(draft_));
+            data->setData(QString::fromLatin1(kProjectionMime), draft_);
+            QApplication::clipboard()->setMimeData(data);
+        }
         reset();
         return UE_OK;
     }

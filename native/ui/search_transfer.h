@@ -12,10 +12,15 @@ class SearchTransfer final : public QObject {
   public:
     /** @param parent Окно-владелец; @param sink Bounded owned event queue. */
     SearchTransfer(QWidget *parent, NativeEventSink sink);
-    /** @param request Binding/token и arg0=начать с дисковой области.
+    /** @param request Binding/token, arg0 — режим, arg1 — объём UTF-8 выделения
+     * для поля запроса. @param payload Первая порция выделения.
      * @param current Доступен текущий буфер; @param opened Есть открытые буферы.
-     * @return UE_OK либо busy/invalid; открывает немодальный event loop диалога. */
-    ue_status open(const ue_request &request, bool current, bool opened);
+     * @return UE_OK либо busy/invalid; диалог показывается после всего выделения. */
+    ue_status open(const ue_request &request, const QByteArray &payload, bool current, bool opened);
+    /** @param request Binding открытия, arg0 — его токен, arg1 — offset порции.
+     * @param payload Очередная порция UTF-8 выделения.
+     * @return UE_OK либо stale/invalid; последняя порция показывает диалог. */
+    ue_status prefill(const ue_request &request, const QByteArray &payload);
     /** @param token Точный request_id открывшего диалог request.
      * @param credit Допущенный RAM peak; @param reply Получает owned metadata payload.
      * @return UE_OK либо stale/resource; pattern передаётся отдельно порциями. */
@@ -38,6 +43,11 @@ class SearchTransfer final : public QObject {
     ue_event event_{};
     /** Metadata остаётся повторно читаемой при временном отказе payload slot. */
     QByteArray metadata_;
+    /** prefill_ накапливает выделение для поля запроса до показа диалога. */
+    QByteArray prefill_;
+    uint64_t prefillTotal_ = 0;
+    /** Показывает диалог с накопленным выделением в поле запроса. */
+    void show();
     bool pending_ = false, cancelled_ = false, disposing_ = false;
     /** Ставит единственное budget/cancel event, не создавая неограниченную очередь. */
     void stage(uint64_t kind, uint64_t upper);

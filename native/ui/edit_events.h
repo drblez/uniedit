@@ -28,6 +28,11 @@ class EditEvents final : public QObject {
  * @param origin Закрытый источник Keyboard/IME/Paste/Delete.
  * @return true при приёме/no-op; false при отсутствии кредита/ресурса. */
     bool proposeText(QString text, uint32_t origin);
+/** Готовит потоковую вставку байтов проекции, включая недопустимые единицы.
+ * @param bytes Owned/implicit-shared байты проекции из собственного формата clipboard.
+ * @param origin Закрытый источник Paste.
+ * @return true при приёме/no-op; false при отсутствии кредита/ресурса. */
+    bool proposeBytes(QByteArray bytes, uint32_t origin);
 /** @return Разрешён ли новый ввод при текущих binding/проекции/кредитах. */
     bool ready() const;
 /** Отменяет только native producer, освобождая draft/кредиты; не выдаёт Cancel за WAL rollback. */
@@ -60,7 +65,14 @@ class EditEvents final : public QObject {
     ue_handle metadata_ = 0;
     QByteArray insertion_;
     QString source_;
+    /** bytes_ заменяет source_, когда вставляются байты проекции без перекодирования. */
+    QByteArray bytes_;
+    bool rawSource_ = false;
     qsizetype sourceOffset_ = 0;
+/** Публикует Begin общего proposal; источник данных уже назначен. */
+    bool beginProposal(bool empty, uint32_t origin);
+/** Формирует следующую порцию UTF-8 источника и сдвигает sourceOffset_. */
+    QByteArray nextChunk();
 /** Собирает только пользовательские Scintilla сигналы в предварительный bounded delta. */
     void modified(Scintilla::ModificationFlags type, Scintilla::Position position,
                   Scintilla::Position length, const QByteArray &text) noexcept;

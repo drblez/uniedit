@@ -13,33 +13,24 @@ import (
 // проход. Реализация не должна менять selection/root и обязана проверить версию.
 type CopyStream func(context.Context, func([]byte) error) error
 
-// MeasureCopy считает весь UTF-8 диапазон без накопления текста и без size cutoff.
-// ctx и stream заимствуются до возврата. Результат — полный размер либо ошибка;
-// диапазон с недопустимыми байтами проекции даёт source.ErrInvalidEncoding.
-// Для admission clipboard caller отдельно оценивает UTF-16/native peak.
+// MeasureCopy считает весь диапазон проекции без накопления текста и без size
+// cutoff. ctx и stream заимствуются до возврата. Результат — полный размер либо
+// ошибка. Недопустимые байты проекции копирование не отклоняют: native
+// clipboard публикует их собственным форматом. Для admission clipboard caller
+// отдельно оценивает UTF-16/native peak.
 func MeasureCopy(ctx context.Context, stream CopyStream) (uint64, error) {
 	if ctx == nil || stream == nil {
 		return 0, document.ErrInvalid
 	}
 	var length uint64
-	// Порции проекции режутся по размеру, а не по символам, и могут содержать
-	// недопустимые байты: корректность проверяется потоково, незавершённый
-	// символ переносится в следующую порцию, неполный конец — отказ.
-	var validator source.UTF8Validator
 	err := stream(ctx, func(data []byte) error {
 		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := validator.Feed(data, false); err != nil {
 			return err
 		}
 		var err error
 		length, err = document.Add64(length, uint64(len(data)))
 		return err
 	})
-	if err == nil {
-		err = validator.Feed(nil, true)
-	}
 	if err != nil {
 		return 0, err
 	}
@@ -87,7 +78,7 @@ func StreamSourceSelection(ctx context.Context, nav *FileNavigator, span documen
 		return nil
 	}
 	// Выдаётся проекция: недопустимая единица — своими байтами, а не U+FFFD;
-	// отказ копирования по ним принимает MeasureCopy.
+	// native clipboard сохраняет их собственным форматом.
 	decoded := func(value source.DecodedRune) error {
 		count := value.Len()
 		if len(text)+count > cap(text) {

@@ -37,7 +37,7 @@ class SearchDialogTests final : public QObject {
         std::vector<ue_event> events;
         uniedit::SearchTransfer transfer(&owner, [&](ue_event event) { events.push_back(event); return UE_OK; });
         ue_request request{}; request.size = sizeof(request); request.major = 1; request.request_id = 77;
-        QCOMPARE(transfer.open(request, true, true), UE_OK);
+        QCOMPARE(transfer.open(request, {}, true, true), UE_OK);
         uniedit::SearchDialog *dialog = nullptr;
         for (auto *widget : QApplication::topLevelWidgets()) if (auto *candidate = dynamic_cast<uniedit::SearchDialog *>(widget)) dialog = candidate;
         QVERIFY(dialog);
@@ -79,7 +79,7 @@ class SearchDialogTests final : public QObject {
         QWidget owner;std::vector<ue_event> events;
         uniedit::SearchTransfer transfer(&owner,[&](ue_event e){events.push_back(e);return UE_OK;});
         ue_request request{};request.size=sizeof(request);request.major=1;request.request_id=79;request.arg0=2;
-        QCOMPARE(transfer.open(request,false,false),UE_INVALID);QCOMPARE(transfer.open(request,true,true),UE_OK);
+        QCOMPARE(transfer.open(request,{},false,false),UE_INVALID);QCOMPARE(transfer.open(request,{},true,true),UE_OK);
         uniedit::SearchDialog *dialog=nullptr;for(auto *w:QApplication::topLevelWidgets())if(auto *d=dynamic_cast<uniedit::SearchDialog *>(w))dialog=d;QVERIFY(dialog);
         dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-pattern"))->setPlainText(QStringLiteral("(?P<word>test)"));
         const auto text=QString::fromUtf8("${word}$$🙂")+QString(180000,QChar(0x44f));
@@ -209,7 +209,7 @@ class SearchDialogTests final : public QObject {
         QWidget owner; std::vector<ue_event> events;
         uniedit::SearchTransfer transfer(&owner, [&](ue_event e) { events.push_back(e); return UE_OK; });
         ue_request request{}; request.size = sizeof(request); request.major = 1; request.request_id = 83; request.arg0 = 1;
-        QCOMPARE(transfer.open(request, true, true), UE_OK);
+        QCOMPARE(transfer.open(request, {}, true, true), UE_OK);
         auto *dialog = shownDialog(); QVERIFY(dialog);
         dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-pattern"))->setPlainText(QStringLiteral("x"));
         dialog->findChild<QLineEdit *>(QStringLiteral("search-directory"))->setText(QString(300000, QChar('d')));
@@ -227,13 +227,34 @@ class SearchDialogTests final : public QObject {
         QCOMPARE(line2(dialog)->property("ispf").toString(), QStringLiteral("warning"));
         QCOMPARE(transfer.resolve(83, 0, {}), UE_OK);
         request.request_id = 84; request.arg0 = 10;
-        QCOMPARE(transfer.open(request, true, true), UE_OK);
+        QCOMPARE(transfer.open(request, {}, true, true), UE_OK);
         dialog = shownDialog(); QVERIFY(dialog);
         QCOMPARE(dialog->windowTitle(), QStringLiteral("XPath 1.0"));
         QVERIFY(line2(dialog)->text().startsWith(QStringLiteral("XPath 1.0: пути")));
         QCOMPARE(line2(dialog)->property("ispf").toString(), QStringLiteral("info"));
         QVERIFY(dialog->findChild<QCheckBox *>(QStringLiteral("search-case"))->isVisible());
         QCOMPARE(transfer.resolve(84, 0, {}), UE_OK);
+    }
+    /** Выделенный блок, переданный порциями, попадает в поле запроса до показа панели;
+     * область по умолчанию — текущий буфер. */
+    void selectionFillsPattern() {
+        QWidget owner; std::vector<ue_event> events;
+        uniedit::SearchTransfer transfer(&owner, [&](ue_event e) { events.push_back(e); return UE_OK; });
+        const QByteArray selection = QString::fromUtf8("строка 1\nстрока 2").toUtf8();
+        ue_request request{}; request.size = sizeof(request); request.major = 1; request.request_id = 85;
+        request.arg1 = uint64_t(selection.size());
+        QCOMPARE(transfer.open(request, selection.left(5), true, true), UE_OK);
+        QVERIFY(!shownDialog());
+        ue_request part = request; part.flags = 1; part.arg0 = 85; part.arg1 = 4;
+        QCOMPARE(transfer.prefill(part, selection.mid(5)), UE_INVALID);
+        part.arg1 = 5;
+        QCOMPARE(transfer.prefill(part, selection.mid(5)), UE_OK);
+        auto *dialog = shownDialog(); QVERIFY(dialog);
+        auto *pattern = dialog->findChild<QPlainTextEdit *>(QStringLiteral("search-pattern"));
+        QCOMPARE(pattern->toPlainText(), QString::fromUtf8(selection));
+        QCOMPARE(pattern->textCursor().selectedText().size(), pattern->toPlainText().size());
+        QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("search-scope"))->currentData().toInt(), 1);
+        QCOMPARE(transfer.resolve(85, 2, {}), UE_OK);
     }
 };
 QTEST_MAIN(SearchDialogTests)

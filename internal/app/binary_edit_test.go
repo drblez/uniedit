@@ -140,75 +140,76 @@ func TestCaptureSnapsInsideUTF16Triple(t *testing.T) {
 	}
 }
 
-// TestEditInsideUTF16TripleIsRejected отклоняет правку, конец которой внутри
-// тройки, в том числе при выделении, привязанном capture наружу.
-func TestEditInsideUTF16TripleIsRejected(t *testing.T) {
+// TestEditInsideUTF16TripleCoversWholeUnit расширяет правку, конец которой внутри
+// тройки, до целой единицы, в том числе при выделении, привязанном capture наружу.
+func TestEditInsideUTF16TripleCoversWholeUnit(t *testing.T) {
 	e, _ := testEditor(t, document.UTF16LE, "a\xed\xa0\x80b")
 	r := &desktopRecord{editor: e, full: true, handle: 7, generation: 1, revision: uint64(e.Document.Snapshot().Revision)}
 	o := &desktopOwner{records: map[document.DocumentID]*desktopRecord{e.Document.Snapshot().ID: r}}
-	begin := func(start, end, request uint64) error {
+	// begin возвращает stored-границы принятой правки и признак расширения.
+	begin := func(start, end, request uint64) (uint64, uint64, bool) {
 		t.Helper()
 		r.edit = nil
 		frame := &qt.EditFrame{Event: qt.Event{Kind: qt.EditBeginEvent, RequestID: request, Arg0: r.seq + 1, Arg1: uint64(document.KeyboardEdit)}, Start: start, End: end}
 		if _, err := o.editFrame(t.Context(), desktopJob{document: uint64(e.Document.Snapshot().ID), view: 7, revision: r.revision, generation: 1, frame: frame}); err != nil {
 			t.Fatal(err)
 		}
-		failure := r.edit.failure
-		if r.edit.proposal != nil {
-			if err := r.edit.proposal.Abort(); err != nil {
-				t.Fatal(err)
-			}
+		if r.edit.failure != nil {
+			t.Fatal(start, end, r.edit.failure)
 		}
-		return failure
+		span := r.edit.proposal.span
+		if err := r.edit.proposal.Abort(); err != nil {
+			t.Fatal(err)
+		}
+		return storedOffset(t, e, span.Start), storedOffset(t, e, span.End), r.edit.widened
 	}
-	for _, span := range [][2]uint64{{2, 2}, {3, 3}, {2, 4}, {1, 2}, {0, 3}} {
-		if err := begin(span[0], span[1], 0); !errors.Is(err, errInsideUnit) {
-			t.Fatal(span, err)
+	for _, c := range []struct{ start, end, from, to uint64 }{{2, 2, 2, 4}, {3, 3, 2, 4}, {2, 4, 2, 4}, {1, 2, 2, 4}, {0, 3, 0, 4}} {
+		if from, to, widened := begin(c.start, c.end, 0); from != c.from || to != c.to || !widened {
+			t.Fatal(c, from, to, widened)
 		}
 	}
-	for _, span := range [][2]uint64{{1, 4}, {1, 1}, {4, 5}} {
-		if err := begin(span[0], span[1], 0); err != nil {
-			t.Fatal(span, err)
+	for _, c := range []struct{ start, end, from, to uint64 }{{1, 4, 2, 4}, {1, 1, 2, 2}, {4, 5, 4, 6}} {
+		if from, to, widened := begin(c.start, c.end, 0); from != c.from || to != c.to || widened {
+			t.Fatal(c, from, to, widened)
 		}
 	}
 	if err := o.capture(t.Context(), r, &qt.ViewSnapshot{Anchor: 2, Caret: 3, Serial: 9}); err != nil {
 		t.Fatal(err)
 	}
-	if err := begin(2, 3, 9); !errors.Is(err, errInsideUnit) {
-		t.Fatal("правка подставила привязанное выделение", err)
-	}
-	if got := desktopNotice(errInsideUnit); got != "Правка внутри недопустимой единицы невозможна; выделите её целиком." {
-		t.Fatal(got)
+	if from, to, widened := begin(2, 3, 9); from != 2 || to != 4 || !widened {
+		t.Fatal(from, to, widened)
 	}
 }
 
 // TestUTF16OddTailOnlyAtDocumentEnd проверяет правило нечётного байта UTF-16:
 // нечётное add-хранилище должно заканчивать документ, а вставка после
-// нечётного конца запрещена.
+// нечётного конца выполняется перед ним.
 func TestUTF16OddTailOnlyAtDocumentEnd(t *testing.T) {
 	e, _ := testEditor(t, document.UTF16LE, "ab\xe0\x81\x81")
-	revision := e.Document.Snapshot().Revision
-	if err := replaceStored(t, e, 5, 5, "x"); !errors.Is(err, errUTF16Tail) || e.Document.Snapshot().Revision != revision {
+	if err := replaceStored(t, e, 5, 5, "x"); err != nil {
 		t.Fatal("вставка после нечётного байта", err)
+	}
+	if got := rootRaw(t, e); !bytes.Equal(got, []byte{'a', 0, 'b', 0, 'x', 0, 0x41}) {
+		t.Fatalf("%x", got)
 	}
 	if err := replaceStored(t, e, 0, 0, "x"); err != nil {
 		t.Fatal(err)
 	}
-	if got := rootRaw(t, e); !bytes.Equal(got, []byte{'x', 0, 'a', 0, 'b', 0, 0x41}) {
+	if got := rootRaw(t, e); !bytes.Equal(got, []byte{'x', 0, 'a', 0, 'b', 0, 'x', 0, 0x41}) {
 		t.Fatalf("%x", got)
 	}
-	if err := replaceStored(t, e, 6, 7, ""); err != nil {
+	if err := replaceStored(t, e, 8, 9, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceStored(t, e, 6, 6, "y"); err != nil {
+	if err := replaceStored(t, e, 8, 8, "y"); err != nil {
 		t.Fatal(err)
 	}
-	if got := rootRaw(t, e); !bytes.Equal(got, []byte{'x', 0, 'a', 0, 'b', 0, 'y', 0}) {
+	if got := rootRaw(t, e); !bytes.Equal(got, []byte{'x', 0, 'a', 0, 'b', 0, 'x', 0, 'y', 0}) {
 		t.Fatalf("%x", got)
 	}
 
 	e, _ = testEditor(t, document.UTF16BE, "ab")
-	revision = e.Document.Snapshot().Revision
+	revision := e.Document.Snapshot().Revision
 	if err := replaceStored(t, e, 0, 2, "\xe0\x81\x81"); !errors.Is(err, errUTF16Tail) || e.Document.Snapshot().Revision != revision {
 		t.Fatal("нечётный байт не в конце", err)
 	}
@@ -218,8 +219,11 @@ func TestUTF16OddTailOnlyAtDocumentEnd(t *testing.T) {
 	if got := rootRaw(t, e); !bytes.Equal(got, []byte{0, 'a', 0x41}) {
 		t.Fatalf("%x", got)
 	}
-	if err := replaceStored(t, e, 3, 3, "z"); !errors.Is(err, errUTF16Tail) {
+	if err := replaceStored(t, e, 3, 3, "z"); err != nil {
 		t.Fatal("вставка после нечётного add-хранилища", err)
+	}
+	if got := rootRaw(t, e); !bytes.Equal(got, []byte{0, 'a', 0, 'z', 0x41}) {
+		t.Fatalf("%x", got)
 	}
 	if got := desktopNotice(errUTF16Tail); got != "Неполная единица UTF-16 может находиться только в конце документа." {
 		t.Fatal(got)
@@ -339,13 +343,46 @@ func TestDesktopNoticeEncodingMessages(t *testing.T) {
 		want string
 	}{
 		{err: fmt.Errorf("открытие: %w", source.ErrBOM), want: "Файл не содержит BOM, требуемого выбранной кодировкой."},
-		{err: fmt.Errorf("копирование: %w", source.ErrInvalidEncoding), want: "Диапазон содержит недопустимые байты; передать его как текст без потери байтов нельзя."},
+		{err: fmt.Errorf("чтение: %w", source.ErrInvalidEncoding), want: "Недопустимые байты или параметры кодировки; операция остановлена."},
 		{err: fmt.Errorf("сохранение: %w", source.ErrUnrepresentable), want: "Символ или недопустимый байт не представим в целевой кодировке; операция остановлена."},
-		{err: errors.Join(errInsideUnit, document.ErrSequence), want: "Правка внутри недопустимой единицы невозможна; выделите её целиком."},
 		{err: errUTF16Tail, want: "Неполная единица UTF-16 может находиться только в конце документа."},
 	} {
 		if got := desktopNotice(scenario.err); got != scenario.want {
 			t.Fatal(scenario.err, got)
 		}
+	}
+}
+
+// TestConvertToUTF8KeepsTextAndAcceptsUnrepresentable переводит документ CP1251
+// в UTF-8: прежний текст и его байты сохраняются, символ вне CP1251 вставляется,
+// а Undo возвращает прежнюю кодировку.
+func TestConvertToUTF8KeepsTextAndAcceptsUnrepresentable(t *testing.T) {
+	e, _ := testEditor(t, document.CP1251, "я")
+	if err := replaceStored(t, e, 1, 1, "😀"); !errors.Is(err, source.ErrUnrepresentable) {
+		t.Fatal(err)
+	}
+	group, err := e.History.NextGroupID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.ConvertToUTF8(t.Context(), e.Document.Snapshot().Revision, group); err != nil {
+		t.Fatal(err)
+	}
+	if format := e.Document.Snapshot().Format; format.Encoding != document.UTF8 || format.BOM || e.Root.Format() != format {
+		t.Fatal(format, e.Root.Format())
+	}
+	if err = replaceStored(t, e, 1, 1, "😀"); err != nil {
+		t.Fatal(err)
+	}
+	if got := rootRaw(t, e); !bytes.Equal(got, []byte("\xff\xf0\x9f\x98\x80")) {
+		t.Fatalf("%x", got)
+	}
+	whole, err := e.WholeRange(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text []byte
+	if err = e.StreamUTF8(t.Context(), whole, func(data []byte) error { text = append(text, data...); return nil }); err != nil || string(text) != "я😀" {
+		t.Fatalf("%q %v", text, err)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"math"
 	"path/filepath"
 	"strconv"
-	"time"
 	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/platform"
@@ -174,7 +173,7 @@ func (w *DirectoryWalker) walkDirectory(ctx context.Context, path string, recurs
 	directory, err := w.Pool.OpenSearchDirectory(ctx, path, resources)
 	if directory != nil {
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, directory.Close(cleanup))
 		}()

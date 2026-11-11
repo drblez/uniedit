@@ -18,10 +18,11 @@ void SearchTransfer::stage(uint64_t kind, uint64_t upper) {
     event_.arg0 = kind; event_.arg1 = upper; pending_ = true; flush();
 }
 void SearchTransfer::flush() { if (pending_ && sink_(event_) == UE_OK) pending_ = false; }
-ue_status SearchTransfer::open(const ue_request &request, bool current, bool opened) {
+ue_status SearchTransfer::open(const ue_request &request, const QByteArray &payload, bool current, bool opened) {
     if (dialog_ || pending_) return UE_BUSY;
-    if (request.arg0 > 10 || (request.arg0 >= 2 && request.arg0!=9 && !current) || request.arg1 || request.payload_handle) return UE_INVALID;
+    if (request.arg0 > 10 || (request.arg0 >= 2 && request.arg0!=9 && !current) || uint64_t(payload.size()) > request.arg1) return UE_INVALID;
     binding_ = request; cancelled_ = false; metadata_.clear();
+    prefill_ = payload; prefillTotal_ = request.arg1;
     dialog_ = new SearchDialog(current || request.arg0==9, opened, request.arg0 == 1, static_cast<QWidget *>(parent()),request.arg0==2||request.arg0==10);
     if (request.arg0 == 3 || request.arg0 == 4) dialog_->filterMode(request.arg0 == 4);
     if (request.arg0==5||request.arg0==6) dialog_->jsonMode(request.arg0 == 5);
@@ -33,8 +34,27 @@ ue_status SearchTransfer::open(const ue_request &request, bool current, bool ope
     QObject::connect(dialog_, &QDialog::rejected, this, [this] {
         if (!disposing_) { cancelled_ = true; stage(0, 0); }
     });
-    dialog_->open();
+    if (uint64_t(prefill_.size()) == prefillTotal_) show();
     return UE_OK;
+}
+ue_status SearchTransfer::prefill(const ue_request &request, const QByteArray &payload) {
+    if (!dialog_ || dialog_->isVisible() || request.arg0 != binding_.request_id ||
+        request.view_handle != binding_.view_handle || request.document_id != binding_.document_id ||
+        request.expected_revision != binding_.expected_revision ||
+        request.window_generation != binding_.window_generation)
+        return UE_STALE_HANDLE;
+    if (request.arg1 != uint64_t(prefill_.size()) || uint64_t(payload.size()) > prefillTotal_ - request.arg1)
+        return UE_INVALID;
+    prefill_ += payload;
+    if (uint64_t(prefill_.size()) == prefillTotal_) show();
+    return UE_OK;
+}
+void SearchTransfer::show() {
+    // Выделение документа становится текстом запроса; недопустимые байты проекции
+    // заменяются U+FFFD, как в текстовом формате clipboard.
+    if (!prefill_.isEmpty()) dialog_->setPattern(QString::fromUtf8(prefill_));
+    prefill_ = QByteArray();
+    dialog_->open();
 }
 ue_status SearchTransfer::grant(uint64_t token, uint64_t credit, ue_event &reply) {
     if (!dialog_ || token != binding_.request_id || cancelled_) return UE_STALE_HANDLE;

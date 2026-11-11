@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 type submitFunc func(Request) error
@@ -11,7 +12,7 @@ type submitFunc func(Request) error
 func (f submitFunc) Submit(r Request) error { return f(r) }
 func TestClientBoundsPendingAndRoutesOutOfOrderACK(t *testing.T) {
 	var requests []Request
-	client := NewClient(submitFunc(func(r Request) error { requests = append(requests, r); return nil }))
+	client := NewClient(submitFunc(func(r Request) error { requests = append(requests, r); return nil }), nil)
 	receipts := make([]Receipt, QueueCapacity)
 	for i := range receipts {
 		var err error
@@ -43,24 +44,53 @@ func TestClientKeepsCreatedHandleAfterCallerCancellation(t *testing.T) {
 		cancel()
 		client.Deliver(Event{Kind: Acknowledged, RequestID: r.ID, View: 77})
 		return nil
-	}))
+	}), nil)
 	event, err := client.Call(ctx, Request{Kind: CreateBrowseCommand}, nil)
 	if !errors.Is(err, context.Canceled) || event.View != 77 || client.Pending() != 0 {
 		t.Fatal(event, err)
 	}
 }
+
+// TestClientWaitsForLateACKUntilStop проверяет, что Call ждёт ACK без срока по
+// часам и после отмены ctx, а прекращает ожидание только закрытием stop.
+func TestClientWaitsForLateACKUntilStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var client *Client
+	late := make(chan uint64, 1)
+	client = NewClient(submitFunc(func(r Request) error {
+		cancel()
+		late <- r.ID
+		return nil
+	}), nil)
+	go func() {
+		id := <-late
+		time.Sleep(100 * time.Millisecond)
+		client.Deliver(Event{Kind: Acknowledged, RequestID: id, View: 78})
+	}()
+	event, err := client.Call(ctx, Request{Kind: CreateBrowseCommand}, nil)
+	if !errors.Is(err, context.Canceled) || event.View != 78 || client.Pending() != 0 {
+		t.Fatal(event, err)
+	}
+	stop := make(chan struct{})
+	client = NewClient(submitFunc(func(Request) error { close(stop); return nil }), stop)
+	_, err = client.Call(t.Context(), Request{Kind: CreateBrowseCommand}, nil)
+	var abandoned *CallTimeoutError
+	if !errors.As(err, &abandoned) || abandoned.Command != CreateBrowseCommand || client.Pending() != 1 {
+		t.Fatal(err, client.Pending())
+	}
+}
 func TestClientKnownSubmitRejectionDoesNotLeakPending(t *testing.T) {
-	client := NewClient(submitFunc(func(Request) error { return &Error{Status: Busy} }))
+	client := NewClient(submitFunc(func(Request) error { return &Error{Status: Busy} }), nil)
 	if _, err := client.Start(Request{Kind: BarrierCommand}, nil); !IsStatus(err, Busy) || client.Pending() != 0 {
 		t.Fatal(err)
 	}
 }
 
-// TestClientAbandonedACKFreesOwnedPayload проверяет оба порядка гонки timeout/ACK
-// без настоящего ожидания трёх секунд; повторного владельца native payload нет.
+// TestClientAbandonedACKFreesOwnedPayload проверяет оба порядка гонки прекращения
+// ожидания и ACK; повторного владельца native payload нет.
 func TestClientAbandonedACKFreesOwnedPayload(t *testing.T) {
 	for _, beforeDelivery := range []bool{true, false} {
-		client := NewClient(submitFunc(func(Request) error { return nil }))
+		client := NewClient(submitFunc(func(Request) error { return nil }), nil)
 		receipt, err := client.Start(Request{Kind: CaptureViewCommand}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -110,7 +140,7 @@ func TestClientRetainsAcceptedACKAfterPayloadCleanupFailure(t *testing.T) {
 			t.Fatal("ACK")
 		}
 		return nil
-	}))
+	}), nil)
 	event, err := client.Call(t.Context(), Request{Kind: CreateEditorCommand}, []byte("request"))
 	if calls != 1 || event.View != 77 || event.Payload != ackPayload || !IsStatus(err, StaleHandle) || client.Pending() != 0 {
 		t.Fatal(calls, event, err, client.Pending())

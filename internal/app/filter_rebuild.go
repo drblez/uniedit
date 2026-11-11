@@ -25,6 +25,10 @@ type filterRebuild struct {
 // а pending metadata не разрешает использовать старую маску как актуальную.
 func (o *desktopOwner) rebuildFilterAfterEdit(ctx context.Context, r *desktopRecord) error {
 	old := r.filter
+	if old.reveal {
+		// Правка затронула скрытые строки: они раскрываются полным документом.
+		return o.resetFilter(ctx, r)
+	}
 	stale, err := old.chain.MarkStale()
 	if err != nil {
 		return err

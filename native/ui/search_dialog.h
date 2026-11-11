@@ -34,6 +34,9 @@ class SearchDialog final : public IspfPanel {
     /** Настраивает expression и namespace JSON без ограничения input длины. */
     void xpathMode();
     SearchDialog(bool current, bool opened, bool directory, QWidget *parent,bool replace = false);
+    /** Заполняет поле запроса выделенным блоком и выделяет его целиком.
+     * @param text Текст выделения документа. */
+    void setPattern(const QString &text);
     /** @param handler Получает верхнюю оценку UTF-8 bytes без materialize запроса.
      * Возвращает UE_OK после принятия bounded budget event либо ошибку очереди.
      * Callback заимствован до destruction этого QObject. */

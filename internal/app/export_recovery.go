@@ -174,12 +174,6 @@ func (e *desktopExports) loop() error {
 				out.failure = nil
 				out.notice = "Экспорт отброшен. Непроверенные временные данные сохранены для обследования; удержание результатов снято."
 			}
-			// Недопустимые байты в копируемых результатах (source.ErrInvalidEncoding
-			// прохода измерения) не переводят копирование в файловый экспорт: условие
-			// ниже выбирает только нехватку ресурса. Сообщение лишь предлагает экспорт.
-			if job.copy && errors.Is(err, source.ErrInvalidEncoding) {
-				out.notice = "Результаты содержат недопустимые байты; передать их в буфер обмена как текст без потери байтов нельзя. Используйте экспорт результатов в файл."
-			}
 			if job.copy && (errors.Is(err, worker.ErrNoMemory) || qt.IsStatus(err, qt.Resource)) {
 				job.copy = false
 				out.fallback = &job
@@ -206,7 +200,7 @@ func createExportObject(ctx context.Context, d *worker.RemoteDirectory, name pla
 		if err == nil {
 			err = f.Sync(ctx)
 		}
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, stop := worker.Detached(ctx)
 		err = errors.Join(err, f.Close(cleanup))
 		stop()
 	}
@@ -281,7 +275,7 @@ func (e *desktopExports) run(ctx context.Context, job desktopExportJob) (id uint
 	d, err := c.pool.OpenRootForRole(ctx, worker.BulkRole, c.path, []worker.ResourceKey{{Generation: job.plan.Store.Generation}})
 	if d != nil {
 		defer func() {
-			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			cleanup, stop := worker.Detached(ctx)
 			defer stop()
 			failure = errors.Join(failure, d.Close(cleanup))
 		}()
@@ -299,7 +293,7 @@ func (e *desktopExports) run(ctx context.Context, job desktopExportJob) (id uint
 	if rf != nil {
 		defer func() {
 			if closeRegistry {
-				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				cleanup, stop := worker.Detached(ctx)
 				defer stop()
 				failure = errors.Join(failure, rf.Close(cleanup))
 			}
@@ -430,7 +424,7 @@ func (e *desktopExports) run(ctx context.Context, job desktopExportJob) (id uint
 	target, err := c.pool.OpenExportTarget(ctx, plan.Destination, id, expected, publication)
 	if target != nil {
 		defer func() {
-			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			cleanup, stop := worker.Detached(ctx)
 			defer stop()
 			closeErr := target.Close(cleanup)
 			if closeErr != nil {
@@ -485,23 +479,21 @@ func sourceExportName(ctx context.Context, l *result.Ledger, id uint64) (string,
 }
 
 // measureResultsCopy выполняет проход измерения копирования результатов: считает
-// длину вывода stream и проверяет его потоковым UTF8Validator. Payload результатов —
-// байты проекции и может содержать недопустимые байты, а буфер обмена принимает
-// только корректный UTF-8; поэтому такой вывод отклоняется с source.ErrInvalidEncoding
-// до ClipboardBegin, и прежнее содержимое буфера обмена сохраняется.
+// длину вывода stream. Payload результатов — байты проекции и может содержать
+// недопустимые байты; native clipboard публикует их собственным форматом и
+// текстом с U+FFFD, поэтому копирование они не отклоняют.
 func measureResultsCopy(stream func(func([]byte) error) error) (uint64, error) {
 	var length uint64
-	var validator source.UTF8Validator
 	if err := stream(func(data []byte) error {
 		if uint64(len(data)) > math.MaxInt64-length {
 			return worker.ErrNoMemory
 		}
 		length += uint64(len(data))
-		return validator.Feed(data, false)
+		return nil
 	}); err != nil {
 		return 0, err
 	}
-	return length, validator.Feed(nil, true)
+	return length, nil
 }
 
 // copyResults сначала считает точный вывод, допускает aggregate peak и только
@@ -564,7 +556,7 @@ func (e *desktopExports) copyResults(ctx context.Context, d *worker.RemoteDirect
 	done := false
 	defer func() {
 		if !done {
-			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, stop := worker.Detached(ctx)
 			defer stop()
 			_, err := e.searches.call(cleanup, qt.Request{Kind: qt.ClipboardAbortCommand, Arg1: token}, nil)
 			failure = errors.Join(failure, err)
@@ -592,7 +584,7 @@ func (o *desktopOwner) initializeExports(ctx context.Context) error {
 	f, err := o.state.OpenObject(ctx, platform.ObjectName{Kind: platform.ExportObject, ID: 1, Generation: 1}, platform.OpenOrCreate)
 	if f != nil {
 		defer func() {
-			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, stop := worker.Detached(ctx)
 			defer stop()
 			_ = f.Close(cleanup)
 		}()

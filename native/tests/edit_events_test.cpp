@@ -269,7 +269,9 @@ class EditEventsTest final : public QObject {
         QCOMPARE(events.back().header.arg1, uint64_t(expected.size()));
         QCOMPARE(events.back().header.status, uint32_t(UE_OK));
     }
-    void imeCommitIsOneProposalAndMalformedUTF16IsRejected() {
+    /** IME commit — одно предложение; одиночный суррогат из clipboard передаётся
+     * тройкой WTF-8, а не отклоняет вставку. */
+    void imeCommitIsOneProposalAndLoneSurrogateIsWTF8() {
         QInputMethodEvent ime;
         ime.setCommitString(QString::fromUtf8("я😀"));
         QCoreApplication::sendEvent(editor(), &ime);
@@ -279,11 +281,27 @@ class EditEventsTest final : public QObject {
         QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(4));
         QCOMPARE(call(UE_CMD_RESOLVE_EDIT, 1, 2).status, uint32_t(UE_OK));
         restore();
-        QApplication::clipboard()->setText(QString(QChar(0xd800)));
+        QApplication::clipboard()->setText(QStringLiteral("a") + QChar(0xd800));
         QTest::keyClick(editor(), Qt::Key_V, Qt::ControlModifier);
+        QTest::qWait(30);
         events = collect();
-        QCOMPARE(events.back().header.status, uint32_t(UE_INVALID));
-        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(4));
+        QCOMPARE(events.back().header.status, uint32_t(UE_OK));
+        QCOMPARE(events[1].payload, QByteArray("a\xed\xa0\x80"));
+    }
+    /** Собственный формат clipboard вставляется исходными байтами проекции. */
+    void pasteProjectionBytesFromOwnFormat() {
+        const QByteArray projection("a\xff\xed\xa0\x80" "b", 6);
+        auto *data = new QMimeData;
+        data->setText(QString::fromUtf8(projection));
+        data->setData(QStringLiteral("application/x-uniedit-projection"), projection);
+        QApplication::clipboard()->setMimeData(data);
+        QTest::keyClick(editor(), Qt::Key_V, Qt::ControlModifier);
+        QTest::qWait(30);
+        const auto events = collect();
+        checkBegin(events.front(), 1, 2, 2, 3);
+        QCOMPARE(events[1].payload, projection);
+        QCOMPARE(events.back().header.status, uint32_t(UE_OK));
+        QCOMPARE(events.back().header.arg1, uint64_t(projection.size()));
     }
     void imeQueriesDoNotMaterializeWholeParagraphOrSelection() {
         const auto text = QByteArray("abc\n").repeated(512 * 1024);
@@ -326,9 +344,9 @@ class EditEventsTest final : public QObject {
         QVERIFY(anchor >= 0);
         QCOMPARE(query.value(Qt::ImCurrentSelection).toString(), QString::fromUtf8("я😀я😀"));
     }
-    /** Внутренний перенос выделения с недопустимыми байтами отклоняется до proposal;
+    /** Внутренний перенос выделения с недопустимыми байтами вставляет байты проекции;
      * перенос корректного выделения остаётся обычной вставкой. */
-    void internalDropOfInvalidBytesIsRejected() {
+    void internalDropOfInvalidBytesUsesProjection() {
         // QDropEvent::source() непуст только внутри QDrag::exec. QSimpleDrag платформы
         // minimal выполняет exec во вложенном цикле событий; offscreen завершает exec
         // сразу, а OLE Windows ждёт физическую кнопку мыши. Поэтому на остальных
@@ -343,7 +361,7 @@ class EditEventsTest final : public QObject {
             environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("minimal:enable_fonts"));
             child.setProcessEnvironment(environment);
             child.start(QCoreApplication::applicationFilePath(),
-                        {QStringLiteral("internalDropOfInvalidBytesIsRejected"), QStringLiteral("-o"),
+                        {QStringLiteral("internalDropOfInvalidBytesUsesProjection"), QStringLiteral("-o"),
                          report + QStringLiteral(",txt")});
             QVERIFY(child.waitForFinished(60000));
             QFile output(report);
@@ -392,17 +410,20 @@ class EditEventsTest final : public QObject {
             return result;
         };
         QCOMPARE(call(UE_CMD_SET_SELECTION, 0, 2).status, uint32_t(UE_OK));
-        QCOMPARE(internalDrop(), 0);
-        QCoreApplication::processEvents();
-        OwnedEvent event;
-        QVERIFY(!poll(event));
-        QCOMPARE(widget->send(SCI_GETANCHOR), sptr_t(0));
-        QCOMPARE(widget->send(SCI_GETCURRENTPOS), sptr_t(2));
-        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(5));
+        QCOMPARE(internalDrop(), 1);
+        auto invalid = collect();
+        checkBegin(invalid.front(), 1, 4, 4, 3);
+        QCOMPARE(invalid[1].payload, QByteArray::fromHex("61ff"));
+        QCOMPARE(call(UE_CMD_RESOLVE_EDIT, 1, 2).status, uint32_t(UE_OK));
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 11, text.size(), UE_WINDOWED).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, text).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
         QCOMPARE(call(UE_CMD_SET_SELECTION, 2, 4).status, uint32_t(UE_OK));
         QCOMPARE(internalDrop(), 1);
         const auto events = collect();
-        checkBegin(events.front(), 1, 4, 4, 3);
+        checkBegin(events.front(), 2, 4, 4, 3);
         QCOMPARE(events[1].payload, QByteArray("x"));
     }
     void resolveStopsProducerBeforeNewProjection() {

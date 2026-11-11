@@ -149,6 +149,46 @@ func TestSupervisorCancelWaitsForRealExitWithinBudget(t *testing.T) {
 	}
 }
 
+// TestSupervisorOverdueCallCompletesWithoutCancel проверяет, что файловый шаг
+// дольше FileBudget только помечается Overdue и завершается успешно: при
+// загруженном процессоре срок по часам не отличает медленный вызов от зависшего.
+func TestSupervisorOverdueCallCompletesWithoutCancel(t *testing.T) {
+	p := simulatedChild(false)
+	policy := DefaultIOPolicy()
+	policy.FileBudget = 30 * time.Millisecond
+	policy.PollInterval = 5 * time.Millisecond
+	s, err := NewSupervisor(StateRole, func() (ChildProcess, error) { return p, nil }, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		s.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := s.Wait(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	future, err := s.Submit(context.Background(), Frame{Header: requestFor(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-p.actionStarted
+	for deadline := time.Now().Add(time.Second); !s.Snapshot().IO.Overdue; {
+		if time.Now().After(deadline) {
+			t.Fatal("долгий шаг не отмечен", s.Snapshot().IO)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if p.killCalls.Load() != 0 {
+		t.Fatal("долгий шаг прерван")
+	}
+	close(p.actionRelease)
+	if result := awaitResult(t, future); result.Err != nil || s.Snapshot().IO.Overdue {
+		t.Fatal(result, s.Snapshot().IO)
+	}
+}
+
 func TestSupervisorStallRetainsWaitOwnerAndDoesNotRestart(t *testing.T) {
 	p := simulatedChild(true)
 	policy := DefaultIOPolicy()
@@ -160,10 +200,14 @@ func TestSupervisorStallRetainsWaitOwnerAndDoesNotRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	future, err := s.Submit(context.Background(), Frame{Header: requestFor(1)})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	future, err := s.Submit(ctx, Frame{Header: requestFor(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-p.actionStarted
+	cancel()
 	result := awaitResult(t, future)
 	if !errors.Is(result.Err, ErrIOStalled) || !s.Snapshot().Alive || s.Snapshot().WaitConfirmed || p.waitCalls.Load() != 1 || p.killCalls.Load() == 0 {
 		t.Fatal("непрерываемый владелец потерян", result, s.Snapshot())
@@ -280,10 +324,14 @@ func TestSupervisorAllFileKindsRetainUninterruptibleOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			future, err := s.Submit(context.Background(), Frame{Header: requestFor(1)})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			future, err := s.Submit(ctx, Frame{Header: requestFor(1)})
 			if err != nil {
 				t.Fatal(err)
 			}
+			<-p.actionStarted
+			cancel()
 			result := awaitResult(t, future)
 			if !errors.Is(result.Err, ErrIOStalled) || !result.IO.ResourceBlocked || p.waitCalls.Load() != 1 || p.starts.Load() != 1 {
 				t.Fatal("владелец потерян", result, s.Snapshot())
@@ -293,14 +341,14 @@ func TestSupervisorAllFileKindsRetainUninterruptibleOwner(t *testing.T) {
 			}
 			close(p.actionRelease)
 			close(p.exitGate)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			if err = s.Wait(ctx); err != nil {
+			waitCtx, waitCancel := context.WithTimeout(context.Background(), time.Second)
+			defer waitCancel()
+			if err = s.Wait(waitCtx); err != nil {
 				t.Fatal(err)
 			}
 			select {
 			case <-p.handlerDone:
-			case <-ctx.Done():
+			case <-waitCtx.Done():
 				t.Fatal("callback потерял владельца")
 			}
 		})

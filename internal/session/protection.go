@@ -31,7 +31,7 @@ func (e protectionError) Is(target error) bool { return target == ErrProtectionI
 // DiagnosticTrace возвращает сохранённый обезличенный стек сбоя защиты.
 func (e protectionError) DiagnosticTrace() diagnostics.Trace { return e.trace }
 
-// ProtectionStatus показывает Recovery, BlockInput при просрочке/отказе,
+// ProtectionStatus показывает Recovery, BlockInput при подтверждённом отказе WAL,
 // Lag возраста неподтверждённых изменений и CommittedSequence/DurableSequence.
 type ProtectionStatus struct {
 	Recovery                           document.RecoveryState
@@ -53,11 +53,11 @@ func ObserveProtection(status WALStatus, now time.Time) ProtectionStatus {
 		return result
 	}
 	result.Lag = max(time.Duration(0), now.Sub(status.PendingSince))
+	// Отставание Sync не ограничивает ввод и не объявляет отказ защиты: при
+	// загруженном процессоре или медленном диске Sync завершается позже любого
+	// фиксированного срока, и ввод останавливался без сбоя записи. Отказ защиты —
+	// только подтверждённая ошибка WAL (Failed) выше.
 	result.Recovery = document.Lagging
-	result.BlockInput = result.Lag >= 4*time.Second
-	if result.Lag >= 5*time.Second {
-		result.Recovery = document.ProtectionFailed
-	}
 	return result
 }
 

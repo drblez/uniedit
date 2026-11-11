@@ -200,7 +200,30 @@ void EditEvents::finishCapture(ue_status outcome) noexcept {
     complete(result);
 }
 bool EditEvents::proposeText(QString text, uint32_t origin) {
-    if (ready() && text.isEmpty() &&
+    const bool empty = text.isEmpty();
+    if (!beginProposal(empty, origin))
+        return false;
+    if (!producing_)
+        return true;
+    // QString implicit sharing владеет данными; borrowed IME/mime pointers не живут дальше вызова.
+    source_ = std::move(text);
+    rawSource_ = false;
+    pump();
+    return true;
+}
+bool EditEvents::proposeBytes(QByteArray bytes, uint32_t origin) {
+    const bool empty = bytes.isEmpty();
+    if (!beginProposal(empty, origin))
+        return false;
+    if (!producing_)
+        return true;
+    bytes_ = std::move(bytes);
+    rawSource_ = true;
+    pump();
+    return true;
+}
+bool EditEvents::beginProposal(bool empty, uint32_t origin) {
+    if (ready() && empty &&
         editor_->send(SCI_GETSELECTIONSTART) == editor_->send(SCI_GETSELECTIONEND))
         return true;
     if (!acquire(2))
@@ -227,35 +250,70 @@ bool EditEvents::proposeText(QString text, uint32_t origin) {
         release(reserved_);
         return false;
     }
-    // QString implicit sharing владеет данными; borrowed IME/mime pointers не живут дальше вызова.
-    source_ = std::move(text);
     producing_ = true;
     timer_.start();
-    pump();
     return true;
+}
+QByteArray EditEvents::nextChunk() {
+    if (rawSource_) {
+        // Байты проекции передаются как есть: Go восстанавливает исходные единицы,
+        // незавершённую последовательность на границе порции переносит Encoder.
+        const auto count =
+            std::min<qsizetype>(UE_MAX_PAYLOAD_BYTES, bytes_.size() - sourceOffset_);
+        auto part = bytes_.mid(sourceOffset_, count);
+        sourceOffset_ += count;
+        return part;
+    }
+    // ≤3 байт на UTF-16 unit; surrogate pair не разрывается.
+    auto count = std::min<qsizetype>(UE_MAX_PAYLOAD_BYTES / 3, source_.size() - sourceOffset_);
+    if (sourceOffset_ + count < source_.size() &&
+        source_[sourceOffset_ + count - 1].isHighSurrogate())
+        --count;
+    const auto part = QStringView(source_).mid(sourceOffset_, count);
+    sourceOffset_ += count;
+    QByteArray bytes;
+    bytes.reserve(count * 3);
+    for (qsizetype index = 0; index < count; ++index) {
+        char32_t value = part[index].unicode();
+        if (part[index].isHighSurrogate() && index + 1 < count && part[index + 1].isLowSurrogate()) {
+            value = QChar::surrogateToUcs4(part[index], part[index + 1]);
+            ++index;
+        }
+        // Одиночный суррогат из чужого clipboard записывается тройкой WTF-8, как
+        // недопустимая единица UTF-16 в проекции, а не отклоняет вставку.
+        if (value < 0x80) {
+            bytes.append(char(value));
+        } else if (value < 0x800) {
+            bytes.append(char(0xc0 | (value >> 6)));
+            bytes.append(char(0x80 | (value & 0x3f)));
+        } else if (value < 0x10000) {
+            bytes.append(char(0xe0 | (value >> 12)));
+            bytes.append(char(0x80 | ((value >> 6) & 0x3f)));
+            bytes.append(char(0x80 | (value & 0x3f)));
+        } else {
+            bytes.append(char(0xf0 | (value >> 18)));
+            bytes.append(char(0x80 | ((value >> 12) & 0x3f)));
+            bytes.append(char(0x80 | ((value >> 6) & 0x3f)));
+            bytes.append(char(0x80 | (value & 0x3f)));
+        }
+    }
+    return bytes;
 }
 void EditEvents::pump() noexcept {
     if (!producing_ || awaitingData_)
         return;
     const auto result = guarded([&]() -> ue_status {
-        if (sourceOffset_ == source_.size()) {
+        const auto total = rawSource_ ? bytes_.size() : source_.size();
+        if (sourceOffset_ == total) {
             complete(UE_OK);
             return UE_OK;
         }
-        // ≤3 байт на UTF-16 unit; surrogate pair не разрывается.
-        auto count = std::min<qsizetype>(UE_MAX_PAYLOAD_BYTES / 3, source_.size() - sourceOffset_);
-        if (sourceOffset_ + count < source_.size() &&
-            source_[sourceOffset_ + count - 1].isHighSurrogate())
-            --count;
-        const auto part = QStringView(source_).mid(sourceOffset_, count);
-        for (qsizetype index = 0; index < count; ++index) {
-            if (part[index].isHighSurrogate()) {
-                if (++index >= count || !part[index].isLowSurrogate())
-                    return UE_INVALID;
-            } else if (part[index].isLowSurrogate())
-                return UE_INVALID;
-        }
-        const auto bytes = part.toUtf8();
+        // Позиция источника сдвигается только после принятия порции очередью:
+        // UE_BUSY повторяет ту же порцию по таймеру.
+        const auto before = sourceOffset_;
+        const auto bytes = nextChunk();
+        const auto next = sourceOffset_;
+        sourceOffset_ = before;
         if (uint64_t(bytes.size()) > std::numeric_limits<uint64_t>::max() - offset_)
             return UE_RESOURCE;
         ue_handle owned = 0;
@@ -272,7 +330,7 @@ void EditEvents::pump() noexcept {
             return emitted;
         }
         offset_ += uint64_t(bytes.size());
-        sourceOffset_ += count;
+        sourceOffset_ = next;
         awaitingData_ = true;
         return UE_OK;
     });
@@ -291,6 +349,7 @@ void EditEvents::complete(ue_status status) noexcept {
     awaitingData_ = false;
     timer_.stop();
     source_.clear();
+    bytes_.clear();
     document_.inputEnabled = false;
     if (status != UE_OK)
         document_.failedProjection = true;
@@ -310,6 +369,7 @@ void EditEvents::abortProduction() noexcept {
     producing_ = false;
     awaitingData_ = false;
     source_.clear();
+    bytes_.clear();
     insertion_.clear();
     release(reserved_);
     document_.inputEnabled = false;

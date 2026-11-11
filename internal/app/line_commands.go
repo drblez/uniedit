@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"math"
-	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/command"
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/view"
+	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
 // LineDraft адресует immutable подготовленный root до WAL/общего Commit.
@@ -110,7 +110,7 @@ func (e *Editor) ExecuteLineCommands(ctx context.Context, expected document.Revi
 	published := false
 	defer func() {
 		if !published && abort != nil {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, abort(cleanup))
 		}
@@ -253,7 +253,7 @@ func (e *Editor) ExecuteLineCommands(ctx context.Context, expected document.Revi
 	if err = prepared.Commit(ctx); err != nil {
 		return err
 	}
-	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	commit, cancel := worker.Detached(ctx)
 	defer cancel()
 	cursor, err := e.Root.PositionAtStoredOffset(commit, cursorEncoded)
 	if err != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"git.drblez.ru/drblez/uniedit/internal/document"
-	"git.drblez.ru/drblez/uniedit/internal/source"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -44,10 +43,10 @@ func TestCopyCompleteRangeBeyondFormerCutoff(t *testing.T) {
 	}
 }
 
-// TestMeasureCopyValidatesAcrossChunks принимает символ, разрезанный границей
-// порций по 64 КиБ, и отвергает диапазон с недопустимым байтом, неполным концом
-// или тройкой UTF-16 из исходного файла.
-func TestMeasureCopyValidatesAcrossChunks(t *testing.T) {
+// TestMeasureCopyCountsInvalidBytes измеряет полностью символ, разрезанный
+// границей порций по 64 КиБ, а также диапазон с недопустимым байтом, неполным
+// концом или тройкой UTF-16 из исходного файла: копирование их не отклоняет.
+func TestMeasureCopyCountsInvalidBytes(t *testing.T) {
 	chunks := func(data []byte) CopyStream {
 		return func(ctx context.Context, emit func([]byte) error) error {
 			for len(data) > 0 {
@@ -65,8 +64,8 @@ func TestMeasureCopyValidatesAcrossChunks(t *testing.T) {
 		t.Fatal(measured, err)
 	}
 	for _, data := range [][]byte{append(text[:len(text):len(text)], 0xff), text[:64<<10+1]} {
-		if _, err := MeasureCopy(t.Context(), chunks(data)); !errors.Is(err, source.ErrInvalidEncoding) {
-			t.Fatal(len(data), err)
+		if measured, err := MeasureCopy(t.Context(), chunks(data)); err != nil || measured != uint64(len(data)) {
+			t.Fatal(len(data), measured, err)
 		}
 	}
 	nav := navigationFixture(t, document.UTF16LE, "a\xed\xa0\x80b")
@@ -78,8 +77,8 @@ func TestMeasureCopyValidatesAcrossChunks(t *testing.T) {
 	if err := stream(t.Context(), func(data []byte) error { projection = append(projection, data...); return nil }); err != nil || string(projection) != "a\xed\xa0\x80b" {
 		t.Fatalf("%x %v", projection, err)
 	}
-	if _, err := MeasureCopy(t.Context(), stream); !errors.Is(err, source.ErrInvalidEncoding) {
-		t.Fatal(err)
+	if measured, err := MeasureCopy(t.Context(), stream); err != nil || measured != uint64(len(projection)) {
+		t.Fatal(measured, err)
 	}
 }
 

@@ -28,8 +28,21 @@ func (o *desktopOwner) prepareLineVisibility(ctx context.Context, r *desktopReco
 	if previous == nil && len(plan.Excluded) == 0 {
 		return func(context.Context) error { setAnchor(); return nil }, noop, nil
 	}
+	// Команда затронула скрытые строки: после Commit они раскрываются снятием фильтра.
+	if previous != nil && previous.reveal && len(plan.Excluded) == 0 {
+		return func(ctx context.Context) error {
+			setAnchor()
+			if err := o.resetFilter(ctx, r); err != nil {
+				return err
+			}
+			return o.tabState(ctx, r)
+		}, noop, nil
+	}
 	if r.filterPending != nil {
-		return nil, noop, view.ErrFilterStale
+		// Незавершённая перестройка фильтра не отклоняет строковые команды: показан
+		// полный документ, прежние условия сбрасываются.
+		releaseFilterMoves(r.filterPending.old.moves)
+		r.filterPending = nil
 	}
 	mapping, err := newLineSourceMapping(ctx, plan, o.structuredAdmission)
 	if err != nil {

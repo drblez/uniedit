@@ -55,7 +55,7 @@ func expectPath(t *testing.T, want string) {
 }
 
 // TestStructureJSONLazyPathsNavigationAndStale подтверждает JSON дубли, исходные
-// ranges текущей версии, cursor→tree и отказ stale без новой записи истории.
+// ranges текущей версии, cursor→tree и перестроение stale без новой записи истории.
 func TestStructureJSONLazyPathsNavigationAndStale(t *testing.T) {
 	base := localDesktopDir(t)
 	path := filepath.Join(base, "tree.json")
@@ -87,11 +87,14 @@ func TestStructureJSONLazyPathsNavigationAndStale(t *testing.T) {
 	h.action(qt.CommandAction, "CommandVisibility")
 	sendCommand(t, `CHANGE "Ж" "Z" ALL`)
 	changed := h.wait("CommandExecuted")
+	// Действие по дереву прежней версии перестраивает его по текущему тексту
+	// вместо отказа и не создаёт записи истории.
 	structureUI(t, 0, 0)
-	rejected := commandFailure(t, h)
-	if rejected.Revision != changed.Revision {
-		t.Fatal("stale changed document")
+	rebuilt := h.wait("StructureReady")
+	if rebuilt.Revision != changed.Revision {
+		t.Fatal("stale changed document", rebuilt)
 	}
+	expectStructureRows(t, 3)
 	h.action(qt.UndoAction, "Action")
 	copiedText(t, h, original)
 	raw, err := os.ReadFile(path)

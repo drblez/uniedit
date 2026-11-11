@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/search"
 	"git.drblez.ru/drblez/uniedit/internal/source"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
 	"git.drblez.ru/drblez/uniedit/internal/view"
+	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
 // filterLineStart находит исходную строку от ближайшей known immutable опоры.
@@ -211,7 +211,7 @@ func (o *desktopOwner) publishFilter(ctx context.Context, r *desktopRecord, f *d
 	}
 	defer func() {
 		if failure != nil && !committed {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			if created {
 				_, e := o.client.Call(cleanup, o.request(r, qt.DisposeViewCommand), nil)
@@ -222,7 +222,7 @@ func (o *desktopOwner) publishFilter(ctx context.Context, r *desktopRecord, f *d
 	}()
 	// Cancel до подготовки сохраняет прежний кадр; короткая native публикация
 	// завершается независимо от отмены уже после всех файловых чтений.
-	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	commit, cancel := worker.Detached(ctx)
 	defer cancel()
 	page.WindowGeneration = r.generation + 1
 	page.WindowMap.Generation = page.WindowGeneration
@@ -385,7 +385,7 @@ func (o *desktopOwner) resetFilterMoves(ctx context.Context, r *desktopRecord, r
 			return err
 		}
 	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	cleanup, cancel := worker.Detached(ctx)
 	defer cancel()
 	if err := f.close(cleanup); err != nil {
 		return err

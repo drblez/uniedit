@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
@@ -47,7 +46,7 @@ func (c *desktopSearches) navigation(parent context.Context, request qt.ResultsR
 	directory, err := c.pool.OpenRootForRole(ctx, worker.ViewportRole, c.path, []worker.ResourceKey{{Generation: set.generation}})
 	if directory != nil {
 		defer func() {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			failure = errors.Join(failure, directory.Close(cleanup))
 		}()
@@ -158,7 +157,7 @@ func (o *desktopOwner) navigateResult(ctx context.Context, request qt.ResultsReq
 		input, openErr := OpenSearchFile(ctx, o.pool, target, target.Version.RootID, &destination.source.Format, nil)
 		if input != nil {
 			defer func() {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				cleanup, cancel := worker.Detached(ctx)
 				defer cancel()
 				failure = errors.Join(failure, input.Close(cleanup))
 			}()

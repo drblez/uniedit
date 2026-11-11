@@ -8,7 +8,6 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/result"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
-	"time"
 )
 
 // desktopDerived закрепляет frozen родителя; только его disk store читается worker.
@@ -64,7 +63,7 @@ func (c *desktopSearches) materializeDerived(ctx context.Context, set *desktopSe
 	parent := set.derived.state
 	files := make([]*worker.RemoteFile, 5)
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		for _, f := range files {
 			if f != nil {

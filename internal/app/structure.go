@@ -74,7 +74,7 @@ func (o *desktopOwner) structureSession(ctx context.Context, r *desktopRecord, b
 		if r.structure != nil && r.structure.tree != nil {
 			r.structure.tree.Detach()
 		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		cleanup, cancel := worker.Detached(ctx)
 		defer cancel()
 		for i := len(files) - 1; i >= 0; i-- {
 			failure = errors.Join(failure, files[i].Close(cleanup))
@@ -322,16 +322,27 @@ func (o *desktopOwner) structureAtCursor(ctx context.Context, r *desktopRecord, 
 func (o *desktopOwner) structureRequest(ctx context.Context, request qt.StructureRequest) (DesktopEvent, error) {
 	event := DesktopEvent{Kind: "StructureAction", DocumentID: document.DocumentID(request.Document)}
 	r := o.records[event.DocumentID]
+	// Позднее событие закрытой панели структуры не требует действия.
 	if r == nil || r.structure == nil {
-		return event, structured.ErrTreeStale
+		return event, nil
 	}
 	st := r.structure
 	generation := st.generation
 	if st.xpathVisible {
 		generation = st.xpathGeneration
 	}
+	state := r.source.Document.Snapshot()
+	// Дерево прежней версии документа перестраивается по текущему тексту вместо
+	// отказа; позднее событие прежней выдачи той же версии не требует действия.
+	if st.tree.Check(state.RootID, state.Revision) != nil {
+		action := uint64(qt.JSONTreeAction)
+		if st.format == "xml" {
+			action = qt.XMLTreeAction
+		}
+		return o.structureAction(ctx, r, action)
+	}
 	if request.Revision != uint64(st.revision) || request.Generation != generation {
-		return event, structured.ErrTreeStale
+		return event, nil
 	}
 	err := o.structureSession(ctx, r, "", func(st *desktopStructure, d *worker.RemoteDirectory, input, _ *worker.RemoteFile, _ *structuredBudget) error {
 		switch request.Action {
@@ -503,7 +514,7 @@ func (o *desktopOwner) copyStructureText(ctx context.Context, size uint64, strea
 	done := false
 	defer func() {
 		if !done {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			_, e := o.client.Call(cleanup, qt.Request{Kind: qt.ClipboardAbortCommand, Arg1: token}, nil)
 			failure = errors.Join(failure, e)

@@ -520,7 +520,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
         if (request->kind == UE_CMD_BARRIER && (request->flags || request->view_handle))
             return UE_INVALID;
         if (request->kind != UE_CMD_CREATE_EDITOR && request->kind != UE_CMD_BEGIN_PROJECTION && request->kind != UE_CMD_SET_SELECTION && request->kind != UE_CMD_NAVIGATION_STATE &&
-            request->flags)
+            request->kind != UE_CMD_SEARCH_DIALOG && request->flags)
             return UE_INVALID;
         if (request->kind != UE_CMD_BARRIER && request->kind != UE_CMD_APPEND_PROJECTION &&
             request->kind != UE_CMD_APPEND_FRAGMENT && request->kind != UE_CMD_APPEND_FRAGMENTS &&
@@ -531,7 +531,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
             request->kind != UE_CMD_STYLE_ROLES && request->kind != UE_CMD_STYLE_FOLDS &&
             request->kind != UE_CMD_STRUCTURE_PAGE && request->kind != UE_CMD_RESULT_CONTEXT && request->kind != UE_CMD_PROFILE && request->kind != UE_CMD_LINE_RESOLVE && request->kind != UE_CMD_LINE_ROWS && request->kind != UE_CMD_COMMAND_RESOLVE && request->kind != UE_CMD_LINE_LABELS && request->kind != UE_CMD_RESULTS_STATE && request->kind != UE_CMD_RESULTS_PAGE &&
             request->kind != UE_CMD_SEARCH_RESOLVE && request->kind != UE_CMD_BROWSE_STATE && request->kind != UE_CMD_NAVIGATION_STATE &&
-            request->payload_handle)
+            request->kind != UE_CMD_SEARCH_DIALOG && request->payload_handle)
             return UE_INVALID;
         const ue_request copied = *request;
         QByteArray payload;

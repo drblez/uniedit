@@ -215,7 +215,10 @@ type desktopOwner struct {
 	browse          chan desktopJob   // browse удерживает максимум один запрос соседнего экрана.
 	progress        chan DesktopEvent // progress содержит только счётчики, без текста/путей.
 	// running ограничивает независимый coordinator подсветки сроком всего desktop.
-	running      context.Context
+	running context.Context
+	// stop отменяется только ответом пользователя «Да» на запрос прервать долгую
+	// операцию при закрытии; он прерывает завершающие шаги и drain закрытия.
+	stop         context.Context
 	styles       *desktopStyles
 	styleResults chan desktopStyleResult
 	// searches принадлежит actor; pointer публикует fully initialized controller.
@@ -253,10 +256,11 @@ func (o *desktopOwner) nextContext(ctx context.Context) (context.Context, error)
 	return worker.WithOperationID(ctx, o.operation), nil
 }
 
-// waitPoolReady ограничивает ожидание Ready четырёх workers тремя секундами.
+// waitPoolReady ожидает Ready четырёх workers до отмены ctx. Собственного срока
+// нет: при загруженном процессоре запуск процессов длится дольше любого
+// фиксированного срока, а долгий запуск отмечается IOSnapshot.Overdue и
+// останавливается пользователем.
 func waitPoolReady(ctx context.Context, pool *worker.Pool) error {
-	startup, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -271,8 +275,8 @@ func waitPoolReady(ctx context.Context, pool *worker.Pool) error {
 			return nil
 		}
 		select {
-		case <-startup.Done():
-			return startup.Err()
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-ticker.C:
 		}
 	}
@@ -413,7 +417,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 	o.records[state.ID] = record
 	defer func() {
 		if !committed {
-			cleanup, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			cleanup, cancel := worker.Detached(ctx)
 			defer cancel()
 			_, closeErr := o.client.Call(cleanup, o.request(record, qt.DisposeViewCommand), nil)
 			failure = errors.Join(failure, closeErr)
@@ -512,7 +516,9 @@ func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEve
 	return DesktopEvent{Kind: "Closed", DocumentID: document.DocumentID(job.document)}, nil
 }
 
-// shutdown выполняет ограниченный drain вне GUI и не выдаёт неизвестный Wait за успех.
+// shutdown выполняет drain вне GUI и не выдаёт неизвестный Wait за успех. Срока по
+// часам нет: долгую операцию при закрытии прерывает только ответ пользователя на
+// запрос (o.stop), иначе drain дожидается её завершения.
 func (o *desktopOwner) shutdown() error {
 	// Только фиксированные этапы: диагностике не нужны пути или содержимое.
 	stageError := func(stage string, err error) error {
@@ -521,9 +527,8 @@ func (o *desktopOwner) shutdown() error {
 		}
 		return fmt.Errorf("завершение: %s: %w", stage, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx := worker.WithStop(o.stop, o.stop)
 	ctx = worker.WithOperationID(ctx, math.MaxUint64-1)
-	defer cancel()
 	_, failure := o.client.Call(ctx, qt.Request{Kind: qt.CancelOpenCommand}, nil)
 	if o.protection != nil {
 		o.protection.stop()
@@ -656,9 +661,6 @@ func desktopNotice(err error) string {
 	if errors.Is(err, view.ErrFilterStale) {
 		return "Ручные исключения устарели. Показан полный документ; сбросьте фильтры перед новой фильтрацией."
 	}
-	if errors.Is(err, view.ErrHiddenRange) {
-		return "Диапазон включает скрытые строки. Раскройте их перед изменением."
-	}
 	var filter *filterFailure
 	if errors.As(err, &filter) {
 		return filter.Error()
@@ -688,14 +690,12 @@ func desktopNotice(err error) string {
 		return "Действие недоступно в текущем режиме просмотра или только для чтения."
 	// Файл любой кодировки открывается, поэтому ошибки кодировки относятся не к
 	// открытию, а к конкретной операции и получают отдельные сообщения.
-	case errors.Is(err, errInsideUnit):
-		return "Правка внутри недопустимой единицы невозможна; выделите её целиком."
 	case errors.Is(err, errUTF16Tail):
 		return "Неполная единица UTF-16 может находиться только в конце документа."
 	case errors.Is(err, source.ErrBOM):
 		return "Файл не содержит BOM, требуемого выбранной кодировкой."
 	case errors.Is(err, source.ErrInvalidEncoding):
-		return "Диапазон содержит недопустимые байты; передать его как текст без потери байтов нельзя."
+		return "Недопустимые байты или параметры кодировки; операция остановлена."
 	case errors.Is(err, source.ErrUnrepresentable):
 		return "Символ или недопустимый байт не представим в целевой кодировке; операция остановлена."
 	case errors.Is(err, source.ErrStaleSource):
@@ -725,11 +725,18 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	if err != nil {
 		return err
 	}
-	client := qt.NewClient(native)
-	owner := &desktopOwner{options: options, client: client, governor: governor, index: NewOpenDocuments(), records: map[document.DocumentID]*desktopRecord{}, prompts: make(chan qt.Event, 1), browse: make(chan desktopJob, 1), progress: make(chan DesktopEvent, 1)}
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Завершающие шаги (worker.Detached), ожидание ACK и drain закрытия не имеют
+	// срока по часам. Их прерывает остановка задания пользователем (Esc во время
+	// долгой операции) либо ответ «Да» на запрос при закрытии приложения.
+	appStop, stopApp := context.WithCancel(context.Background())
+	defer stopApp()
+	workCtx = worker.WithStop(workCtx, appStop)
+	client := qt.NewClient(native, appStop.Done())
+	owner := &desktopOwner{options: options, client: client, governor: governor, index: NewOpenDocuments(), records: map[document.DocumentID]*desktopRecord{}, prompts: make(chan qt.Event, 1), browse: make(chan desktopJob, 1), progress: make(chan DesktopEvent, 1)}
 	owner.running = workCtx
+	owner.stop = appStop
 	owner.styleResults = make(chan desktopStyleResult, 1)
 	owner.searchResults = make(chan desktopSearchResult, 4)
 	owner.exportResults = make(chan desktopExportResult, 1)
@@ -824,11 +831,24 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	browseOpen := false
 	lastFollow := time.Now()
 	var cancelOperation context.CancelFunc
+	// stopOperation прерывает и завершающие шаги текущего задания; его вызывает
+	// Esc во время долгой операции (IOSnapshot.Overdue).
+	var stopOperation context.CancelFunc
 	defer func() {
 		if cancelOperation != nil {
 			cancelOperation()
 		}
+		if stopOperation != nil {
+			stopOperation()
+		}
 	}()
+	// pool читается циклом только после результата инициализации, записавшей owner.pool.
+	var pool *worker.Pool
+	overdueShown := false
+	// closeQuestion — request ID открытого запроса прервать долгую операцию при
+	// закрытии; closeAsked не повторяет запрос, пока ожидание не прекратится.
+	var closeQuestion uint64
+	closeAsked, closeWithdrawn := false, false
 	var stopped <-chan error = finished
 	contextDone := ctx.Done()
 	budgetUpdates := options.BudgetUpdates
@@ -900,6 +920,13 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				cancelOperation()
 				cancelOperation = nil
 			}
+			if stopOperation != nil {
+				stopOperation()
+				stopOperation = nil
+			}
+			if result.job.action == desktopInitialize && result.failure == nil {
+				pool = owner.pool
+			}
 			busy = false
 			if result.job.token != 0 {
 				token = result.job.token
@@ -940,6 +967,12 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				observe(result.event)
 			}
 		case <-ticker.C:
+			if overdue := desktopOverdue(pool); overdue != overdueShown {
+				overdueShown = overdue
+				if overdue {
+					notice = "Операция выполняется дольше обычного. Esc — отменить."
+				}
+			}
 			if time.Since(lastProtection) >= time.Second {
 				owner.protection.observe(func(e DesktopEvent) {
 					observe(e)
@@ -963,6 +996,10 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						break
 					}
 					if event.Kind == qt.Acknowledged {
+						if closeQuestion != 0 && event.RequestID == closeQuestion && event.Status != qt.OK {
+							// Панель занята другим диалогом: запрос повторяется следующим тиком.
+							closeQuestion, closeAsked = 0, false
+						}
 						if command, ok := controlRequests[event.RequestID]; ok {
 							delete(controlRequests, event.RequestID)
 							if event.Status != qt.OK && !(command == qt.OpenDialogCommand && event.Status == qt.Busy) {
@@ -1034,6 +1071,16 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 							continue
 						}
 						pendingCommand = &desktopJob{action: desktopExecuteCommand, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration, commandToken: event.RequestID, commandUpper: event.Arg0, commandBlocks: event.Arg1}
+						continue
+					}
+					if event.Kind == qt.DialogEvent && closeQuestion != 0 && event.RequestID == closeQuestion {
+						closeQuestion, closeWithdrawn = 0, false
+						if event.Payload != 0 {
+							_ = qt.FreePayload(event.Payload)
+						}
+						if event.Arg1 == 1 {
+							stopApp()
+						}
 						continue
 					}
 					if event.Kind == qt.DialogEvent || event.Kind == qt.SearchQueryEvent {
@@ -1124,6 +1171,11 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						continue
 					}
 					if closing {
+						// Esc во время закрытия снова предлагает прервать долгую операцию,
+						// если пользователь раньше выбрал ожидание.
+						if event.Arg0 == qt.CancelAction && closeQuestion == 0 {
+							closeAsked = false
+						}
 						continue
 					}
 					switch event.Arg0 {
@@ -1147,6 +1199,12 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						} else if cancelOperation != nil && !busyFrame && busyAction != qt.PasteAction {
 							cancelOperation()
 						}
+						// Долгую операцию Esc останавливает целиком, включая правку и
+						// завершающие шаги: по сроку она сама не отменяется (worker.IOPolicy).
+						if stopOperation != nil && desktopOverdue(pool) {
+							cancelOperation()
+							stopOperation()
+						}
 						pendingCancel = &desktopJob{action: qt.CancelAction, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration}
 					default:
 						if event.Arg0 == qt.CloseTabAction && event.DocumentID == owner.preparing.Load() {
@@ -1168,6 +1226,24 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				}
 			}
 			if closing {
+				// Закрытие не прерывает долгую операцию по сроку: пользователь решает,
+				// прервать её или дождаться завершения.
+				waiting := desktopCloseWaiting(pool)
+				switch {
+				case transportFailed:
+				case waiting && closeQuestion == 0 && !closeAsked:
+					receipt, err := client.Start(qt.Request{Kind: qt.DialogCommand, Arg0: 9}, []byte("Закрытие ожидает завершения долгой операции. Прервать её и закрыть приложение?"))
+					if err == nil {
+						closeQuestion, closeAsked = receipt.ID, true
+					}
+				case !waiting && closeQuestion != 0 && !closeWithdrawn:
+					// Операция завершилась сама: открытый запрос больше не нужен.
+					if _, err := client.Start(qt.Request{Kind: qt.CancelDialogCommand}, nil); err == nil {
+						closeWithdrawn = true
+					}
+				case !waiting:
+					closeAsked = false
+				}
 				continue
 			}
 			var request qt.Request
@@ -1251,7 +1327,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					if job.path != "" {
 						job.format = explicitFormat
 					}
-					job.context, cancelOperation = desktopJobContext(workCtx)
+					var jobStop context.Context
+					jobStop, stopOperation = desktopJobContext(appStop)
+					job.context, cancelOperation = desktopJobContext(worker.WithStop(workCtx, jobStop))
 					jobs <- job
 					busy = true
 					busyFrame = job.frame != nil
@@ -1260,6 +1338,37 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			}
 		}
 	}
+}
+
+// desktopOverdue сообщает, что запуск или файловый шаг одного из workers идёт
+// дольше FileBudget; nil pool до инициализации даёт false.
+func desktopOverdue(pool *worker.Pool) bool {
+	if pool == nil {
+		return false
+	}
+	for _, state := range pool.Snapshots() {
+		if state.IO.Overdue && state.IO.Phase == worker.RunningPhase {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopCloseWaiting сообщает, что закрытие ждёт долгую операцию: шаг идёт дольше
+// FileBudget либо процесс после отмены не подтвердил выход.
+func desktopCloseWaiting(pool *worker.Pool) bool {
+	if desktopOverdue(pool) {
+		return true
+	}
+	if pool == nil {
+		return false
+	}
+	for _, state := range pool.Snapshots() {
+		if state.Alive && state.Stalled {
+			return true
+		}
+	}
+	return false
 }
 
 // String не раскрывает опции/пути при обычной диагностике структуры.

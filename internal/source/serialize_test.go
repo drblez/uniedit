@@ -120,8 +120,9 @@ func TestSerializeFrozenWholeRootPreservesRawEncodingBOMAndMixedEOL(t *testing.T
 }
 
 // TestSerializeKeepsInvalidUnitsRawAndRejectsTranscoding проверяет, что при
-// прежней кодировке недопустимые единицы сохраняются побайтно, а перекодирование
-// документа с ними останавливается ErrUnrepresentable.
+// прежней кодировке недопустимые единицы сохраняются побайтно, в UTF-8 —
+// байтами проекции, а перекодирование в остальные кодировки останавливается
+// ErrUnrepresentable.
 func TestSerializeKeepsInvalidUnitsRawAndRejectsTranscoding(t *testing.T) {
 	for _, test := range []struct {
 		from       document.Encoding
@@ -133,7 +134,8 @@ func TestSerializeKeepsInvalidUnitsRawAndRejectsTranscoding(t *testing.T) {
 		{document.UTF8, document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, "A\xff\xe2\x82", []byte("A\xff\xe2\x82"), nil},
 		{document.UTF16LE, document.Format{Encoding: document.UTF16LE, BOM: true, InsertionEOL: document.LF}, "A\xed\xa0\x80", []byte{0xff, 0xfe, 0x41, 0, 0, 0xd8}, nil},
 		{document.CP1252, document.Format{Encoding: document.CP1252, InsertionEOL: document.LF}, "\x81A", []byte{0x81, 0x41}, nil},
-		{document.UTF16LE, document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, "A\xed\xa0\x80", nil, ErrUnrepresentable},
+		{document.UTF16LE, document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, "A\xed\xa0\x80", []byte("A\xed\xa0\x80"), nil},
+		{document.CP1252, document.Format{Encoding: document.UTF8, InsertionEOL: document.LF}, "\x81A", []byte("\x81A"), nil},
 		{document.UTF8, document.Format{Encoding: document.UTF16LE, BOM: true, InsertionEOL: document.LF}, "A\xff", nil, ErrUnrepresentable},
 		{document.CP1252, document.Format{Encoding: document.CP1251, InsertionEOL: document.LF}, "\x81", nil, ErrUnrepresentable},
 	} {

@@ -602,7 +602,7 @@ func (s *Supervisor) run() {
 					switch monitor.Snapshot().Outcome {
 					case "Cancelled":
 						failure = context.Canceled
-					case "IOTimeLimit", "TimeLimit":
+					case "TimeLimit":
 						failure = ErrIOTimedOut
 					case "RecoveryRequired", "PublishedDurabilityUncertain", "Published":
 						failure = &RemoteError{Code: "RecoveryRequired", OperationID: active.frame.Header.OperationID, RequestID: active.frame.Header.RequestID}

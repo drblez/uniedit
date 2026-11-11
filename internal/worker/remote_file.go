@@ -23,6 +23,34 @@ func WithOperationID(ctx context.Context, id uint64) context.Context {
 	return context.WithValue(ctx, operationContextKey{}, id)
 }
 
+// stopContextKey хранит контекст остановки для Detached.
+type stopContextKey struct{}
+
+// WithStop возвращает дочерний от ctx контекст, завершающие шаги которого
+// (Detached) прерываются только отменой stop: остановкой задания пользователем
+// или его согласием прервать долгую операцию при закрытии приложения.
+func WithStop(ctx, stop context.Context) context.Context {
+	return context.WithValue(ctx, stopContextKey{}, stop)
+}
+
+// Detached возвращает контекст завершающих шагов операции (Close, Abort,
+// фиксация): он сохраняет значения ctx, не отменяется вместе с ctx и прерывается
+// только контекстом остановки из WithStop либо возвращённой функцией. Срока по
+// часам нет: при загруженном процессоре фиксированный срок давал отказ исправного
+// завершающего шага, а зависший вызов останавливает пользователь.
+func Detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	detached, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop, _ := ctx.Value(stopContextKey{}).(context.Context)
+	if stop == nil {
+		return detached, cancel
+	}
+	release := context.AfterFunc(stop, cancel)
+	return detached, func() {
+		release()
+		cancel()
+	}
+}
+
 // operationID извлекает ненулевой RPC ID, отвергая nil контекст и отсутствие binding.
 func operationID(ctx context.Context) (uint64, error) {
 	if ctx == nil {

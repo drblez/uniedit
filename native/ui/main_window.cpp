@@ -182,7 +182,9 @@ ue_status MainWindow::searchQuery(const ue_request &request, const QByteArray &p
                 found->second.revision != request.expected_revision || found->second.generation != request.window_generation)
                 return UE_STALE_REVISION;
         } else if (request.document_id || request.expected_revision || request.window_generation) return UE_INVALID;
-        return query_->open(request, active() != 0, !views_.empty());
+        if (request.flags == 1) return query_->prefill(request, payload);
+        if (request.flags) return UE_INVALID;
+        return query_->open(request, payload, active() != 0, !views_.empty());
     }
     if (request.view_handle || request.document_id || request.expected_revision || request.window_generation) return UE_INVALID;
     if (request.kind == UE_CMD_SEARCH_GRANT) return query_->grant(request.arg0, request.arg1, reply);

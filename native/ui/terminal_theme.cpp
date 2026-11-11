@@ -9,6 +9,7 @@
 #include <QThreadPool>
 #include <QFontMetrics>
 #include <stdexcept>
+#include <utility>
 
 /** Явная ссылка удерживает qrc object в статическом архиве cgo. Макрос должен
  * находиться в глобальном namespace: иначе Qt resource symbol меняет mangling. */
@@ -20,6 +21,15 @@ namespace {
 /** bgr переводит RGB палитру Qt в порядок цветов Scintilla без alpha. */
 uint32_t bgr(QRgb rgb) {
     return ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff);
+}
+/** fontWarmup выполняет фоновую подстановку шрифта текущего QApplication. */
+QThreadPool *fontWarmup = nullptr;
+/** finishFontWarmup ждёт подстановку шрифта до разрушения QGuiApplication: задача
+ * обращается к QFontDatabase, и после ~QGuiApplication Qt завершает процесс через
+ * qFatal. Общий пул Qt ждёт свои задачи только в ~QCoreApplication, то есть позже;
+ * при загруженном процессоре задача не успевала завершиться до закрытия приложения. */
+void finishFontWarmup() {
+    delete std::exchange(fontWarmup, nullptr);
 }
 /** terminalStyle задаёт прямоугольные поля без градиентов. Цвета semantic
  * подсветки приходят отдельно из Go; stylesheet не перекрывает текст Scintilla. */
@@ -170,7 +180,12 @@ void applyTerminalTheme(QApplication &application) {
     // занимает 1,2–1,6 с и выполнялась бы на GUI-потоке при первой отрисовке такого
     // текста: страница Follow с U+1F642 показывалась позже срока 1 с. Состояние
     // подстановки общее для процесса, поэтому его заранее строит фоновый поток.
-    QThreadPool::globalInstance()->start(
+    // ~QApplication первым вызывает post routines, и ~QThreadPool дожидается задачи.
+    if (!fontWarmup) {
+        fontWarmup = new QThreadPool;
+        qAddPostRoutine(finishFontWarmup);
+    }
+    fontWarmup->start(
         [font] { QFontMetrics(font).horizontalAdvance(QString::fromUcs4(U"\U0001F642")); });
 }
 void applyTerminalEditorStyle(ScintillaEditBase *editor) {

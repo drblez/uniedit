@@ -83,7 +83,7 @@ typedef enum ue_command_kind {
     UE_CMD_RESULTS_STATE = 41, /**< Metadata независимого набора, LE schema 1. */
     UE_CMD_RESULTS_PAGE = 42, /**< Bounded preview page, без полного массива items. */
     UE_CMD_RESULTS_CLOSE = 43, /**< Освободить native набор после решения Go. */
-    UE_CMD_SEARCH_DIALOG = 44, /**< Открыть scope/query dialog без materialize pattern. */
+    UE_CMD_SEARCH_DIALOG = 44, /**< Открыть scope/query dialog; arg1 — объём UTF-8 выделения для поля запроса, payload — его первая порция; flags=1 — следующая порция, arg0 токен, arg1 offset. */
     UE_CMD_SEARCH_GRANT = 45, /**< Допуск query transfer: arg0 token, arg1 RAM bytes. */
     UE_CMD_SEARCH_READ = 46, /**< Порция UTF-8 query: arg0 token, arg1 UTF-16 cursor. */
     UE_CMD_SEARCH_RESOLVE = 47, /**< Query done/retry/cancel после admitted transfer. */

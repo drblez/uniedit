@@ -1,9 +1,11 @@
 #include "ScintillaEditBase.h"
+#include "actions.h"
 #include "bridge.h"
 #include "main_window.h"
 #include "scintilla_view.h"
 #include <QApplication>
 #include <QClipboard>
+#include <QMimeData>
 #include <QScopeGuard>
 #include <QTabWidget>
 #include <QtEndian>
@@ -184,6 +186,27 @@ class ActionsTest final : public QObject {
         request.arg0 = 4;
         QCOMPARE(controller.execute(request, {}, reply), UE_OK);
         QCOMPARE(QApplication::clipboard()->text(), QString::fromUtf8("🙂"));
+        QVERIFY(!QApplication::clipboard()->mimeData()->hasFormat(
+            QString::fromLatin1(uniedit::kProjectionMime)));
+        // Недопустимые байты проекции не отклоняют Commit: текст получает U+FFFD,
+        // собственный формат — исходные байты.
+        const QByteArray projection("a\xff\xed\xa0\x80" "b", 6);
+        request.kind = 25;
+        request.arg0 = uint64_t(projection.size());
+        request.arg1 = 101;
+        QCOMPARE(controller.execute(request, {}, reply), UE_OK);
+        request.kind = 26;
+        request.arg0 = 0;
+        QCOMPARE(controller.execute(request, projection.left(3), reply), UE_OK);
+        request.arg0 = 3;
+        QCOMPARE(controller.execute(request, projection.mid(3), reply), UE_OK);
+        request.kind = 27;
+        request.arg0 = uint64_t(projection.size());
+        QCOMPARE(controller.execute(request, {}, reply), UE_OK);
+        const auto *data = QApplication::clipboard()->mimeData();
+        QCOMPARE(data->data(QString::fromLatin1(uniedit::kProjectionMime)), projection);
+        QVERIFY(data->text().startsWith(QStringLiteral("a�")));
+        QVERIFY(data->text().endsWith(QStringLiteral("�b")));
     }
 };
 QTEST_MAIN(ActionsTest)

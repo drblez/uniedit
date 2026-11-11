@@ -2,8 +2,8 @@
 #define UNIEDIT_ACTIONS_H
 
 #include "scintilla_view.h"
+#include <QByteArray>
 #include <QString>
-#include <QStringDecoder>
 
 namespace uniedit {
 /**
@@ -25,10 +25,15 @@ ue_status captureEditorState(ScintillaEditBase *editor, ue_handle &payload);
 ue_status sendEditorAction(const NativeDocument &document, ScintillaEditBase *editor,
                            const NativeEventSink &sink, uint64_t action);
 
+/** MIME собственного формата clipboard с байтами проекции, включая недопустимые единицы. */
+inline constexpr char kProjectionMime[] = "application/x-uniedit-projection";
+
 /**
  * Собирает разрешённый по ресурсам clipboard draft на GUI-потоке.
  * При Begin/Chunk/ошибке прежний clipboard сохраняется; только Commit публикует
- * полный UTF-8. Объём задаёт фактический admission Go, не продуктовая константа.
+ * полный draft. Байты проекции с недопустимыми единицами публикуются двумя
+ * форматами: текстом с U+FFFD для других программ и kProjectionMime с исходными
+ * байтами для вставки в uniedit. Объём задаёт фактический admission Go.
  */
 class ClipboardTransfer final {
   public:
@@ -48,14 +53,14 @@ class ClipboardTransfer final {
     bool validate(const QByteArray &payload);
     /** binding_ удерживает идентичность единственного разрешённого transfer. */
     ue_request binding_{};
-    /** draft_ содержит только новый clipboard после ресурсного допуска. */
-    QString draft_;
-    /** decoder_ переносит UTF-8 → UTF-16 состояние между chunks. */
-    QStringDecoder decoder_{QStringDecoder::Utf8};
+    /** draft_ содержит байты проекции нового clipboard после ресурсного допуска. */
+    QByteArray draft_;
     /** received_ — уже принятые bytes, expected_ — обещанный полный размер. */
     uint64_t received_ = 0, expected_ = 0;
-    /** remaining_/low_/high_ запрещают незавершённый UTF-8, overlong и surrogate. */
+    /** remaining_/low_/high_ отличают корректный UTF-8 от overlong, surrogate и хвоста. */
     uint8_t remaining_ = 0, low_ = 0x80, high_ = 0xbf;
+    /** valid_ сбрасывается первой недопустимой последовательностью draft. */
+    bool valid_ = true;
     /** active_ отличает пустой разрешённый draft от отсутствующего transfer. */
     bool active_ = false;
 };
