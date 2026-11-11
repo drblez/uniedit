@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -278,25 +279,29 @@ func TestOneLexillaBaselineIsSharedAcrossFullAndWindowed(t *testing.T) {
 			}
 		}
 	}()
-	wait := func(kind string) app.DesktopEvent {
+	// waitAll ждёт все kinds в любом порядке: ответ подсветки из кэша и событие
+	// новой проекции независимы, и StyledCached может прийти раньше Projection.
+	waitAll := func(kinds ...string) map[string]app.DesktopEvent {
 		t.Helper()
+		got := map[string]app.DesktopEvent{}
 		timer := time.NewTimer(40 * time.Second)
 		defer timer.Stop()
-		for {
+		for len(got) < len(kinds) {
 			select {
 			case e := <-events:
 				if e.Kind == "Failed" || e.Kind == "StyleDisabled" {
 					t.Fatal("failure", e)
 				}
-				if e.Kind == kind {
-					return e
+				if slices.Contains(kinds, e.Kind) {
+					got[e.Kind] = e
 				}
 			case <-timer.C:
-				t.Fatal("timeout", kind)
+				t.Fatal("timeout", kinds, got)
 			}
 		}
+		return got
 	}
-	first := wait("Styled")
+	first := waitAll("Styled")["Styled"]
 	names := func() string {
 		t.Helper()
 		items, err := os.ReadDir(filepath.Join(base, "state"))
@@ -315,8 +320,7 @@ func TestOneLexillaBaselineIsSharedAcrossFullAndWindowed(t *testing.T) {
 	before := names()
 	for _, budget := range []uint64{16 << 20, 0} {
 		updates <- budget
-		wait("Projection")
-		cached := wait("StyledCached")
+		cached := waitAll("Projection", "StyledCached")["StyledCached"]
 		if cached.Revision != first.Revision {
 			t.Fatal("style изменил revision")
 		}

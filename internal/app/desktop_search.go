@@ -65,7 +65,6 @@ type desktopSearches struct {
 	governor              *worker.MemoryGovernor
 	path                  string
 	executable            string
-	maxWorking            uint64
 	ctx                   context.Context
 	cancel                context.CancelFunc
 	queue                 chan *desktopSearchSet
@@ -89,7 +88,7 @@ type desktopSearches struct {
 // после critical State checkpoint, до Pool.Stop/Wait и освобождения root generations.
 func newDesktopSearches(o *desktopOwner) *desktopSearches {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(o.running))
-	c := &desktopSearches{pool: o.pool, client: o.client, governor: o.governor, path: o.options.StatePath, maxWorking: o.options.MaxWorkingBytes, ctx: ctx, cancel: cancel, queue: make(chan *desktopSearchSet, 4), pages: make(map[uint64]qt.ResultsRequest), pageWake: make(chan struct{}, 1), finished: o.searchResults, doneWriter: make(chan error, 1), donePages: make(chan error, 1), sets: make(map[uint64]*desktopSearchSet)}
+	c := &desktopSearches{pool: o.pool, client: o.client, governor: o.governor, path: o.options.StatePath, ctx: ctx, cancel: cancel, queue: make(chan *desktopSearchSet, 4), pages: make(map[uint64]qt.ResultsRequest), pageWake: make(chan struct{}, 1), finished: o.searchResults, doneWriter: make(chan error, 1), donePages: make(chan error, 1), sets: make(map[uint64]*desktopSearchSet)}
 	c.operation.Store(uint64(1) << 60)
 	c.executable = o.options.WorkerExecutable
 	c.generation.Store(o.namespace ^ (uint64(1) << 60))
@@ -103,49 +102,11 @@ func (c *desktopSearches) context(parent context.Context) context.Context {
 	return worker.WithOperationID(parent, c.operation.Add(1))
 }
 
-// measure допускает только наблюдённый aggregate peak, сохраняя foreground резерв.
+// measure учитывает aggregate peak поиска. Замера и отказа нет: по решению
+// владельца продукта поиск не отклоняется допуском по памяти, а режим и порции
+// поиска от снимка памяти не зависят.
 func (c *desktopSearches) measure(ctx context.Context, role worker.Role, bytes uint64) (*worker.MemoryLease, error) {
-	if c.maxWorking != 0 && bytes > c.maxWorking {
-		return nil, worker.ErrNoMemory
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		// Измерение выполняет общий State owner: отмена поиска не отменяет его RPC.
-		memoryCtx, memoryCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		stopCleanup := context.AfterFunc(memoryCtx, memoryCancel)
-		ticket, err := c.pool.RequestMemory(memoryCtx, c.operation.Add(1))
-		if errors.Is(err, worker.ErrBusy) {
-			stopCleanup()
-			memoryCancel()
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(5 * time.Millisecond):
-			}
-			continue
-		}
-		if err != nil {
-			stopCleanup()
-			memoryCancel()
-			return nil, err
-		}
-		measurement, err := awaitDesktopMeasurement(ctx, ticket.Future)
-		// После Cancel сам измерительный RPC доживает до собственного срока:
-		// его timeout не привязан к поиску и не убивает общий State owner.
-		if ctx.Err() == nil {
-			stopCleanup()
-			memoryCancel()
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err = c.governor.AcceptMeasurement(measurement, time.Now()); err != nil {
-			return nil, err
-		}
-		return c.governor.Reserve(ctx, role, worker.Editing, worker.PeakEstimate{Known: true, GoBuffers: bytes}, time.Now())
-	}
+	return c.governor.Reserve(ctx, role, worker.Editing, worker.PeakEstimate{Known: true, GoBuffers: bytes}, time.Now())
 }
 
 // unsafeOwner проверяет физический исход, не обещая отменяемость зависшего I/O.
@@ -471,24 +432,14 @@ func (c *desktopSearches) run(set *desktopSearchSet) (failure error) {
 	if err != nil {
 		return err
 	}
-	var admissionMu sync.Mutex
-	held := uint64(14 << 20)
+	// Порции поиска по каталогу учитываются без отказа: суммарный предел
+	// рабочего объёма не останавливает поиск.
 	admit := func(ctx context.Context, bytes uint64) (func(), error) {
-		admissionMu.Lock()
-		if bytes > math.MaxUint64-held || c.maxWorking != 0 && bytes > c.maxWorking-held {
-			admissionMu.Unlock()
-			return nil, worker.ErrNoMemory
-		}
-		held += bytes
-		admissionMu.Unlock()
 		lease, err := c.measure(ctx, worker.BulkRole, bytes)
 		if err != nil {
-			admissionMu.Lock()
-			held -= bytes
-			admissionMu.Unlock()
 			return nil, err
 		}
-		return func() { c.release(lease); admissionMu.Lock(); held -= bytes; admissionMu.Unlock() }, nil
+		return func() { c.release(lease) }, nil
 	}
 	scanner, err := NewSearchScanner(ctx, set.request, files[8], files[7], admit)
 	if err != nil {

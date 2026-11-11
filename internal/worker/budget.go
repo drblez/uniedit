@@ -44,11 +44,11 @@ const (
 )
 
 // MemoryProfile различает Browsing (Browse с общим RSS ceiling) и Editing
-// (Edit с дополнительным подтверждённым peak без универсального file-size cap).
+// (Edit с дополнительным peak без универсального file-size cap).
 type MemoryProfile string
 
-// Browsing включает ограничение BrowseRSSBytes; Editing использует безопасный
-// ресурс ОС и MaxAllocationBytes без искусственного предела документа.
+// Browsing учитывает ограничение BrowseRSSBytes при выборе режима; Editing
+// использует доступный ресурс ОС и MemoryLimitBytes без предела документа.
 const (
 	Browsing MemoryProfile = "Browse"
 	Editing  MemoryProfile = "Edit"
@@ -102,39 +102,43 @@ func (peak PeakEstimate) Bytes() (uint64, error) {
 }
 
 // MemorySnapshot содержит AvailableBytes безопасно доступной RAM ОС, RSSBytes
-// суммы GUI+четырёх children и ObservedAt начала измерения. Только реальные
-// неубывающие снимки допускают новые аллокации, freshness проверяется отдельно.
+// суммы GUI+четырёх children и ObservedAt начала измерения. Снимок служит только
+// для выбора режима отображения и размера порции, а не для допуска операции.
 type MemorySnapshot struct {
 	AvailableBytes uint64
 	RSSBytes       uint64
 	ObservedAt     time.Time
 }
 
-// BudgetConfig задаёт MaxAllocationBytes одного дополнительного peak (ноль —
-// политика ОС), OSReserveBytes резерва системы, PriorityReserveBytes для
-// интерактивных/State работ, BrowseRSSBytes ceiling суммы RSS+claims+peak,
-// MaxSnapshotAge свежести измерения и MaxPending числа ещё не подтверждённых claims.
-// Байтные пределы не являются ограничением размера дискового документа.
+// DefaultMemoryLimit — предел памяти редактора по умолчанию: 4 ГиБ.
+const DefaultMemoryLimit = 4 << 30
+
+// BudgetConfig задаёт MemoryLimitBytes предела памяти редактора (ноль — без
+// собственного предела, только свободная память ОС), OSReserveBytes резерва
+// системы, PriorityReserveBytes для интерактивных/State работ и BrowseRSSBytes
+// ceiling суммы RSS+claims+peak. Пределы выбирают режим Full/Windowed и размер
+// порции; операцию они не отклоняют.
 type BudgetConfig struct {
-	// MaxAllocationBytes ограничивает дополнительный peak одной операции; ноль
-	// использует весь безопасный доступный бюджет ОС. Это лимит RAM, не файла/root.
+	// MemoryLimitBytes ограничивает сумму RSS процессов редактора, действующих
+	// резервов и нового peak, при которой ещё выбираются Full и полная порция.
+	// Сверх предела документ правится и просматривается по частям (Windowed).
+	MemoryLimitBytes uint64
+	// MaxAllocationBytes ограничивает один дополнительный peak, при котором ещё
+	// выбираются Full и полная порция; ноль — без отдельного предела.
 	MaxAllocationBytes   uint64
 	OSReserveBytes       uint64
 	PriorityReserveBytes uint64
 	BrowseRSSBytes       uint64
-	MaxSnapshotAge       time.Duration
-	MaxPending           int
 }
 
-// DefaultBudget возвращает независимую политику: OS reserve 64 МиБ, priority
-// reserve 24 МиБ, Browse RSS≤512 МиБ, возраст снимка≤250 мс и до 32 claims.
-// MaxAllocationBytes=0 использует безопасный доступный ресурс ОС, не размер файла.
+// DefaultBudget возвращает политику по умолчанию: предел памяти редактора
+// DefaultMemoryLimit, OS reserve 64 МиБ, priority reserve 24 МиБ и Browse RSS≤512 МиБ.
+// Предел применяется вместе со свободной памятью ОС: действует меньший из них.
 func DefaultBudget() BudgetConfig {
-	return BudgetConfig{OSReserveBytes: 64 << 20, PriorityReserveBytes: 24 << 20,
-		BrowseRSSBytes: 512 << 20, MaxSnapshotAge: 250 * time.Millisecond, MaxPending: 32}
+	return BudgetConfig{MemoryLimitBytes: DefaultMemoryLimit, OSReserveBytes: 64 << 20, PriorityReserveBytes: 24 << 20, BrowseRSSBytes: 512 << 20}
 }
 
-// claim удерживает bytes дополнительного peak и grantedAt для свежего Allocated снимка.
+// claim удерживает bytes дополнительного peak и grantedAt для Allocated снимка.
 type claim struct {
 	bytes     uint64
 	grantedAt time.Time
@@ -159,12 +163,10 @@ type MemoryGovernor struct {
 	nextID   uint64
 }
 
-// NewMemoryGovernor принимает config со SnapshotAge>0 и ≤2 с,
-// MaxPending 1..32 и BrowseRSSBytes>0,≤512 МиБ. Возвращает пустой governor
-// либо ErrInvalidBudget; до Reserve требуется настоящее UpdateMemory измерение.
+// NewMemoryGovernor принимает config с BrowseRSSBytes>0,≤512 МиБ. Возвращает
+// пустой governor либо ErrInvalidBudget.
 func NewMemoryGovernor(config BudgetConfig) (*MemoryGovernor, error) {
-	if config.MaxSnapshotAge <= 0 || config.MaxSnapshotAge > 2*time.Second || config.MaxPending < 1 || config.MaxPending > 32 ||
-		config.BrowseRSSBytes == 0 || config.BrowseRSSBytes > 512<<20 {
+	if config.BrowseRSSBytes == 0 || config.BrowseRSSBytes > 512<<20 {
 		return nil, ErrInvalidBudget
 	}
 	return &MemoryGovernor{config: config, pending: make(map[uint64]claim), nextID: 1}, nil
@@ -172,7 +174,7 @@ func NewMemoryGovernor(config BudgetConfig) (*MemoryGovernor, error) {
 
 // UpdateMemory принимает snapshot с ненулевыми RSS/ObservedAt и неубывающим
 // временем. Возвращает ErrStaleMemory при нарушении, иначе nil после замены
-// снимка под mutex; freshness относительно текущего now проверяется Reserve.
+// снимка под mutex.
 func (governor *MemoryGovernor) UpdateMemory(snapshot MemorySnapshot) error {
 	governor.mu.Lock()
 	defer governor.mu.Unlock()
@@ -188,14 +190,12 @@ func (governor *MemoryGovernor) updateMemory(snapshot MemorySnapshot) error {
 	return nil
 }
 
-// Reserve принимает доказанную оценку дополнительных, ещё не сделанных аллокаций.
-// В ней нет размера файла: Full строится порциями с новой оценкой перед каждой.
-// Reserve принимает ctx, role Bulk/Viewport/State, profile Browse/Edit,
-// доказанный дополнительный peak и текущее now. Возвращает owned MemoryLease
-// либо ошибку параметров/отмены/неизвестной оценки/устаревшего снимка/RAM/
-// очереди/overflow. Резерв учитывает ОС, действующие claims и приоритеты;
-// Browse дополнительно ограничивает совокупные RSS+claims+peak. Память
-// caller выделяет лишь после успеха и удерживает lease до Allocated/Release.
+// Reserve учитывает дополнительный peak операции и всегда выдаёт lease. По решению
+// владельца продукта операции редактора и просмотра не отклоняются допуском по
+// памяти: ни возраст снимка, ни число claims, ни расчётный бюджет не дают отказа.
+// Учтённый резерв уменьшает бюджет, по которому ChooseBuffer и ReserveChunk
+// выбирают режим и размер порции. Ошибка возможна только при неверных role или
+// profile и при отмене ctx. Оценка с Known=false учитывается как служебный запас.
 func (governor *MemoryGovernor) Reserve(ctx context.Context, role Role, profile MemoryProfile, peak PeakEstimate, now time.Time) (*MemoryLease, error) {
 	if ctx == nil || (role != BulkRole && role != ViewportRole && role != StateRole) || (profile != Browsing && profile != Editing) {
 		return nil, ErrInvalidBudget
@@ -205,69 +205,85 @@ func (governor *MemoryGovernor) Reserve(ctx context.Context, role Role, profile 
 	}
 	bytes, err := peak.Bytes()
 	if err != nil {
-		return nil, err
+		// Недоказанная или переполненная оценка учитывается служебным запасом:
+		// она влияет только на выбор режима, не на право выполнить операцию.
+		bytes = 1024
+	}
+	governor.mu.Lock()
+	defer governor.mu.Unlock()
+	id := governor.nextID
+	governor.nextID++
+	// Сумма насыщается: учёт не может переполниться и превратиться в отказ.
+	added := min(bytes, math.MaxUint64-governor.reserved)
+	governor.pending[id] = claim{bytes: added, grantedAt: now}
+	governor.reserved += added
+	return &MemoryLease{owner: governor, id: id}, nil
+}
+
+// fits сообщает, помещается ли peak в предел памяти редактора и в свободную
+// память последнего снимка с учётом резерва ОС, действующих claims, приоритетного
+// запаса Bulk и ceiling Browse. Без снимка и при недоказанной оценке возвращает
+// false: выбирается экономный вариант.
+func (governor *MemoryGovernor) fits(role Role, profile MemoryProfile, peak PeakEstimate) bool {
+	bytes, err := peak.Bytes()
+	if err != nil {
+		return false
 	}
 	governor.mu.Lock()
 	defer governor.mu.Unlock()
 	if governor.config.MaxAllocationBytes != 0 && bytes > governor.config.MaxAllocationBytes {
-		return nil, ErrNoMemory
+		return false
 	}
 	memory := governor.memory
-	if memory.ObservedAt.IsZero() || now.Before(memory.ObservedAt) || now.Sub(memory.ObservedAt) > governor.config.MaxSnapshotAge {
-		return nil, ErrStaleMemory
+	if memory.ObservedAt.IsZero() {
+		return false
 	}
-	if len(governor.pending) >= governor.config.MaxPending {
-		return nil, ErrBusy
+	if limit := governor.config.MemoryLimitBytes; limit != 0 {
+		used := memory.RSSBytes
+		for _, part := range []uint64{governor.reserved, bytes} {
+			if part > limit || used > limit-part {
+				return false
+			}
+			used += part
+		}
 	}
 	available := memory.AvailableBytes
-	for _, reserve := range []uint64{governor.config.OSReserveBytes, governor.reserved} {
+	reserves := []uint64{governor.config.OSReserveBytes, governor.reserved}
+	if role == BulkRole {
+		reserves = append(reserves, governor.config.PriorityReserveBytes)
+	}
+	for _, reserve := range reserves {
 		if reserve > available {
-			return nil, ErrNoMemory
+			return false
 		}
 		available -= reserve
 	}
-	if role == BulkRole {
-		if governor.config.PriorityReserveBytes > available {
-			return nil, ErrNoMemory
-		}
-		available -= governor.config.PriorityReserveBytes
-	}
 	if bytes > available {
-		return nil, ErrNoMemory
+		return false
 	}
 	if profile == Browsing {
 		ceiling := governor.config.BrowseRSSBytes
 		if memory.RSSBytes > ceiling || governor.reserved > ceiling-memory.RSSBytes || bytes > ceiling-memory.RSSBytes-governor.reserved {
-			return nil, ErrNoMemory
+			return false
 		}
 	}
-	if governor.nextID == math.MaxUint64 {
-		return nil, ErrBudgetOverflow
-	}
-	id := governor.nextID
-	governor.nextID++
-	governor.pending[id] = claim{bytes: bytes, grantedAt: now}
-	governor.reserved += bytes
-	return &MemoryLease{owner: governor, id: id}, nil
+	return true
 }
 
-// ChooseBuffer под ctx и profile пробует full в Bulk, затем window в Viewport
-// при ErrNoMemory/ErrUnproven. now задаёт freshness снимка. Возвращает выбор
-// FullBuffer/WindowedBuffer, owned lease и nil либо ошибку без выбора.
-// Старое измерение/отмена не скрываются попыткой fallback; размер файла не ограничен.
+// ChooseBuffer выбирает FullBuffer, если full помещается в бюджет последнего
+// снимка, иначе WindowedBuffer, и выдаёт lease выбранного peak. Выбор не
+// отклоняет операцию: при недостатке бюджета документ показывается окном.
+// Ошибка возможна только при отмене ctx; размер файла не ограничен.
 func (governor *MemoryGovernor) ChooseBuffer(ctx context.Context, profile MemoryProfile, full, window PeakEstimate, now time.Time) (BufferChoice, *MemoryLease, error) {
-	lease, err := governor.Reserve(ctx, BulkRole, profile, full, now)
-	if err == nil {
-		return FullBuffer, lease, nil
+	choice, role, peak := WindowedBuffer, ViewportRole, window
+	if governor.fits(BulkRole, profile, full) {
+		choice, role, peak = FullBuffer, BulkRole, full
 	}
-	if !errors.Is(err, ErrNoMemory) && !errors.Is(err, ErrUnproven) {
-		return "", nil, err
-	}
-	lease, err = governor.Reserve(ctx, ViewportRole, profile, window, now)
+	lease, err := governor.Reserve(ctx, role, profile, peak, now)
 	if err != nil {
 		return "", nil, err
 	}
-	return WindowedBuffer, lease, nil
+	return choice, lease, nil
 }
 
 // Stats возвращает согласованные Pending (claims) и ReservedBytes суммарного
@@ -278,28 +294,36 @@ func (governor *MemoryGovernor) Stats() BudgetStats {
 	return BudgetStats{Pending: len(governor.pending), ReservedBytes: governor.reserved}
 }
 
-// ReserveChunk уменьшает только рабочую порцию. Повторение порций не ограничивает
-// общий объём документа. bytesPerInput включает все временные копии/декодирование.
+// ReserveChunk уменьшает только рабочую порцию, пока она не помещается в бюджет
+// последнего снимка, но не меньше одного входного байта. Без снимка порция не
+// уменьшается: неизвестный бюджет не должен превращать обработку в побайтную.
+// Порция выдаётся всегда: повторение порций не ограничивает общий объём
+// документа. bytesPerInput включает все временные копии/декодирование.
 func (governor *MemoryGovernor) ReserveChunk(ctx context.Context, role Role, profile MemoryProfile, requested, bytesPerInput uint64, fixed PeakEstimate, now time.Time) (uint32, *MemoryLease, error) {
 	if requested == 0 || bytesPerInput == 0 {
 		return 0, nil, ErrInvalidBudget
 	}
 	size := min(requested, uint64(MaxPayloadBytes))
+	governor.mu.Lock()
+	measured := !governor.memory.ObservedAt.IsZero()
+	governor.mu.Unlock()
+	peak := fixed
 	for {
 		if size > (math.MaxUint64-fixed.GoBuffers)/bytesPerInput {
 			return 0, nil, ErrBudgetOverflow
 		}
-		peak := fixed
+		peak = fixed
 		peak.GoBuffers += size * bytesPerInput
-		lease, err := governor.Reserve(ctx, role, profile, peak, now)
-		if err == nil {
-			return uint32(size), lease, nil
-		}
-		if !errors.Is(err, ErrNoMemory) || size == 1 {
-			return 0, nil, err
+		if size == 1 || !measured || governor.fits(role, profile, peak) {
+			break
 		}
 		size /= 2
 	}
+	lease, err := governor.Reserve(ctx, role, profile, peak, now)
+	if err != nil {
+		return 0, nil, err
+	}
+	return uint32(size), lease, nil
 }
 
 // MemoryLease удерживает claim id в owner governor. Caller либо отменяет
@@ -310,19 +334,18 @@ type MemoryLease struct {
 	id    uint64
 }
 
-// Allocated заменяет резерв новым измерением ОС после аллокации, не учитывая
-// выделенную память дважды. До подтверждения резерв продолжает действовать.
+// Allocated снимает резерв после аллокации и принимает snapshot как новый снимок,
+// если он не старше текущего. Устаревший snapshot не отклоняет операцию: резерв
+// всё равно снимается, снимок governor остаётся прежним. Всегда возвращает nil.
 func (lease *MemoryLease) Allocated(snapshot MemorySnapshot) error {
 	governor := lease.owner
 	governor.mu.Lock()
 	defer governor.mu.Unlock()
 	claim, exists := governor.pending[lease.id]
-	if !exists || snapshot.ObservedAt.Before(claim.grantedAt) {
-		return ErrStaleMemory
+	if !exists {
+		return nil
 	}
-	if err := governor.updateMemory(snapshot); err != nil {
-		return err
-	}
+	_ = governor.updateMemory(snapshot) // Устаревший снимок не меняет текущий и не отклоняет операцию.
 	governor.reserved -= claim.bytes
 	delete(governor.pending, lease.id)
 	return nil
@@ -339,10 +362,19 @@ func (lease *MemoryLease) Release() {
 	}
 }
 
-// SetMaxAllocation ограничивает дополнительный peak будущих Reserve значением
-// bytes; ноль возвращает политику безопасной доступной памяти ОС. Уже выданные
-// leases сохраняют учёт до Release. Метод не выделяет память и не ограничивает
-// размер документа, поэтому изменение бюджета не уничтожает root или undo.
+// SetMemoryLimit задаёт предел памяти редактора, при котором ещё выбираются Full
+// и полная порция; ноль оставляет только свободную память ОС. Уже выданные leases
+// сохраняют учёт до Release. Метод не отклоняет операции и не ограничивает размер
+// документа.
+func (governor *MemoryGovernor) SetMemoryLimit(bytes uint64) {
+	governor.mu.Lock()
+	defer governor.mu.Unlock()
+	governor.config.MemoryLimitBytes = bytes
+}
+
+// SetMaxAllocation задаёт предел одного дополнительного peak, при котором ещё
+// выбираются Full и полная порция; ноль снимает отдельный предел. Метод не
+// отклоняет операции.
 func (governor *MemoryGovernor) SetMaxAllocation(bytes uint64) {
 	governor.mu.Lock()
 	defer governor.mu.Unlock()

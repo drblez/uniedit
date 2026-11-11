@@ -180,9 +180,10 @@ func TestDesktopLargeRootAcceptance(t *testing.T) {
 	t.Log("UNIEDIT_EDITOR_METRICS=" + string(data))
 }
 
-// TestDesktopProjectionRefusalKeepsBrowseAndRetries проверяет ресурсный отказ
-// скрытого редактора: одна вкладка Browse остаётся, новый бюджет допускает Edit.
-func TestDesktopProjectionRefusalKeepsBrowseAndRetries(t *testing.T) {
+// TestDesktopTinyWorkingLimitStillEdits проверяет, что предел рабочего объёма
+// меньше любой проекции не отклоняет редактор: документ открывается окном,
+// правится и сохраняется; новый предел перепроецирует тот же документ.
+func TestDesktopTinyWorkingLimitStillEdits(t *testing.T) {
 	base := localDesktopDir(t)
 	path := filepath.Join(base, "resource.txt")
 	original := strings.Repeat("original\n", 128<<10)
@@ -191,34 +192,28 @@ func TestDesktopProjectionRefusalKeepsBrowseAndRetries(t *testing.T) {
 	}
 	updates := make(chan uint64, 1)
 	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), MaxWorkingBytes: 8 << 20, BudgetUpdates: updates, Startup: app.StartupOptions{Paths: []string{path}}})
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
-	refused := false
-	for !refused {
-		select {
-		case e := <-h.events:
-			refused = e.Kind == "Failed"
-		case <-timer.C:
-			t.Fatal("нет ресурсного отказа")
-		}
-	}
+	h.wait("Opened")
 	if !sampleTabs() {
 		t.Fatal("tabs")
 	}
 	time.Sleep(20 * time.Millisecond)
 	if tabCount() != 1 {
-		t.Fatal("Browse потерян или дублирован", tabCount())
+		t.Fatal("вкладка потеряна или дублирована", tabCount())
 	}
+	if !typeCharacter(h.handle(), 'z') {
+		t.Fatal("type")
+	}
+	h.wait("Edited")
 	updates <- 32 << 20
 	h.wait("Projection")
-	if !typeCharacter(h.handle(), 'z') {
-		t.Fatal("type after resource retry")
+	if !typeCharacter(h.handle(), 'y') {
+		t.Fatal("type after new limit")
 	}
 	h.wait("Edited")
 	h.action(qt.SaveAction, "Action")
 	raw, err := os.ReadFile(path)
-	if err != nil || string(raw) != "z"+original {
-		t.Fatal("retry save", err)
+	if err != nil || string(raw) != "zy"+original {
+		t.Fatal("save", len(raw), err)
 	}
 	h.stop()
 }

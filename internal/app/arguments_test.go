@@ -19,6 +19,8 @@ func TestStartupArgumentsPreserveLiteralFilenamesAndReadOnly(t *testing.T) {
 		{[]string{"один.txt", "--read-only", "два файла.txt"}, StartupOptions{ReadOnly: true, Paths: []string{"один.txt", "два файла.txt"}}},
 		{[]string{"--read-only", "--", "--help", "-", "$(echo test)"}, StartupOptions{ReadOnly: true, Paths: []string{"--help", "-", "$(echo test)"}}},
 		{[]string{"--", "--read-only"}, StartupOptions{Paths: []string{"--read-only"}}},
+		{[]string{"--memory=8192", "file"}, StartupOptions{MemoryLimitBytes: 8192 << 20, Paths: []string{"file"}}},
+		{[]string{"--", "--memory=1"}, StartupOptions{Paths: []string{"--memory=1"}}},
 	} {
 		got, err := ParseArguments(input.arguments)
 		if err != nil || !reflect.DeepEqual(got, input.want) {
@@ -27,7 +29,7 @@ func TestStartupArgumentsPreserveLiteralFilenamesAndReadOnly(t *testing.T) {
 	}
 }
 func TestStartupArgumentSyntaxErrors(t *testing.T) {
-	for _, args := range [][]string{{"--unknown"}, {"--help", "file"}, {"--version", "--read-only"}, {"-r"}, {""}, {"a\x00b"}, {string([]byte{0xff})}} {
+	for _, args := range [][]string{{"--unknown"}, {"--help", "file"}, {"--version", "--read-only"}, {"-r"}, {""}, {"a\x00b"}, {string([]byte{0xff})}, {"--memory="}, {"--memory=0"}, {"--memory=-1"}, {"--memory=4ГиБ"}, {"--memory=17592186044416"}} {
 		if _, err := ParseArguments(args); !errors.Is(err, ErrArguments) {
 			t.Fatal(args, err)
 		}

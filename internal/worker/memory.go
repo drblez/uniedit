@@ -24,8 +24,11 @@ func (p *Pool) RequestMemory(ctx context.Context, operationID uint64) (PoolTicke
 	snapshots := p.Snapshots()
 	pids := []int{os.Getpid()}
 	for _, snapshot := range snapshots {
+		// Перезапускающийся или ещё не готовый worker не входит в замер: снимок
+		// нужен для выбора режима, и его отсутствие переводило бы документ в
+		// Windowed до конца сеанса. Его RSS учтётся в следующем замере.
 		if !snapshot.Alive || snapshot.PID == 0 || !snapshot.Ready && !snapshot.Stalled {
-			return PoolTicket{}, ErrStaleMemory
+			continue
 		}
 		pids = append(pids, snapshot.PID)
 	}
@@ -37,9 +40,10 @@ func (p *Pool) RequestMemory(ctx context.Context, operationID uint64) (PoolTicke
 }
 
 // AcceptMeasurement проверяет result завершённого MemoryCommand относительно
-// текущего времени now и MaxSnapshotAge. Возвращает ошибку транспорта/протокола/
-// устаревшего снимка, иначе nil после обновления governor. Снимок обязан включать
-// ровно пять процессов; время измеряется от StartedAt, а не от получения ответа.
+// текущего времени now. Возвращает ошибку транспорта/протокола/несогласованного
+// снимка, иначе nil после обновления governor. Снимок включает GUI и от нуля до
+// четырёх готовых workers. Возраст снимка не ограничен: снимок выбирает режим и
+// размер порции, а задержка ответа при занятом GUI не должна отклонять операцию.
 func (g *MemoryGovernor) AcceptMeasurement(result CallResult, now time.Time) error {
 	if result.Err != nil {
 		return result.Err
@@ -57,7 +61,7 @@ func (g *MemoryGovernor) AcceptMeasurement(result CallResult, now time.Time) err
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return ErrProtocol
 	}
-	if info.StartedAt.IsZero() || info.ObservedAt.Before(info.StartedAt) || now.Before(info.ObservedAt) || now.Sub(info.StartedAt) > g.config.MaxSnapshotAge || info.ProcessCount != 5 || info.PhysicalBytes == 0 || info.AvailableBytes > info.PhysicalBytes {
+	if info.StartedAt.IsZero() || info.ObservedAt.Before(info.StartedAt) || now.Before(info.ObservedAt) || info.ProcessCount < 1 || info.ProcessCount > 5 || info.PhysicalBytes == 0 || info.AvailableBytes > info.PhysicalBytes {
 		return ErrStaleMemory
 	}
 	return g.UpdateMemory(MemorySnapshot{AvailableBytes: info.AvailableBytes, RSSBytes: info.RSSBytes, ObservedAt: info.StartedAt})

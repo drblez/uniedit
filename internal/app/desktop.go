@@ -33,7 +33,11 @@ type DesktopOptions struct {
 	// IndexingPolicy допускает автоматический фон лишь после пяти реальных A/B пар;
 	// nil отключает автоматическое построение, явный --index остаётся отдельным запросом.
 	IndexingPolicy *source.IndexPolicy
-	// MaxWorkingBytes ограничивает дополнительный peak операции, ноль — политика ОС.
+	// MemoryLimitBytes — предел памяти редактора (RSS процессов и резервы); сверх
+	// него документ показывается по частям. Ноль — worker.DefaultMemoryLimit.
+	MemoryLimitBytes uint64
+	// MaxWorkingBytes ограничивает один дополнительный peak, при котором ещё
+	// выбирается Full; ноль — без отдельного предела. Операции он не отклоняет.
 	MaxWorkingBytes uint64
 	// StyleRunner подменяет только backend необязательного lex вызова.
 	// ctx — срок/отмена, pool — controlled workers, documentID/request/hash —
@@ -295,7 +299,7 @@ func awaitDesktopMeasurement(ctx context.Context, future *worker.Future) (worker
 	}
 }
 
-// reserve обновляет OS memory observation и допускает только оценённый peak.
+// reserve обновляет OS memory observation и учитывает оценённый peak операции.
 func (o *desktopOwner) reserve(ctx context.Context, screen bool) (*worker.MemoryLease, error) {
 	if o.pool == nil {
 		pool, err := worker.NewPool(o.options.WorkerExecutable, worker.DefaultIOPolicy())
@@ -307,18 +311,34 @@ func (o *desktopOwner) reserve(ctx context.Context, screen bool) (*worker.Memory
 			return nil, err
 		}
 	}
-	ticket, err := o.pool.RequestMemory(ctx, o.operation)
-	if err != nil {
-		return nil, err
+	// Замер только обновляет снимок для выбора Full/Windowed и размера порций.
+	// Занятый State, неготовый worker или несогласованный ответ операцию не
+	// отклоняют: по решению владельца продукта допуска по памяти нет. Замер
+	// выполняет общий State owner, поэтому срок RPC не привязан к отмене операции:
+	// отмена не прерывает измерительный RPC, а только прекращает ожидание ответа.
+	// Ответ всегда забирает отдельная горутина: незабранный ответ задерживал бы
+	// следующие замеры, например при быстром перелистывании с отменой страниц.
+	measureCtx, measureCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	if ticket, err := o.pool.RequestMemory(measureCtx, o.operation); err != nil {
+		measureCancel()
+	} else {
+		measured := make(chan struct{})
+		go func() {
+			defer close(measured)
+			defer measureCancel()
+			if result, err := awaitDesktopMeasurement(measureCtx, ticket.Future); err == nil {
+				_ = o.governor.AcceptMeasurement(result, time.Now())
+			}
+		}()
+		select {
+		case <-measured:
+		case <-ctx.Done():
+		}
 	}
-	result, err := awaitDesktopMeasurement(ctx, ticket.Future)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	if err = o.governor.AcceptMeasurement(result, now); err != nil {
-		return nil, err
-	}
 	// Одна экранная порция 256 КиБ; запас включает UTF-16/layout native,
 	// decoder/raw/RPC buffers и metadata. Полный файл не материализуется.
 	peak := worker.PeakEstimate{Known: true, GoBuffers: 128 << 10, Queues: 256 << 10}
@@ -697,6 +717,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 		return ErrInvalid
 	}
 	budget := worker.DefaultBudget()
+	if options.MemoryLimitBytes != 0 {
+		budget.MemoryLimitBytes = options.MemoryLimitBytes
+	}
 	budget.MaxAllocationBytes = options.MaxWorkingBytes
 	governor, err := worker.NewMemoryGovernor(budget)
 	if err != nil {

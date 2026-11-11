@@ -17,8 +17,11 @@
 #include <QKeySequence>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QtEndian>
 #include <algorithm>
+#include <deque>
+#include <functional>
 #include <limits>
 
 namespace uniedit {
@@ -73,6 +76,8 @@ class Editor final : public ScintillaEditBase {
         send(SCI_SETREADONLY, true);
         setAcceptDrops(true);
         edits_ = std::make_unique<EditEvents>(this, *document, std::move(channel));
+        inputRetry_.setInterval(10);
+        QObject::connect(&inputRetry_, &QTimer::timeout, this, [this] { drainInput(); });
     }
     void resolveProposal() { edits_->abortProduction(); }
     /** paste заимствует clipboard QString, producer владеет ею до End/Abort. */
@@ -199,11 +204,10 @@ class Editor final : public ScintillaEditBase {
             }
         }
         if (event->matches(QKeySequence::Paste)) {
-            if (!edits_->ready()) {
-                event->accept();
-                return;
-            }
-            edits_->proposeText(QApplication::clipboard()->text(), 3);
+            // Вставка при занятом канале правок откладывается, а не теряется.
+            deferInput([this] {
+                return edits_->ready() && edits_->proposeText(QApplication::clipboard()->text(), 3);
+            });
             event->accept();
             return;
         }
@@ -218,19 +222,12 @@ class Editor final : public ScintillaEditBase {
             ScintillaEditBase::keyPressEvent(event);
             return;
         }
-        if (!edits_->beginCapture()) {
-            event->accept();
-            return;
-        }
-        const auto status = guarded([&]() -> ue_status {
-            ScintillaEditBase::keyPressEvent(event);
-            return UE_OK;
-        });
-        edits_->finishCapture(status);
-        if (status != UE_OK) {
-            document_->failedProjection = true;
-            document_->inputEnabled = false;
-        }
+        // Нажатие, пришедшееся на неподтверждённую правку, загрузку проекции,
+        // ожидание разрешения ввода или занятый канал, ставится в очередь и
+        // применяется по порядку: ввод не теряется.
+        std::shared_ptr<QKeyEvent> key(event->clone());
+        deferInput([this, key] { return captureKey(key.get()); });
+        event->accept();
     }
     void inputMethodEvent(QInputMethodEvent *event) override {
         if (!event->commitString().isEmpty() || event->replacementLength()) {
@@ -339,6 +336,40 @@ class Editor final : public ScintillaEditBase {
     }
 
   private:
+    /** captureKey применяет одно редактирующее нажатие; false — канал правок занят. */
+    bool captureKey(QKeyEvent *event) {
+        if (!edits_->beginCapture())
+            return false;
+        const auto status = guarded([&]() -> ue_status {
+            ScintillaEditBase::keyPressEvent(event);
+            return UE_OK;
+        });
+        edits_->finishCapture(status);
+        if (status != UE_OK) {
+            document_->failedProjection = true;
+            document_->inputEnabled = false;
+        }
+        return true;
+    }
+    /** deferInput сохраняет порядок ввода: пока очередь не пуста, новый ввод
+     * встаёт за ней. Ввод применяется, когда Go разрешит его документу; документ
+     * только для чтения разрешения не получает, и ввод к нему не применяется. */
+    void deferInput(std::function<bool()> attempt) {
+        pendingInput_.push_back(std::move(attempt));
+        drainInput();
+    }
+    /** drainInput применяет отложенный ввод, пока канал правок свободен. */
+    void drainInput() {
+        while (!pendingInput_.empty()) {
+            if (!pendingInput_.front()()) {
+                if (!inputRetry_.isActive())
+                    inputRetry_.start();
+                return;
+            }
+            pendingInput_.pop_front();
+        }
+        inputRetry_.stop();
+    }
     /** selectionIntent не позволяет трактовать пользовательский выбор как clamp Go. */
     bool selectionIntent() {
         if (document_->pendingSeq || document_->loading ||
@@ -373,6 +404,8 @@ class Editor final : public ScintillaEditBase {
     NativeDocument *document_;
     NativeEventSink sink_;
     std::unique_ptr<EditEvents> edits_;
+    std::deque<std::function<bool()>> pendingInput_;
+    QTimer inputRetry_;
 };
 } // namespace
 

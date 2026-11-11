@@ -41,6 +41,18 @@ func TestChunkShrinksUnderPressureWithoutTruncatingWork(t *testing.T) {
 	}
 }
 
+func TestChunkIsGrantedWithoutMemory(t *testing.T) {
+	governor, now := memoryGovernor(t)
+	if err := governor.UpdateMemory(MemorySnapshot{AvailableBytes: 1, RSSBytes: 128 << 20, ObservedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	size, lease, err := governor.ReserveChunk(context.Background(), BulkRole, Editing, 1<<20, 1, PeakEstimate{Known: true}, now)
+	if err != nil || size != 1 {
+		t.Fatalf("порция не выдана: %d %v", size, err)
+	}
+	lease.Release()
+}
+
 func TestFullIsPreferredUntilActualBudgetRequiresWindow(t *testing.T) {
 	governor, now := memoryGovernor(t)
 	mode, lease, err := governor.ChooseBuffer(context.Background(), Editing,
@@ -56,27 +68,63 @@ func TestFullIsPreferredUntilActualBudgetRequiresWindow(t *testing.T) {
 		t.Fatalf("не выбран безопасный Windowed: %s %v", mode, err)
 	}
 	lease.Release()
-}
-
-func TestBrowseLimitIsNotEditingFileLimit(t *testing.T) {
-	governor, now := memoryGovernor(t)
-	peak := PeakEstimate{Known: true, NativeText: 400 << 20}
-	if _, err := governor.Reserve(context.Background(), BulkRole, Browsing, peak, now); !errors.Is(err, ErrNoMemory) {
-		t.Fatalf("не учтён суммарный RSS Browse: %v", err)
-	}
-	lease, err := governor.Reserve(context.Background(), BulkRole, Editing, peak, now)
-	if err != nil {
-		t.Fatalf("512 МиБ превратились в предел редактирования: %v", err)
+	mode, lease, err = governor.ChooseBuffer(context.Background(), Editing, PeakEstimate{}, PeakEstimate{Known: true}, now)
+	if err != nil || mode != WindowedBuffer {
+		t.Fatalf("недоказанная оценка не перевела в Windowed: %s %v", mode, err)
 	}
 	lease.Release()
 }
 
-func TestUnknownEstimateStaleMemoryAndOverflowAreRejected(t *testing.T) {
+func TestMemoryLimitSelectsWindowBeforeFreeMemory(t *testing.T) {
 	governor, now := memoryGovernor(t)
-	if _, err := governor.Reserve(context.Background(), BulkRole, Editing, PeakEstimate{}, now); !errors.Is(err, ErrUnproven) {
+	if err := governor.UpdateMemory(MemorySnapshot{AvailableBytes: 64 << 30, RSSBytes: 256 << 20, ObservedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := governor.Reserve(context.Background(), BulkRole, Editing, PeakEstimate{Known: true}, now.Add(time.Second)); !errors.Is(err, ErrStaleMemory) {
+	window := PeakEstimate{Known: true, NativeText: 4 << 20}
+	mode, lease, err := governor.ChooseBuffer(context.Background(), Editing, PeakEstimate{Known: true, NativeText: 3 << 30}, window, now)
+	if err != nil || mode != FullBuffer {
+		t.Fatalf("Full в пределах 4 ГиБ не выбран: %s %v", mode, err)
+	}
+	lease.Release()
+	mode, lease, err = governor.ChooseBuffer(context.Background(), Editing, PeakEstimate{Known: true, NativeText: 4 << 30}, window, now)
+	if err != nil || mode != WindowedBuffer {
+		t.Fatalf("предел 4 ГиБ не перевёл в Windowed: %s %v", mode, err)
+	}
+	lease.Release()
+	governor.SetMemoryLimit(8 << 30)
+	mode, lease, err = governor.ChooseBuffer(context.Background(), Editing, PeakEstimate{Known: true, NativeText: 4 << 30}, window, now)
+	if err != nil || mode != FullBuffer {
+		t.Fatalf("заданный предел 8 ГиБ не применён: %s %v", mode, err)
+	}
+	lease.Release()
+}
+
+func TestReserveNeverRefusesOperation(t *testing.T) {
+	governor, now := memoryGovernor(t)
+	var leases []*MemoryLease
+	for _, peak := range []PeakEstimate{{}, {Known: true, NativeText: 600 << 30}, {Known: true, NativeText: math.MaxUint64}} {
+		lease, err := governor.Reserve(context.Background(), BulkRole, Browsing, peak, now.Add(time.Hour))
+		if err != nil {
+			t.Fatalf("операция отклонена: %v", err)
+		}
+		leases = append(leases, lease)
+	}
+	for range 64 {
+		lease, err := governor.Reserve(context.Background(), ViewportRole, Editing, PeakEstimate{Known: true, GoBuffers: 1 << 20}, now)
+		if err != nil {
+			t.Fatalf("очередь claims отклонила операцию: %v", err)
+		}
+		leases = append(leases, lease)
+	}
+	for _, lease := range leases {
+		lease.Release()
+	}
+	if stats := governor.Stats(); stats.Pending != 0 || stats.ReservedBytes != 0 {
+		t.Fatalf("резервы не освобождены: %+v", stats)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := governor.Reserve(ctx, BulkRole, Editing, PeakEstimate{Known: true}, now); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if _, err := (PeakEstimate{Known: true, NativeText: math.MaxUint64, NativeStyles: 1}).Bytes(); !errors.Is(err, ErrBudgetOverflow) {
@@ -90,8 +138,8 @@ func TestReservationsAreAccountedAndReleasedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := governor.Reserve(context.Background(), BulkRole, Editing, PeakEstimate{Known: true, NativeText: 400 << 20}, now); !errors.Is(err, ErrNoMemory) {
-		t.Fatalf("не учтена уже принятая аллокация: %v", err)
+	if governor.fits(BulkRole, Editing, PeakEstimate{Known: true, NativeText: 400 << 20}) {
+		t.Fatal("не учтена уже принятая аллокация")
 	}
 	lease.Release()
 	lease.Release()
@@ -100,23 +148,17 @@ func TestReservationsAreAccountedAndReleasedOnce(t *testing.T) {
 	}
 }
 
-func TestAllocatedGrantRequiresFreshMeasuredMemory(t *testing.T) {
+func TestAllocatedReleasesClaimWithStaleSnapshot(t *testing.T) {
 	governor, now := memoryGovernor(t)
 	lease, err := governor.Reserve(context.Background(), BulkRole, Editing, PeakEstimate{Known: true, GoBuffers: 1 << 20}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lease.Allocated(MemorySnapshot{AvailableBytes: 800 << 20, RSSBytes: 129 << 20, ObservedAt: now.Add(-time.Second)}); !errors.Is(err, ErrStaleMemory) {
+	if err := lease.Allocated(MemorySnapshot{AvailableBytes: 800 << 20, RSSBytes: 129 << 20, ObservedAt: now.Add(-time.Second)}); err != nil {
 		t.Fatal(err)
 	}
-	if governor.Stats().Pending != 1 {
-		t.Fatal("резерв освобождён до подтверждения")
-	}
-	if err := lease.Allocated(MemorySnapshot{AvailableBytes: 800 << 20, RSSBytes: 129 << 20, ObservedAt: now.Add(time.Millisecond)}); err != nil {
-		t.Fatal(err)
-	}
-	if governor.Stats().Pending != 0 {
-		t.Fatal("не освобождён подтверждённый резерв")
+	if governor.Stats().Pending != 0 || governor.memory.ObservedAt != now {
+		t.Fatal("устаревший снимок заменил текущий или резерв не снят")
 	}
 }
 

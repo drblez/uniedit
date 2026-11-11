@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"sync"
 	"time"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
@@ -72,24 +71,14 @@ func (o *desktopOwner) withSearchScanner(ctx context.Context, c *desktopSearches
 			return err
 		}
 	}
-	var mu sync.Mutex
-	held := uint64(14 << 20)
+	// Порции «Найти далее» учитываются без отказа: суммарный предел рабочего
+	// объёма не останавливает поиск.
 	admit := func(ctx context.Context, bytes uint64) (func(), error) {
-		mu.Lock()
-		if bytes > math.MaxUint64-held || c.maxWorking != 0 && (held > c.maxWorking || bytes > c.maxWorking-held) {
-			mu.Unlock()
-			return nil, worker.ErrNoMemory
-		}
-		held += bytes
-		mu.Unlock()
 		lease, err := c.measure(ctx, worker.BulkRole, bytes)
 		if err != nil {
-			mu.Lock()
-			held -= bytes
-			mu.Unlock()
 			return nil, err
 		}
-		return func() { c.release(lease); mu.Lock(); held -= bytes; mu.Unlock() }, nil
+		return func() { c.release(lease) }, nil
 	}
 	request := search.SearchRequest{ID: 1, Pattern: query.Pattern, Regexp: query.Regexp, CaseSensitive: query.CaseSensitive, WholeWord: query.WholeWord, RegexpCallBudget: time.Duration(query.BudgetSeconds) * time.Second, Scope: search.CurrentScope, Versions: []search.SearchVersion{{DocumentID: 1, RootID: 1, Revision: 1}}}
 	scanner, err := NewSearchScanner(ctx, request, files[0], files[1], admit)

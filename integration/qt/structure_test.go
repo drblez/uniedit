@@ -200,9 +200,9 @@ func TestStructureWindowedAndBrowse(t *testing.T) {
 	}
 }
 
-// TestXPathResourceRefusalPreservesRoot проверяет отказ необязательного graph
-// до чтения в worker при недостаточном рабочем бюджете; дерево/текст доступны.
-func TestXPathResourceRefusalPreservesRoot(t *testing.T) {
+// TestXPathBeyondWorkingLimitPreservesRoot проверяет, что предел рабочего объёма
+// меньше оценки graph не отклоняет XPath: выдача строится, текст не меняется.
+func TestXPathBeyondWorkingLimitPreservesRoot(t *testing.T) {
 	base := localDesktopDir(t)
 	path := filepath.Join(base, "resource.xml")
 	original := "<r><a>" + strings.Repeat("x", 100000) + "</a></r>"
@@ -222,11 +222,11 @@ func TestXPathResourceRefusalPreservesRoot(t *testing.T) {
 			break
 		}
 	}
-	event := commandFailure(t, h)
+	event := h.wait("StructureReady")
 	if event.Revision != opened.Revision {
 		t.Fatal(event)
 	}
-	expectStructureRows(t, 1)
+	expectStructureRows(t, 2)
 	copiedText(t, h, original)
 }
 

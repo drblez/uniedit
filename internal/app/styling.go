@@ -406,21 +406,9 @@ func (s *desktopStyles) run(ctx context.Context, job *desktopStyleJob) (failure 
 		}
 		failure = errors.Join(failure, closeErr)
 	}()
-	// Memory использует общий State процесс: отмена цвета не отменяет его RPC.
-	memoryCtx, memoryCancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer memoryCancel()
-	ticket, err := s.pool.RequestMemory(memoryCtx, job.operation)
-	if err != nil {
-		return err
-	}
-	measured, err := awaitDesktopMeasurement(memoryCtx, ticket.Future)
-	if err != nil {
-		return err
-	}
+	// Подсветка не запрашивает снимок памяти: допуска по памяти нет, резерв
+	// только учитывается, а ожидание замера задерживало первую раскраску.
 	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = s.governor.AcceptMeasurement(measured, time.Now()); err != nil {
 		return err
 	}
 	peak := job.length

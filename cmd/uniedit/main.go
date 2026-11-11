@@ -31,7 +31,7 @@ func run(arguments []string) int {
 	}
 	switch options.Mode {
 	case app.StartupHelp:
-		fmt.Fprintln(os.Stdout, "UniEdit\nИспользование: uniedit [--read-only] [--browse] [--index] [--] [файл ...]\n  --index      Построить необязательный индекс после первого экрана\n  --browse     Просмотр без автономной копии; доступно наблюдение за файлом\n  --read-only  Открывать только для чтения\n  --           Завершить разбор опций\n  --help       Показать справку\n  --version    Показать версию")
+		fmt.Fprintln(os.Stdout, "UniEdit\nИспользование: uniedit [--read-only] [--browse] [--index] [--memory=МиБ] [--] [файл ...]\n  --index      Построить необязательный индекс после первого экрана\n  --browse     Просмотр без автономной копии; доступно наблюдение за файлом\n  --read-only  Открывать только для чтения\n  --memory=МиБ Предел памяти редактора, по умолчанию 4096; сверх него документ\n               правится и просматривается по частям\n  --           Завершить разбор опций\n  --help       Показать справку\n  --version    Показать версию")
 		return app.ExitOK
 	case app.StartupVersion:
 		fmt.Fprintln(os.Stdout, "UniEdit "+version)
@@ -62,7 +62,7 @@ func runUI(options app.StartupOptions) (result error) {
 	if runtime.GOOS == "windows" {
 		workerName += ".exe"
 	}
-	desktop := app.DesktopOptions{Startup: options, BasePath: base, WorkerExecutable: filepath.Join(filepath.Dir(executable), workerName)}
+	desktop := app.DesktopOptions{Startup: options, BasePath: base, WorkerExecutable: filepath.Join(filepath.Dir(executable), workerName), MemoryLimitBytes: options.MemoryLimitBytes}
 	if _, err := qt.QueryABI(); err != nil {
 		return err
 	}

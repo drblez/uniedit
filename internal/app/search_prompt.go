@@ -96,14 +96,7 @@ func (o *desktopOwner) promptSearchMode(ctx context.Context, r *desktopRecord, m
 		credit := upper + 2<<20
 		lease, err := o.admitSearchQuery(ctx, credit)
 		if err != nil {
-			if ctx.Err() != nil {
-				return answer, false, ctx.Err()
-			}
-			_, retryErr := o.client.Call(ctx, qt.Request{Kind: qt.SearchResolveCommand, Arg0: token, Arg1: 1}, []byte("Недостаточно подтверждённой памяти для поискового запроса."))
-			if retryErr != nil {
-				return answer, false, retryErr
-			}
-			continue
+			return answer, false, err
 		}
 		answer, err = o.readSearchQuery(ctx, token, upper, credit)
 		if err != nil {
@@ -120,17 +113,10 @@ func (o *desktopOwner) promptSearchMode(ctx context.Context, r *desktopRecord, m
 	}
 }
 
-// admitSearchQuery обновляет наблюдение памяти и резервирует aggregate peak
-// native chunks/owned payload/Go builder до первой materialize аллокации.
+// admitSearchQuery учитывает aggregate peak native chunks/owned payload/Go builder
+// до первой materialize аллокации. Запрос поиска не отклоняется допуском по
+// памяти: ошибка возможна только при отмене ctx.
 func (o *desktopOwner) admitSearchQuery(ctx context.Context, credit uint64) (*worker.MemoryLease, error) {
-	if o.options.MaxWorkingBytes != 0 && credit > o.options.MaxWorkingBytes {
-		return nil, worker.ErrNoMemory
-	}
-	measurement, err := o.reserve(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	measurement.Release()
 	return o.governor.Reserve(ctx, worker.ViewportRole, worker.Editing, worker.PeakEstimate{Known: true, GoBuffers: credit}, time.Now())
 }
 

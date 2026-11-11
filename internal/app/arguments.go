@@ -2,6 +2,8 @@ package app
 
 import (
 	"errors"
+	"math"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -40,7 +42,10 @@ type StartupOptions struct {
 	Browse bool
 	// Index явно запрашивает необязательный bounded индекс после первого экрана.
 	Index bool
-	Paths []string
+	// MemoryLimitBytes — заданный --memory=<МиБ> предел памяти редактора;
+	// ноль выбирает значение по умолчанию worker.DefaultMemoryLimit.
+	MemoryLimitBytes uint64
+	Paths            []string
 }
 
 // ParseArguments не обращается к диску и не интерпретирует имена через shell.
@@ -76,6 +81,14 @@ func ParseArguments(arguments []string) (StartupOptions, error) {
 				continue
 			case "--read-only":
 				result.ReadOnly = true
+				continue
+			}
+			if value, found := strings.CutPrefix(argument, "--memory="); found {
+				mebibytes, err := strconv.ParseUint(value, 10, 64)
+				if err != nil || mebibytes == 0 || mebibytes > math.MaxUint64>>20 {
+					return StartupOptions{}, ErrArguments
+				}
+				result.MemoryLimitBytes = mebibytes << 20
 				continue
 			}
 			if strings.HasPrefix(argument, "-") {

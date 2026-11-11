@@ -543,7 +543,9 @@ func (e *desktopExports) copyResults(ctx context.Context, d *worker.RemoteDirect
 	if err != nil {
 		return err
 	}
-	if length > (math.MaxInt64-(14<<20))/4 || e.searches.maxWorking != 0 && 4*length+(14<<20) > e.searches.maxWorking {
+	// Предел рабочего объёма копирование не отклоняет; проверка защищает только
+	// от переполнения оценки.
+	if length > (math.MaxInt64-(14<<20))/4 {
 		return worker.ErrNoMemory
 	}
 	lease, err := e.searches.measure(ctx, worker.BulkRole, 4*length+(2<<20))

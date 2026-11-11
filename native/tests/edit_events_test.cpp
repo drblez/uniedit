@@ -176,15 +176,16 @@ class EditEventsTest final : public QObject {
         QCOMPARE(events[1].payload, QByteArray("X"));
         QCOMPARE(events[2].header.arg1, uint64_t(1));
         QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(5));
+        // Нажатие во время неподтверждённой правки откладывается, а не теряется:
+        // текст не меняется, пока правка не разрешена.
         QTest::keyClicks(editor(), "Y");
         QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(5));
         QCOMPARE(call(UE_CMD_RESOLVE_EDIT, 1, 2).status, uint32_t(UE_OK));
         restore();
-        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(4));
-        QTest::keyClicks(editor(), "Z");
         events = collect();
+        QVERIFY(events.size() >= 2);
         checkBegin(events[0], 2, 2, 2, 1);
-        QCOMPARE(events[1].payload, QByteArray("Z"));
+        QCOMPARE(events[1].payload, QByteArray("Y"));
     }
     void replacementIsOneProposalAndStylesAreNotEdits() {
         editor()->send(SCI_STARTSTYLING, 0);
