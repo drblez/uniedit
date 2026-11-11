@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"path/filepath"
 	"sync/atomic"
@@ -222,7 +223,9 @@ type desktopOwner struct {
 	running context.Context
 	// stop отменяется только ответом пользователя «Да» на запрос прервать долгую
 	// операцию при закрытии; он прерывает завершающие шаги и drain закрытия.
-	stop         context.Context
+	stop context.Context
+	// log — журнал редактора для событий вне исхода задания (неудачное восстановление).
+	log          *slog.Logger
 	styles       *desktopStyles
 	styleResults chan desktopStyleResult
 	// searches принадлежит actor; pointer публикует fully initialized controller.
@@ -509,6 +512,16 @@ func (o *desktopOwner) closeTab(ctx context.Context, job desktopJob) (DesktopEve
 	if request.ExpectedRevision != job.revision || request.WindowGeneration != job.generation {
 		return DesktopEvent{}, document.ErrStale
 	}
+	// Вид, оставленный неудавшейся подменой в installEditor, удаляется вместе с
+	// основным, как при завершении приложения: иначе он оставался вкладкой
+	// забытого документа, и действия меню из неё завершались отказом «устаревшая
+	// версия документа или окна». Фильтр к этому моменту уже сброшен closeDocument.
+	if record.hidden != nil {
+		if _, err := o.client.Call(ctx, o.request(record.hidden, qt.DisposeViewCommand), nil); err != nil && !qt.IsStatus(err, qt.StaleHandle) {
+			return DesktopEvent{}, err
+		}
+		record.hidden = nil
+	}
 	if _, err := o.client.Call(ctx, request, nil); err != nil {
 		return DesktopEvent{}, err
 	}
@@ -752,6 +765,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	owner := &desktopOwner{options: options, client: client, governor: governor, index: NewOpenDocuments(), records: map[document.DocumentID]*desktopRecord{}, prompts: make(chan qt.Event, 1), browse: make(chan desktopJob, 1), progress: make(chan DesktopEvent, 1)}
 	owner.running = workCtx
 	owner.stop = appStop
+	owner.log = logger
 	owner.styleResults = make(chan desktopStyleResult, 1)
 	owner.searchResults = make(chan desktopSearchResult, 4)
 	owner.exportResults = make(chan desktopExportResult, 1)
@@ -1238,6 +1252,16 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						browseOpen = false
 						explicitFormat = nil
 						openDialog = true
+					case qt.ShowLogAction:
+						// Журнал открывается только на просмотр: в него продолжает писать
+						// этот же процесс.
+						switch {
+						case options.LogPath == "":
+							notice = "Журнал редактора не ведётся"
+						case pending == nil:
+							explicitFormat = nil
+							pending = &desktopJob{path: filepath.Join(options.LogPath, "uniedit.log"), browseOnly: true}
+						}
 					case qt.CancelAction:
 						if exports := owner.exportsPtr.Load(); exports != nil {
 							exports.cancelActive()
@@ -1304,7 +1328,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			kind := 0
 			switch {
 			case enableOpen:
-				request = qt.Request{Kind: qt.GlobalActionsCommand, Arg0: uint64(1)<<qt.ProfileAction | uint64(1)<<qt.LineCommandsAction | uint64(1)<<qt.CommandAction | uint64(1)<<qt.OpenBrowseAction | uint64(1)<<qt.OpenAction | uint64(1)<<qt.NewAction | uint64(1)<<qt.OpenEncodingAction | uint64(1)<<qt.CancelAction | uint64(1)<<qt.FindFilesAction | uint64(1)<<qt.ExportRecoveryAction}
+				request = qt.Request{Kind: qt.GlobalActionsCommand, Arg0: uint64(1)<<qt.ProfileAction | uint64(1)<<qt.LineCommandsAction | uint64(1)<<qt.CommandAction | uint64(1)<<qt.OpenBrowseAction | uint64(1)<<qt.OpenAction | uint64(1)<<qt.NewAction | uint64(1)<<qt.OpenEncodingAction | uint64(1)<<qt.CancelAction | uint64(1)<<qt.FindFilesAction | uint64(1)<<qt.ExportRecoveryAction | uint64(1)<<qt.ShowLogAction}
 				kind = 1
 			case token != 0:
 				request = qt.Request{Kind: qt.OpenPathDoneCommand, Arg0: token}

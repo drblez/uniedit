@@ -160,6 +160,8 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     help->setShortcut(QKeySequence(Qt::Key_F1));
     connect(help, &QAction::triggered, this, [this] { contextHelp(); });
     installHelpKey(this, [this] { contextHelp(); });
+    // Журнал открывает Go: путь к нему знает только он.
+    action(helpMenu, UE_ACTION_SHOW_LOG, QStringLiteral("Журнал редактора"), {});
     format_ = new QLabel(this);
     format_->setObjectName(QStringLiteral("document-format"));
     position_ = new QLabel(this);
@@ -250,7 +252,8 @@ ue_status MainWindow::send(uint64_t id, ue_handle handle, uint64_t argument) noe
         event.kind = UE_EVENT_ACTION;
         event.arg0 = id;
         event.arg1 = argument;
-        if (id != UE_ACTION_CLOSE && id != UE_ACTION_NEW && id != UE_ACTION_OPEN &&
+        // UE_ACTION_SHOW_LOG не относится к вкладке и доступен без документа.
+        if (id != UE_ACTION_CLOSE && id != UE_ACTION_NEW && id != UE_ACTION_OPEN && id != UE_ACTION_SHOW_LOG &&
             id != UE_ACTION_OPEN_ENCODING && id != UE_ACTION_OPEN_BROWSE && id != UE_ACTION_EXPORT_RECOVERY && (id != UE_ACTION_CANCEL || active()) &&
             (id != UE_ACTION_FIND_FILES || active()) && (id != UE_ACTION_COMMAND || active()) && (id != UE_ACTION_LINE_COMMANDS || active()) && (id != UE_ACTION_PROFILE || active())) {
             if (!handle)
@@ -484,7 +487,7 @@ void MainWindow::activateView(ue_handle handle) {
 }
 ue_status MainWindow::globalActions(uint64_t capabilities) {
     if (capabilities & ~(bit(UE_ACTION_NEW) | bit(UE_ACTION_OPEN) | bit(UE_ACTION_OPEN_ENCODING) |
-                         bit(UE_ACTION_PROFILE) | bit(UE_ACTION_LINE_COMMANDS) | bit(UE_ACTION_COMMAND) | bit(UE_ACTION_CANCEL) | bit(UE_ACTION_OPEN_BROWSE) | bit(UE_ACTION_FIND_FILES) | bit(UE_ACTION_EXPORT_RECOVERY)))
+                         bit(UE_ACTION_PROFILE) | bit(UE_ACTION_LINE_COMMANDS) | bit(UE_ACTION_COMMAND) | bit(UE_ACTION_CANCEL) | bit(UE_ACTION_OPEN_BROWSE) | bit(UE_ACTION_FIND_FILES) | bit(UE_ACTION_EXPORT_RECOVERY) | bit(UE_ACTION_SHOW_LOG)))
         return UE_INVALID;
     global_ = capabilities;
     refresh();

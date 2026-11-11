@@ -96,6 +96,41 @@ func TestFilterEmptyAndResetRetainsNativeBuffer(t *testing.T) {
 	}
 }
 
+// TestFilterCloseTabLeavesNoStaleView проверяет, что вкладка с активным фильтром
+// закрывается: после закрытия вкладок нет, а действие меню не уходит от имени
+// закрытого документа и не завершается отказом.
+func TestFilterCloseTabLeavesNoStaleView(t *testing.T) {
+	base := localDesktopDir(t)
+	path := filepath.Join(base, "close.log")
+	if err := os.WriteFile(path, []byte("head\nERROR disk\nnear\nERROR net\nend\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}})
+	h.wait("Opened")
+	filterQuery(t, h, qt.OnlyAction, "ERROR")
+	if !triggerAction(qt.CloseTabAction) {
+		t.Fatal("close")
+	}
+	h.wait("Closed")
+	sampleTabs()
+	time.Sleep(50 * time.Millisecond)
+	if tabCount() != 0 {
+		t.Fatal("вкладка закрытого документа осталась", tabCount())
+	}
+	triggerAction(qt.ExcludeAction)
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case e := <-h.events:
+			if e.Kind == "Failed" {
+				t.Fatal("действие закрытого документа", e)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
 // TestFilterGUIIntersectionContextExclusionAndCopy проверяет все действия одной
 // цепочки на исходном root; копирование не включает hidden строки, а замена
 // глобального выделения раскрывает их и выполняется без записи на диск.

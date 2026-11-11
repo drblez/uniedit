@@ -194,7 +194,8 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("Файлы можно перетащить в окно.")
               << QStringLiteral("Меню: Файл, Правка, Поиск, Фильтр, Вид (Command ===>, строковые")
               << QStringLiteral("команды, профиль и клавиши), Структура (JSON, JSON Lines, XML),")
-              << QStringLiteral("Просмотр (наблюдение за файлом).");
+              << QStringLiteral("Просмотр (наблюдение за файлом), Справка (справка по месту, журнал")
+              << QStringLiteral("редактора на просмотр).");
         break;
     }
     lines << QString()

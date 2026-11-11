@@ -204,6 +204,10 @@ func (o *desktopOwner) closeDocument(ctx context.Context, job desktopJob) (Deskt
 		if err := o.resetFilter(ctx, r); err != nil {
 			return DesktopEvent{}, err
 		}
+		// Сброс удаляет вид фильтра, из вкладки которого пришла команда, и
+		// возвращает документу вид-оригинал; без этой замены closeTab сверял бы
+		// запись с удалённым видом и отклонял закрытие как устаревшее.
+		job.view, job.revision, job.generation = r.handle, r.revision, r.generation
 	}
 	if r.editor != nil {
 		if err := o.checkpointRecord(ctx, r, true); err != nil {

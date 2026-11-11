@@ -42,6 +42,9 @@ func (o *desktopOwner) initializeSession(ctx context.Context) (DesktopEvent, err
 			continue
 		}
 		if err = o.restoreRecord(ctx, entry); err != nil {
+			// Причина пишется в журнал: строка состояния её не показывает, а частично
+			// восстановленный документ может сохранить лишний native-вид.
+			o.log.Warn("восстановление документа", "document", uint64(id), "error", desktopLogError(err))
 			_, noticeErr := o.client.Call(ctx, qt.Request{Kind: qt.NoticeCommand}, []byte("Один документ сеанса не восстановлен: его данные сохранены для обследования."))
 			if noticeErr != nil {
 				return DesktopEvent{}, noticeErr
