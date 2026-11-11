@@ -126,7 +126,8 @@ typedef enum ue_event_kind {
     UE_EVENT_STRUCTURE = 12, /**< Numeric Doc/revision/generation/node/action/first. */
     UE_EVENT_LINE_COMMAND = 11, /**< Token, upper bytes, marks count; binding текущего root. */
     UE_EVENT_COMMAND = 10, /**< request_id token, arg0 UTF-8 upper, arg1 native blocks. */
-    UE_EVENT_SEARCH_QUERY = 9 /**< request_id token, arg0 0 Cancel/1 Budget, arg1 UTF-8 upper. */
+    UE_EVENT_SEARCH_QUERY = 9, /**< request_id token, arg0 0 Cancel/1 Budget, arg1 UTF-8 upper. */
+    UE_EVENT_PANEL_STATE = 13 /**< payload — JSON запомненных значений панелей для профиля. */
 } ue_event_kind;
 /** Results event arg0; arg1 — глобальный ordinal для Page/Navigate. */
 typedef enum ue_results_action {

@@ -1,4 +1,5 @@
 #include "ispf_panel.h"
+#include "panel_memory.h"
 #include "terminal_theme.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -84,6 +85,8 @@ IspfPanel::IspfPanel(QWidget *parent, const QString &title) : QDialog(parent) {
     keyRows_ = new QVBoxLayout; keyRows_->setSpacing(0);
     layout->addLayout(keyRows_);
     setTitle(title);
+    // Флажки и поля панели сохраняются между открытиями и запусками.
+    installPanelMemory(this);
 }
 
 void IspfPanel::setTitle(const QString &title) { title_->setText(title); setWindowTitle(title); }

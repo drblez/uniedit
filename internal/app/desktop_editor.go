@@ -693,6 +693,9 @@ func (o *desktopOwner) resolveEdit(ctx context.Context, r *desktopRecord, sequen
 
 // action выполняет действия целого root, а native служит только проекцией.
 func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event DesktopEvent, failure error) {
+	if job.action == desktopPanelState {
+		return DesktopEvent{Kind: "PanelState"}, o.savePanelState(ctx, job.panelState)
+	}
 	if job.action == qt.ProfileAction {
 		return DesktopEvent{Kind: "ProfileApplied", DocumentID: document.DocumentID(job.document)}, o.profileAction(ctx)
 	}

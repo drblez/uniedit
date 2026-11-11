@@ -16,9 +16,10 @@ import (
 // ErrProfile означает неизвестную схему, повреждение или неподдерживаемую настройку.
 var ErrProfile = errors.New("настройки профиля требуют проверки")
 
-// Profile содержит только UI-настройки schema 1, без текста, запросов и history.
+// Profile содержит только UI-настройки, без текста документов, образцов поиска и history.
 type Profile struct {
-	// Schema фиксирует версию формата; Name — Classic либо ISPF Enhanced.
+	// Schema фиксирует версию формата: 1 — без Dialogs, 2 — с Dialogs.
+	// Name — Classic либо ISPF Enhanced.
 	Schema uint32 `json:"schema"`
 	Name   string `json:"name"`
 	// Panels задаёт показ панелей и расположение результатов.
@@ -27,6 +28,9 @@ type Profile struct {
 	Shortcuts map[uint64]string `json:"shortcuts"`
 	// ConflictPolicy: reject сохраняет прежнюю конфигурацию целиком.
 	ConflictPolicy string `json:"conflict_policy"`
+	// Dialogs хранит запомненные значения панелей: «панель → {поле → значение}»;
+	// значения — флажки, числа и строки (каталог поиска, маска файлов).
+	Dialogs map[string]map[string]any `json:"dialogs,omitempty"`
 }
 
 // ProfilePanels хранит только видимость и положение dock, не данные панелей.
@@ -42,23 +46,55 @@ type ProfilePanels struct {
 // DefaultProfile возвращает независимые настройки имени name и пустые overrides.
 // Неизвестное name сохраняется для последующего явного Validate, не исправляется.
 func DefaultProfile(name string) Profile {
-	return Profile{Schema: 1, Name: name, Panels: ProfilePanels{Commands: name == "ISPF Enhanced", Lines: name == "ISPF Enhanced", Results: true, Dock: "bottom"}, Shortcuts: map[uint64]string{}, ConflictPolicy: "reject"}
+	return Profile{Schema: 2, Name: name, Panels: ProfilePanels{Commands: name == "ISPF Enhanced", Lines: name == "ISPF Enhanced", Results: true, Dock: "bottom"}, Shortcuts: map[uint64]string{}, ConflictPolicy: "reject"}
 }
 
 // DecodeProfile проверяет schema/JSON без применения настроек.
 // data — заимствованные bytes; результат владеет картой. Возвращает ErrProfile
 // при неизвестных полях/схеме; конфликт keys проверяет app/native текущей платформы.
+// Записи схемы 1 читаются без изменений; Dialogs допустимы только в схеме 2.
 func DecodeProfile(data []byte) (Profile, error) {
 	var p Profile
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if len(data) > 64<<10 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF || p.Schema != 1 || (p.Name != "Classic" && p.Name != "ISPF Enhanced") || p.ConflictPolicy != "reject" || len(p.Shortcuts) > 64 {
+	if len(data) > 64<<10 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF || (p.Schema != 1 && p.Schema != 2) || (p.Name != "Classic" && p.Name != "ISPF Enhanced") || p.ConflictPolicy != "reject" || len(p.Shortcuts) > 64 {
 		return Profile{}, ErrProfile
 	}
 	if p.Panels.Dock != "bottom" && p.Panels.Dock != "left" && p.Panels.Dock != "right" {
 		return Profile{}, ErrProfile
 	}
+	if p.Schema == 1 && p.Dialogs != nil || !validDialogs(p.Dialogs) {
+		return Profile{}, ErrProfile
+	}
 	return p, nil
+}
+
+// validDialogs ограничивает запомненные значения панелей теми же пределами, что
+// и native: до 64 панелей и 64 полей, значения — bool, число или строка до 4096 символов.
+func validDialogs(dialogs map[string]map[string]any) bool {
+	if len(dialogs) > 64 {
+		return false
+	}
+	for panel, fields := range dialogs {
+		if panel == "" || len(fields) > 64 {
+			return false
+		}
+		for field, value := range fields {
+			if field == "" {
+				return false
+			}
+			switch v := value.(type) {
+			case bool, float64:
+			case string:
+				if len([]rune(v)) > 4096 {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ProfileJournal владеет только append cursor настроек; backend принадлежит State.

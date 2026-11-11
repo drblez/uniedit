@@ -54,6 +54,8 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
         grid->addWidget(replacement_, 3, 0, 1, 2);
     }
     scope_ = new QComboBox(this); scope_->setObjectName(QStringLiteral("search-scope"));
+    // Область не запоминается: Ctrl+F открывает поиск в текущем буфере, «Найти в файлах» — в каталоге.
+    scope_->setProperty("uniedit-transient", true);
     if (current) scope_->addItem(QStringLiteral("Текущий документ — буфер"), 1);
     if (opened) scope_->addItem(QStringLiteral("Открытые документы — буферы"), 2);
     scope_->addItem(QStringLiteral("Каталог — файлы на диске"), 3);
@@ -63,6 +65,8 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
     grid->addWidget(scope_, row, 1, Qt::AlignLeft);
     directory_ = field(QStringLiteral("Каталог . . . ."), "search-directory");
     directory_->setMaxLength(std::numeric_limits<int>::max());
+    // Каталог поиска запоминается вместе с флажками панели.
+    directory_->setProperty("uniedit-remember", true);
     browse_ = key(Qt::Key_F6, QStringLiteral("Выбор"), "search-browse", [this] {
         // Панель ISPF (макет 3) вместо QFileDialog, который не воспроизводит оформление 3270;
         // после accept панель Directory возвращает ровно один существующий локальный каталог.

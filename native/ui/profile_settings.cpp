@@ -3,6 +3,7 @@
 #include "ispf_panel.h"
 #include "line_command_gutter.h"
 #include "main_window.h"
+#include "panel_memory.h"
 #include "results_panel.h"
 #include <QAction>
 #include <QCheckBox>
@@ -73,7 +74,11 @@ ue_status MainWindow::profile(const ue_request &request,
              keys = object.value("shortcuts").toObject();
   const auto name = object.value("name").toString(),
              dock = panels.value("dock").toString();
-  if (object.value("schema").toInt() != 1 ||
+  // Схема 2 добавляет запомненные значения панелей (dialogs); схема 1 их не содержит.
+  const auto schema = object.value("schema").toInt();
+  const auto dialogs = object.value("dialogs");
+  if ((schema != 1 && schema != 2) || (schema == 1 && !dialogs.isUndefined()) ||
+      !(dialogs.isUndefined() || dialogs.isObject()) ||
       (name != "Classic" && name != "ISPF Enhanced") ||
       object.value("conflict_policy").toString() != "reject" ||
       (dock != "bottom" && dock != "right" && dock != "left"))
@@ -127,6 +132,7 @@ ue_status MainWindow::profile(const ue_request &request,
                 results_);
   results_->setVisible(panels.value("results").toBool());
   setProperty("uniedit-profile", name);
+  loadPanelMemory(dialogs.toObject());
   return UE_OK;
 }
 QDialog *profileDialog(QWidget *parent, const QJsonObject &input,

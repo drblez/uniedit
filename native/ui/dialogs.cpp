@@ -3,6 +3,7 @@
 #include "bridge_internal.h"
 #include "file_panel.h"
 #include "ispf_panel.h"
+#include "panel_memory.h"
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
@@ -229,6 +230,10 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
             layout->addRow(QStringLiteral("Заменить на:"), replacement);
         auto *matchCase = new QCheckBox(QStringLiteral("Учитывать регистр"), box);
         auto *wholeWord = new QCheckBox(QStringLiteral("Слово целиком"), box);
+        // Имена флажков — ключи запоминания: флажки сохраняются между открытиями.
+        matchCase->setObjectName(QStringLiteral("find-case"));
+        wholeWord->setObjectName(QStringLiteral("find-word"));
+        installPanelMemory(box);
         layout->addRow(matchCase);
         layout->addRow(wholeWord);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, box);

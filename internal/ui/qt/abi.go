@@ -253,6 +253,8 @@ const (
 	SearchResolveCommand = C.UE_CMD_SEARCH_RESOLVE
 	// SearchQueryEvent — передаёт token и запрос Cancel/admission с верхней оценкой UTF-8 bytes.
 	SearchQueryEvent = C.UE_EVENT_SEARCH_QUERY
+	// PanelStateEvent — payload с JSON запомненных значений панелей для профиля.
+	PanelStateEvent = C.UE_EVENT_PANEL_STATE
 	// FinishPageCommand — публикует готовую Browse страницу без изменения источника.
 	FinishPageCommand = C.UE_CMD_FINISH_PAGE
 	// AcceptEditCommand — принимает подтверждённый Go Commit и обновляет native revision/window binding.

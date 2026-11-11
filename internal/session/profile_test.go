@@ -37,3 +37,32 @@ func TestProfileJournalRestoreAndBrokenTail(t *testing.T) {
 		t.Fatal("corruption accepted")
 	}
 }
+
+// TestProfileDialogsSchemaTwo проверяет запомненные значения панелей: схема 2
+// сохраняет их через journal, схема 1 читается без них, недопустимые значения отклоняются.
+func TestProfileDialogsSchemaTwo(t *testing.T) {
+	b := &walBytes{}
+	j, _, err := OpenProfileJournal(t.Context(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := DefaultProfile("Classic")
+	p.Dialogs = map[string]map[string]any{"full-search-dialog": {"search-regexp": true, "search-encoding": "UTF-8", "search-seconds": float64(45)}}
+	if err = j.Append(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if _, restored, err := OpenProfileJournal(t.Context(), b); err != nil || !reflect.DeepEqual(restored.Dialogs, p.Dialogs) {
+		t.Fatal(restored, err)
+	}
+	if _, err = DecodeProfile([]byte(`{"schema":1,"name":"Classic","panels":{"dock":"bottom"},"shortcuts":{},"conflict_policy":"reject"}`)); err != nil {
+		t.Fatal("schema 1", err)
+	}
+	for _, data := range []string{
+		`{"schema":1,"name":"Classic","panels":{"dock":"bottom"},"shortcuts":{},"conflict_policy":"reject","dialogs":{"a":{"b":true}}}`,
+		`{"schema":2,"name":"Classic","panels":{"dock":"bottom"},"shortcuts":{},"conflict_policy":"reject","dialogs":{"a":{"b":[1]}}}`,
+	} {
+		if _, err = DecodeProfile([]byte(data)); err == nil {
+			t.Fatal("accepted", data)
+		}
+	}
+}

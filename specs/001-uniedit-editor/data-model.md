@@ -53,7 +53,7 @@ Native Scintilla full/windowed и Browse — проекции; переключ�
 | EditDelta | seq, expectedRevision, windowGeneration, localRange, DocRange, insert payloadRef, groupID, origin | Это предложение/подтверждённая транзакция Go; borrowed native данные копируются; от style-only нет правок |
 | RecoveryGeneration | schema, documentID, base/add stores, root manifest, history WAL, committedSeq, CRC | База автономна; replay только полного Commit; восстановление не перезаписывает пользовательский файл |
 | Session | schema, generation, documents, logical positions, buffer preferences, recovery references | Неизвестная схема не переписывается; повреждение одного элемента не уничтожает другие |
-| Profile (P2) | name, panels, shortcuts, conflict policy | Профиль не владеет текстом; переключение сохраняет состояние документа/истории |
+| Profile (P2) | name, panels, shortcuts, conflict policy, dialogs (схема 2) | Профиль не владеет текстом; переключение сохраняет состояние документа/истории. dialogs — запомненные значения панелей (флажки, списки, числа, каталог поиска, маска и каталог файлов); образцы поиска, замены и ответы на запросы не запоминаются |
 | StructureNode (P2) | kind, parent/children, ordinal, name/namespace, DocRange, revision | Дубли JSON сохраняют ordinal; namespace URI отдельно от prefix; дерево постранично и связано с текущим root |
 
 ## Документ и транзакции

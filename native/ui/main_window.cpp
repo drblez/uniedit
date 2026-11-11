@@ -15,6 +15,7 @@
 #include "dialogs.h"
 #include "file_dialog.h"
 #include "help.h"
+#include "panel_memory.h"
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
@@ -53,6 +54,8 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     setAcceptDrops(true);
     files_ = new FileDialog(this, sink_);
     dialogs_ = new Dialogs(this, sink_);
+    // Запомненные значения панелей передаются в Go для записи в профиль.
+    setPanelMemorySink(sink_);
     resize(1100, 760);
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName(QStringLiteral("document-tabs"));

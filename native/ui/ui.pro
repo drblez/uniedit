@@ -87,3 +87,6 @@ SOURCES += $$PWD/file_panel.cpp
 
 HEADERS += $$PWD/help.h
 SOURCES += $$PWD/help.cpp
+
+HEADERS += $$PWD/panel_memory.h
+SOURCES += $$PWD/panel_memory.cpp

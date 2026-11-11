@@ -115,6 +115,8 @@ type desktopJob struct {
 	structureRequest *qt.StructureRequest
 	// exportFallback передаёт frozen prefix после отказа clipboard по ресурсам.
 	exportFallback *desktopExportJob
+	// panelState — JSON запомненных значений панелей для записи в профиль.
+	panelState []byte
 }
 
 // desktopResult возвращает terminal исход одного задания transport loop.
@@ -869,6 +871,8 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	contextDone := ctx.Done()
 	budgetUpdates := options.BudgetUpdates
 	var pendingBudget *uint64
+	// pendingPanels — последнее не записанное в профиль состояние панелей.
+	var pendingPanels []byte
 	controlRequests := map[uint64]uint32{}
 	lastProtection := time.Now()
 	for {
@@ -1101,6 +1105,18 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 							continue
 						}
 						pendingCommand = &desktopJob{action: desktopExecuteCommand, document: event.DocumentID, view: event.View, revision: event.Revision, generation: event.WindowGeneration, commandToken: event.RequestID, commandUpper: event.Arg0, commandBlocks: event.Arg1}
+						continue
+					}
+					if event.Kind == qt.PanelStateEvent {
+						// Последнее состояние панелей записывается в профиль отдельным заданием;
+						// промежуточные состояния до записи заменяются последним.
+						data, err := qt.ReadPayload(event.Payload, 0, 64<<10)
+						_ = qt.FreePayload(event.Payload)
+						if err != nil {
+							logger.Warn("состояние панелей", "error", desktopLogError(err))
+						} else if !closing {
+							pendingPanels = data
+						}
 						continue
 					}
 					if event.Kind == qt.DialogEvent && closeQuestion != 0 && event.RequestID == closeQuestion {
@@ -1339,6 +1355,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				case pendingBudget != nil:
 					job = desktopJob{action: desktopReproject, arg: *pendingBudget}
 					pendingBudget = nil
+				case pendingPanels != nil:
+					job = desktopJob{action: desktopPanelState, panelState: pendingPanels}
+					pendingPanels = nil
 				case len(controls) > 0:
 					job = controls[0]
 					controls = controls[1:]

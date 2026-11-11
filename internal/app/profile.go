@@ -126,6 +126,34 @@ func (o *desktopOwner) applyProfile(ctx context.Context, p session.Profile, pers
 	return nil
 }
 
+// desktopPanelState — внутреннее задание записи запомненных значений панелей в профиль.
+const desktopPanelState uint64 = 1<<63 | 9
+
+// savePanelState записывает состояние панелей (JSON native) в журнал профиля.
+// Native уже применил эти значения, поэтому повторно профиль в GUI не передаётся.
+// При неисправном журнале значения остаются только в памяти сеанса: отказ записи
+// профиля уже сохранён в profileFailure и не должен останавливать работу с панелями.
+func (o *desktopOwner) savePanelState(ctx context.Context, data []byte) error {
+	var dialogs map[string]map[string]any
+	if err := json.Unmarshal(data, &dialogs); err != nil {
+		return session.ErrProfile
+	}
+	p := o.profile
+	p.Schema, p.Dialogs = 2, dialogs
+	if err := ValidateProfile(p); err != nil {
+		return err
+	}
+	o.profile = p
+	if o.profileFailure != nil || o.profileJournal == nil {
+		return nil
+	}
+	if err := o.profileJournal.Append(ctx, p); err != nil {
+		o.profileFailure = err
+		return err
+	}
+	return nil
+}
+
 // profileAction использует обычный неблокирующий prompt, сохраняя dirty/history.
 func (o *desktopOwner) profileAction(ctx context.Context) error {
 	if err := o.stateDirectory(ctx); err != nil {
@@ -143,6 +171,9 @@ func (o *desktopOwner) profileAction(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Панель профиля не передаёт запомненные значения панелей: они сохраняются
+	// из текущего профиля, иначе применение профиля стирало бы их.
+	p.Schema, p.Dialogs = 2, o.profile.Dialogs
 	if err = o.applyProfile(ctx, p, true); err != nil {
 		if errors.Is(err, ErrShortcutConflict) || qt.IsStatus(err, qt.Invalid) {
 			return fmt.Errorf("%w: прежняя конфигурация сохранена", ErrShortcutConflict)

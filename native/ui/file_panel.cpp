@@ -1,5 +1,6 @@
 #include "file_panel.h"
 #include "file_dialog.h"
+#include "panel_memory.h"
 #include <QCheckBox>
 #include <QDateTime>
 #include <QDir>
@@ -110,6 +111,8 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
             files_->setNameFilters(masks);
         });
         mask->setText(QStringLiteral("*"));
+        // Маска запоминается вместе с флажком скрытых файлов.
+        mask->setProperty("uniedit-remember", true);
         mask->setMaximumWidth(22 * column(this));
         // Маска и флажок скрытых файлов занимают одну строку, как в макетах 1 и 2.
         const int row = body()->rowCount() - 1;
@@ -205,6 +208,9 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
     // Каталог сеанса мог быть удалён после прошлого выбора; тогда панель открывается в домашнем
     // каталоге. Иначе корень оставался бы пустым при несуществующем пути в поле «Каталог»,
     // и Enter вместо выбора файла каждый раз повторял бы переход в этот каталог.
+    // Каталог прошлого запуска берётся из запомненных значений панелей профиля.
+    if (lastDirectory.isEmpty())
+        lastDirectory = rememberedValue(QStringLiteral("file-panel"), QStringLiteral("directory")).toString();
     if (lastDirectory.isEmpty() || !go(lastDirectory))
         go(QDir::homePath());
     // Ошибка начального каталога остаётся в строке 2 поверх каталога сеанса.
@@ -444,6 +450,8 @@ void FilePanel::refuse(const QString &text) {
 void FilePanel::finish(QStringList paths) {
     selected_ = std::move(paths);
     lastDirectory = root_;
+    // Каталог сохраняется в профиле, чтобы следующий запуск открыл панель в нём же.
+    rememberValue(QStringLiteral("file-panel"), QStringLiteral("directory"), root_);
     accept();
 }
 

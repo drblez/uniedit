@@ -1,3 +1,4 @@
+#include "panel_memory.h"
 #include "search_dialog.h"
 #include "search_transfer.h"
 #include <QApplication>
@@ -31,6 +32,8 @@ QLabel *line2(QWidget *dialog) { return dialog->findChild<QLabel *>(QStringLiter
 class SearchDialogTests final : public QObject {
     Q_OBJECT
   private slots:
+    /** Запомненные значения панелей общие для процесса: каждый тест начинает с умолчаний. */
+    void init() { uniedit::loadPanelMemory({}); }
     /** Буфер/диск видны; >256 КиБ Unicode передаются порциями после допуска. */
     void admittedQueryHasNoTransportCutoff() {
         QWidget owner;
