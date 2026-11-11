@@ -210,6 +210,8 @@ class MainWindow final : public QMainWindow {
     QAction *action(QMenu *menu, uint64_t id, const QString &title, const QKeySequence &key);
 /** active возвращает native handle текущей вкладки либо ноль. */
     ue_handle active() const;
+/** contextHelp показывает справку по виджету в фокусе с текущими сочетаниями меню. */
+    void contextHelp();
 /** refresh обновляет status/actions/ruler активной вкладки без чтения документа. */
     void refresh();
     /** Создаёт подменю JSON и JSON Lines; все операции идут в общий Go dispatcher.

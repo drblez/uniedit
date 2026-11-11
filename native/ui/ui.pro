@@ -84,3 +84,6 @@ SOURCES += $$PWD/ispf_panel.cpp
 
 HEADERS += $$PWD/file_panel.h
 SOURCES += $$PWD/file_panel.cpp
+
+HEADERS += $$PWD/help.h
+SOURCES += $$PWD/help.cpp

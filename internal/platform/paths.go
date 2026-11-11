@@ -8,7 +8,9 @@ import (
 
 // StatePaths содержит нормализованные различные State и Cache каталоги
 // для платформы. Фактическое размещение derived файлов выбирает coordinator.
-type StatePaths struct{ State, Cache string }
+// Logs — каталог журнала редактора вне State: State создаётся worker с private
+// правами, и каталог журнала внутри него, созданный раньше, ломал эту проверку.
+type StatePaths struct{ State, Cache, Logs string }
 
 // DefaultPaths получает окружение явно; Getwd/проверки диска здесь не выполняются.
 func DefaultPaths(system, home, localAppData, xdgState, xdgCache string) (StatePaths, error) {
@@ -21,11 +23,11 @@ func DefaultPaths(system, home, localAppData, xdgState, xdgCache string) (StateP
 		if xdgCache == "" {
 			xdgCache = filepath.Join(home, ".cache")
 		}
-		paths = StatePaths{filepath.Join(xdgState, "uniedit"), filepath.Join(xdgCache, "uniedit")}
+		paths = StatePaths{filepath.Join(xdgState, "uniedit"), filepath.Join(xdgCache, "uniedit"), filepath.Join(xdgState, "uniedit-logs")}
 	case "darwin":
-		paths = StatePaths{filepath.Join(home, "Library", "Application Support", "UniEdit"), filepath.Join(home, "Library", "Caches", "UniEdit")}
+		paths = StatePaths{filepath.Join(home, "Library", "Application Support", "UniEdit"), filepath.Join(home, "Library", "Caches", "UniEdit"), filepath.Join(home, "Library", "Logs", "UniEdit")}
 	case "windows":
-		paths = StatePaths{filepath.Join(localAppData, "UniEdit", "state"), filepath.Join(localAppData, "UniEdit", "cache")}
+		paths = StatePaths{filepath.Join(localAppData, "UniEdit", "state"), filepath.Join(localAppData, "UniEdit", "cache"), filepath.Join(localAppData, "UniEdit", "logs")}
 	default:
 		return StatePaths{}, ErrInvalid
 	}
@@ -37,7 +39,11 @@ func DefaultPaths(system, home, localAppData, xdgState, xdgCache string) (StateP
 	if err != nil || state == cache {
 		return StatePaths{}, ErrInvalid
 	}
-	return StatePaths{state, cache}, nil
+	logs, err := source.NormalizePath("", paths.Logs)
+	if err != nil {
+		return StatePaths{}, ErrInvalid
+	}
+	return StatePaths{state, cache, logs}, nil
 }
 
 // objectFilename формирует закрытое имя из kind/ID/generation без пользовательских компонентов пути.

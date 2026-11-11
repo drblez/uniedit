@@ -14,6 +14,7 @@
 #include "bridge_internal.h"
 #include "dialogs.h"
 #include "file_dialog.h"
+#include "help.h"
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
@@ -148,6 +149,13 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     action(browseMenu, UE_ACTION_BUILD_INDEX, QStringLiteral("Построить индекс"), QKeySequence());
     actions_.at(UE_ACTION_FOLLOW)->setCheckable(true);
     actions_.at(UE_ACTION_AUTOSCROLL)->setCheckable(true);
+    // Справка выполняется без Go: в actions_ не входит и профилем не переназначается.
+    auto *helpMenu = menuBar()->addMenu(QStringLiteral("Справка"));
+    auto *help = helpMenu->addAction(QStringLiteral("Справка по текущему месту"));
+    help->setObjectName(QStringLiteral("action-help"));
+    help->setShortcut(QKeySequence(Qt::Key_F1));
+    connect(help, &QAction::triggered, this, [this] { contextHelp(); });
+    installHelpKey(this, [this] { contextHelp(); });
     format_ = new QLabel(this);
     format_->setObjectName(QStringLiteral("document-format"));
     position_ = new QLabel(this);
@@ -266,6 +274,22 @@ ue_status MainWindow::send(uint64_t id, ue_handle handle, uint64_t argument) noe
     if (status != UE_OK && status != UE_BUSY)
         QApplication::beep();
     return status;
+}
+void MainWindow::contextHelp() {
+    const auto topic = helpTopic(QApplication::focusWidget());
+    QString mode;
+    const auto found = views_.find(active());
+    if (found != views_.end()) {
+        mode = found->second.mode;
+        if (found->second.readOnly && mode != QStringLiteral("Просмотр"))
+            mode += QStringLiteral(", только чтение");
+    }
+    const auto shortcut = [this](uint64_t id) {
+        const auto entry = actions_.find(id);
+        return entry == actions_.end() ? QString() : entry->second->shortcut().toString(QKeySequence::NativeText);
+    };
+    auto *parent = QApplication::activeWindow();
+    showHelp(parent ? parent : this, topic, helpText(topic, shortcut, mode));
 }
 ue_status MainWindow::openDialog() { return files_->open(); }
 ue_status MainWindow::openPathDone(uint64_t token) { return files_->acknowledge(token); }

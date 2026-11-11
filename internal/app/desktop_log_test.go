@@ -1,0 +1,27 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestDesktopLogErrorMasksPathsAndSearchPattern проверяет FR-058: в журнал не
+// попадают пути и образец поиска из текста ошибки.
+func TestDesktopLogErrorMasksPathsAndSearchPattern(t *testing.T) {
+	for _, path := range []string{`C:\Users\user\secret.txt`, `\\server\share\a.log`, `/home/user/secret.txt`} {
+		text := desktopLogError(fmt.Errorf("открытие %s: %w", path, ErrInvalid))
+		if strings.Contains(text, "secret") || strings.Contains(text, "share") || !strings.Contains(text, "<путь>") {
+			t.Fatal(text)
+		}
+	}
+	_, err := regexp.Compile(`tajnoe(`)
+	if text := desktopLogError(errors.Join(ErrInvalid, err)); strings.Contains(text, "tajnoe") || !strings.HasPrefix(text, "регулярное выражение: ") {
+		t.Fatal(text)
+	}
+	if desktopLogError(nil) != "" {
+		t.Fatal("nil")
+	}
+}

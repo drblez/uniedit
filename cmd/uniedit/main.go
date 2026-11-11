@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"git.drblez.ru/drblez/uniedit/internal/app"
+	"git.drblez.ru/drblez/uniedit/internal/platform"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
 )
 
@@ -63,6 +64,10 @@ func runUI(options app.StartupOptions) (result error) {
 		workerName += ".exe"
 	}
 	desktop := app.DesktopOptions{Startup: options, BasePath: base, WorkerExecutable: filepath.Join(filepath.Dir(executable), workerName), MemoryLimitBytes: options.MemoryLimitBytes}
+	// Журнал редактора лежит в каталоге журналов ОС; без каталога журнал не ведётся.
+	if paths, err := platform.DefaultPaths(runtime.GOOS, os.Getenv("HOME"), os.Getenv("LOCALAPPDATA"), os.Getenv("XDG_STATE_HOME"), os.Getenv("XDG_CACHE_HOME")); err == nil {
+		desktop.LogPath = paths.Logs
+	}
 	if _, err := qt.QueryABI(); err != nil {
 		return err
 	}

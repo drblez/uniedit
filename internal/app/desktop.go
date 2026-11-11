@@ -30,6 +30,8 @@ type DesktopOptions struct {
 	BasePath, WorkerExecutable string
 	// StatePath задаёт изолированное служебное хранилище; пустое значение выбирает каталог ОС.
 	StatePath string
+	// LogPath — каталог журнала редактора uniedit.log; пустое значение отключает журнал.
+	LogPath string
 	// IndexingPolicy допускает автоматический фон лишь после пяти реальных A/B пар;
 	// nil отключает автоматическое построение, явный --index остаётся отдельным запросом.
 	IndexingPolicy *source.IndexPolicy
@@ -725,6 +727,17 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	if err != nil {
 		return err
 	}
+	logger, closeLog := openDesktopLog(options.LogPath)
+	defer closeLog()
+	logger.Info("запуск", "files", len(options.Startup.Paths), "browse", options.Startup.Browse, "read_only", options.Startup.ReadOnly,
+		"memory_limit", budget.MemoryLimitBytes)
+	defer func() {
+		if failure != nil {
+			logger.Error("завершение", "error", desktopLogError(failure))
+		} else {
+			logger.Info("завершение")
+		}
+	}()
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Завершающие шаги (worker.Detached), ожидание ACK и drain закрытия не имеют
@@ -849,6 +862,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	// закрытии; closeAsked не повторяет запрос, пока ожидание не прекратится.
 	var closeQuestion uint64
 	closeAsked, closeWithdrawn := false, false
+	// workerStates — последние записанные в журнал снимки workers.
+	var workerStates []worker.SupervisorSnapshot
+	lastWorkerLog := time.Now()
 	var stopped <-chan error = finished
 	contextDone := ctx.Done()
 	budgetUpdates := options.BudgetUpdates
@@ -860,6 +876,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 		case progress := <-owner.progress:
 			observe(progress)
 		case styled := <-owner.styleResults:
+			logger.Debug("подсветка", "kind", styled.kind, "document", styled.binding.DocumentID)
 			if len(controls) < qt.QueueCapacity {
 				copy := styled
 				controls = append(controls, desktopJob{action: desktopStyleStatus, style: &copy})
@@ -880,10 +897,16 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				searches.mu.Unlock()
 			}
 			observe(value)
+			if searched.failure != nil {
+				logger.Warn("поиск", "result_set", searched.id, "status", string(searched.status), "error", desktopLogError(searched.failure))
+			}
 			if searched.failure != nil && !errors.Is(searched.failure, context.Canceled) {
 				notice = desktopNotice(searched.failure)
 			}
 		case exported := <-owner.exportResults:
+			if exported.failure != nil {
+				logger.Warn("экспорт", "result_set", exported.id, "error", desktopLogError(exported.failure))
+			}
 			observe(DesktopEvent{Kind: "ExportFinished", ResultSetID: exported.id})
 			if exported.fallback != nil {
 				if len(controls) < qt.QueueCapacity {
@@ -963,10 +986,16 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			if failedCount != 0 {
 				notice = fmt.Sprintf("Вкладок: %d. Ошибок: %d. %s", openedCount, failedCount, lastFailure)
 			}
+			// Журнал после присвоения Kind: исход задания записывается вместе с ошибкой.
+			desktopLogResult(logger, result)
 			if result.event.Kind != "Initialized" {
 				observe(result.event)
 			}
 		case <-ticker.C:
+			if time.Since(lastWorkerLog) >= 250*time.Millisecond {
+				workerStates = desktopLogWorkers(logger, pool, workerStates)
+				lastWorkerLog = time.Now()
+			}
 			if overdue := desktopOverdue(pool); overdue != overdueShown {
 				overdueShown = overdue
 				if overdue {
@@ -986,6 +1015,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				for i := 0; i < qt.QueueCapacity; i++ {
 					event, ok, err := native.Poll()
 					if err != nil {
+						logger.Error("транспорт GUI", "error", desktopLogError(err))
 						failure = errors.Join(failure, err)
 						transportFailed = true
 						closing = true
@@ -1078,6 +1108,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						if event.Payload != 0 {
 							_ = qt.FreePayload(event.Payload)
 						}
+						logger.Info("закрытие: ответ на запрос", "abort", event.Arg1 == 1)
 						if event.Arg1 == 1 {
 							stopApp()
 						}
@@ -1140,9 +1171,13 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						continue
 					}
 					var snapshot *qt.ViewSnapshot
+					if event.Kind == qt.ActionEvent {
+						logger.Debug("действие", "action", event.Arg0, "arg", event.Arg1, "document", event.DocumentID, "busy", busy, "closing", closing)
+					}
 					if event.Kind == qt.ActionEvent && event.Payload != 0 {
 						value, decodeErr := qt.DecodeViewSnapshot(event)
 						if decodeErr != nil {
+							logger.Error("действие: снимок вида", "action", event.Arg0, "error", desktopLogError(decodeErr))
 							notice = desktopNotice(decodeErr)
 							continue
 						}
@@ -1202,6 +1237,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						// Долгую операцию Esc останавливает целиком, включая правку и
 						// завершающие шаги: по сроку она сама не отменяется (worker.IOPolicy).
 						if stopOperation != nil && desktopOverdue(pool) {
+							logger.Warn("остановка долгой операции", "action", busyAction, "edit", busyFrame)
 							cancelOperation()
 							stopOperation()
 						}
@@ -1235,6 +1271,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					receipt, err := client.Start(qt.Request{Kind: qt.DialogCommand, Arg0: 9}, []byte("Закрытие ожидает завершения долгой операции. Прервать её и закрыть приложение?"))
 					if err == nil {
 						closeQuestion, closeAsked = receipt.ID, true
+						logger.Info("закрытие: запрос прервать долгую операцию")
 					}
 				case !waiting && closeQuestion != 0 && !closeWithdrawn:
 					// Операция завершилась сама: открытый запрос больше не нужен.
@@ -1330,6 +1367,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					var jobStop context.Context
 					jobStop, stopOperation = desktopJobContext(appStop)
 					job.context, cancelOperation = desktopJobContext(worker.WithStop(workCtx, jobStop))
+					if job.action != desktopFollowTick && job.action != desktopIndexTick {
+						logger.Debug("задание начато", "action", job.action, "document", job.document, "edit", job.frame != nil)
+					}
 					jobs <- job
 					busy = true
 					busyFrame = job.frame != nil

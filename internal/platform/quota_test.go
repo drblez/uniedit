@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,6 +56,10 @@ func TestStatePathsAndObjectNames(t *testing.T) {
 	paths, err := DefaultPaths("linux", home, "", "", "")
 	if err != nil || paths.State != filepath.Join(home, ".local", "state", "uniedit") {
 		t.Fatal(paths, err)
+	}
+	// Каталог журнала вне private State: созданный раньше State, он ломал проверку прав.
+	if strings.HasPrefix(paths.Logs, paths.State+string(filepath.Separator)) || paths.Logs == paths.State {
+		t.Fatal("журнал внутри State", paths)
 	}
 	if _, err = DefaultPaths("linux", "relative", "", "relative", ""); err == nil {
 		t.Fatal("относительный корень принят")

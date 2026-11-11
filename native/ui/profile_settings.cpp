@@ -52,7 +52,9 @@ int column(const QWidget *widget) {
 /** Системные сочетания нельзя переназначать действию приложения. */
 bool reserved(const QKeySequence &key) {
   const auto text = key.toString(QKeySequence::PortableText).toLower();
-  return text == QStringLiteral("alt+f4") ||
+  // F1 открывает справку по текущему месту: назначение её действию меню сделало бы
+  // сочетание неоднозначным, и Qt не выполнил бы ни одно из действий.
+  return text == QStringLiteral("f1") || text == QStringLiteral("alt+f4") ||
          text == QStringLiteral("ctrl+alt+del") ||
          text.contains(QStringLiteral("meta+"));
 }
