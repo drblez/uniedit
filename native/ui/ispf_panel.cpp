@@ -1,5 +1,6 @@
 #include "ispf_panel.h"
 #include "terminal_theme.h"
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>
@@ -143,9 +144,8 @@ QPushButton *IspfPanel::key(int key, const QString &label, const char *name, std
     } else if (key == Qt::Key_F4) {
         // F4 не регистрируется как QShortcut: QComboBox не принимает ShortcutOverride для F4,
         // и QShortcut перехватил бы клавишу, которой QComboBox сам открывает список.
-        QObject::connect(button, &QPushButton::clicked, this, [this] {
-            if (auto *combo = qobject_cast<QComboBox *>(focusWidget())) combo->showPopup();
-        });
+        list_ = button;
+        QObject::connect(button, &QPushButton::clicked, this, [this] { showList(); });
     } else {
         new QShortcut(QKeySequence(key), this, button, &QPushButton::click, Qt::WindowShortcut);
     }
@@ -159,6 +159,29 @@ void IspfPanel::keyPressEvent(QKeyEvent *event) {
         enter_->click();
         return;
     }
+    // F4, которую не принял виджет в фокусе (например, поле образца поиска), открывает
+    // список панели: иначе клавиша действовала только при фокусе на самом списке.
+    if (event->key() == Qt::Key_F4 && list_ && list_->isVisible() && list_->isEnabled()) {
+        showList();
+        return;
+    }
     QDialog::keyPressEvent(event);
+}
+void IspfPanel::showList() {
+    // Список в фокусе открывается сам; иначе — первый видимый доступный список панели,
+    // чтобы F4 не оставалась без действия, когда курсор стоит в текстовом поле.
+    auto *combo = qobject_cast<QComboBox *>(focusWidget());
+    if (!combo)
+        for (auto *candidate : findChildren<QComboBox *>())
+            if (candidate->isVisible() && candidate->isEnabled()) {
+                combo = candidate;
+                break;
+            }
+    if (!combo) {
+        QApplication::beep();
+        return;
+    }
+    combo->setFocus(Qt::ShortcutFocusReason);
+    combo->showPopup();
 }
 } // namespace uniedit

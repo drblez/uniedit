@@ -1,7 +1,9 @@
 #include "ispf_panel.h"
 #include "terminal_theme.h"
 #include <QApplication>
+#include <QAbstractItemView>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -181,6 +183,24 @@ class IspfPanelTests final : public QObject {
         QTest::keyClick(box, Qt::Key_Slash, Qt::NoModifier); QVERIFY(!box->isChecked());
         const QFontMetrics metrics(box->font());
         QVERIFY(box->sizeHint().width() >= 2 * metrics.horizontalAdvance(QLatin1Char('M')) + metrics.horizontalAdvance(box->text()));
+    }
+    /** F4 из текстового поля и щелчок по «F4=Список» открывают список панели,
+     * хотя фокус стоит не на нём. */
+    void f4OpensListFromTextField() {
+        uniedit::IspfPanel panel(nullptr, QStringLiteral("Поиск"));
+        auto *text = new QPlainTextEdit(&panel); panel.body()->addWidget(text, 0, 0);
+        auto *combo = new QComboBox(&panel); combo->addItems({QStringLiteral("Текущий"), QStringLiteral("Каталог")});
+        panel.body()->addWidget(combo, 1, 0);
+        auto *list = panel.key(Qt::Key_F4, QStringLiteral("Список"), "key-f4", {});
+        panel.show(); QVERIFY(QTest::qWaitForWindowActive(&panel));
+        text->setFocus();
+        QTest::keyClick(text, Qt::Key_F4);
+        QTRY_VERIFY(combo->view()->isVisible());
+        QCOMPARE(panel.focusWidget(), combo);
+        combo->hidePopup(); QTRY_VERIFY(!combo->view()->isVisible());
+        text->setFocus();
+        list->click();
+        QTRY_VERIFY(combo->view()->isVisible());
     }
 };
 QTEST_MAIN(IspfPanelTests)

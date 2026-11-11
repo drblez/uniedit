@@ -64,6 +64,10 @@ class IspfPanel : public QDialog {
     int keyColumns_ = 0;
     /** Кнопка клавиши Enter; nullptr, пока клавиша не добавлена. */
     QPushButton *enter_ = nullptr;
+    /** Кнопка клавиши F4; nullptr, пока клавиша не добавлена. */
+    QPushButton *list_ = nullptr;
+    /** Открывает список в фокусе либо первый видимый доступный список панели. */
+    void showList();
 };
 } // namespace uniedit
 #endif
