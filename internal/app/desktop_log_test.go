@@ -24,4 +24,12 @@ func TestDesktopLogErrorMasksPathsAndSearchPattern(t *testing.T) {
 	if desktopLogError(nil) != "" {
 		t.Fatal("nil")
 	}
+	panicked := Guard(1, Open, func() error {
+		var values []int
+		_ = values[1]
+		return nil
+	})
+	if text := desktopLogError(panicked); !strings.Contains(text, "index out of range") || !strings.Contains(text, "desktop_log_test.go:") {
+		t.Fatal(text)
+	}
 }

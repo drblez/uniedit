@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"regexp/syntax"
+	"runtime"
 	"sync"
 	"sync/atomic"
 
@@ -111,7 +112,21 @@ func desktopLogError(err error) string {
 	if errors.As(err, &parse) {
 		return "регулярное выражение: " + string(parse.Code)
 	}
-	return desktopLogPaths.ReplaceAllString(err.Error(), "<путь>")
+	text := desktopLogPaths.ReplaceAllString(err.Error(), "<путь>")
+	// Для перехваченной panic в журнал идут стек (функция, файл, строка) и текст
+	// ошибки среды выполнения Go: без них место panic по журналу не установить.
+	// Иная причина panic может содержать данные пользователя и не пишется.
+	var failure *Error
+	if errors.As(err, &failure) && failure.Code == PanicFailure {
+		var fault runtime.Error
+		if errors.As(failure.cause, &fault) {
+			text += "; " + fault.Error()
+		}
+		for _, frame := range failure.Stack {
+			text += fmt.Sprintf("; %s %s:%d", frame.Function, frame.File, frame.Line)
+		}
+	}
+	return text
 }
 
 // desktopLogResult записывает исход задания цикла редактора: вид задания,

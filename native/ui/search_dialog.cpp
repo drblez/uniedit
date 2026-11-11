@@ -103,6 +103,8 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
     grid->addWidget(prompt(this, QStringLiteral("Параметры . . ."), regexp_), row, 0, Qt::AlignTop);
     grid->addLayout(options, row, 1);
     seconds_ = new QSpinBox(this); seconds_->setRange(1, std::numeric_limits<int>::max()); seconds_->setValue(30);
+    // Имя — ключ запоминания: срок regexp сохраняется вместе с флажками панели.
+    seconds_->setObjectName(QStringLiteral("search-seconds"));
     seconds_->setSuffix(QStringLiteral(" с"));
     auto *note = new QLabel(QStringLiteral("срок одного вызова регулярного выражения"), this);
     note->setProperty("ispf", QStringLiteral("text")); note->setTextFormat(Qt::PlainText);
