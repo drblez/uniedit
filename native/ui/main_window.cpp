@@ -70,8 +70,9 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     navigation_ = new BrowseNavigation(center, [this](uint64_t value) {
         return send(UE_ACTION_SEEK, 0, value);
     });
+    // Поле строковых команд не занимает отдельную колонку: оно лежит поверх
+    // колонки номеров активного вида и ставится туда в своём refresh.
     gutter_=new LineCommandGutter(area,sink_,[this]{return lineFrame();});
-    layout->addWidget(gutter_);
     layout->addWidget(tabs_, 1);
     layout->addWidget(navigation_);
     setCentralWidget(center);

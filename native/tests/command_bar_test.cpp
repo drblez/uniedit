@@ -1,6 +1,8 @@
 #include "command_bar.h"
 #include <QApplication>
+#include <QMainWindow>
 #include <QPlainTextEdit>
+#include <QToolBar>
 #include <QtTest/QTest>
 #include <vector>
 
@@ -106,6 +108,31 @@ private slots:
     input->setPlainText(QStringLiteral("new"));
     QTest::keyClick(input, Qt::Key_Up);
     QCOMPARE(input->toPlainText(), QStringLiteral("new"));
+  }
+  /** В панели окна поле показывается целиком и растягивается по ширине: прежний
+   * QWidget::setVisible оставлял его обрезанным полосой панели в 21 точку. */
+  void toolbarShowsWholeStretchedField() {
+    QMainWindow window;
+    auto *toolbar = window.addToolBar(QStringLiteral("Командное поле"));
+    auto *bar = new uniedit::CommandBar(
+        toolbar, [](ue_event) { return UE_OK; }, [] { return ue_request{}; });
+    toolbar->addWidget(bar);
+    toolbar->hide();
+    window.resize(1000, 400);
+    window.show();
+    ue_request toggle{};
+    ue_event reply{};
+    toggle.kind = UE_CMD_COMMAND_TOGGLE;
+    QCOMPARE(bar->execute(toggle, {}, reply), UE_OK);
+    QCOMPARE(reply.arg0, uint64_t(1));
+    auto *input =
+        bar->findChild<QPlainTextEdit *>(QStringLiteral("command-input"));
+    QTRY_VERIFY(input->isVisible());
+    QTRY_VERIFY(toolbar->height() >= bar->sizeHint().height());
+    QTRY_VERIFY(input->width() > 500);
+    QCOMPARE(bar->execute(toggle, {}, reply), UE_OK);
+    QCOMPARE(reply.arg0, uint64_t(0));
+    QVERIFY(toolbar->isHidden());
   }
 };
 QTEST_MAIN(CommandBarTest)

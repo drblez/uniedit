@@ -108,6 +108,32 @@ private slots:
     request.kind = UE_CMD_LINE_CLEAR;
     QCOMPARE(gutter.execute(request, {}, reply), UE_OK);
   }
+  /** Поле ставится поверх колонки номеров вида, а не отдельной колонкой; ввод
+   * начинается с первой клавиши в ячейке. */
+  void fieldsOverlayLineNumberColumn() {
+    QWidget owner;
+    owner.resize(400, 300);
+    uniedit::LineGutterFrame frame;
+    frame.binding.document_id = 21;
+    frame.binding.expected_revision = 1;
+    frame.rows = {{7}, {8}};
+    frame.column = QRect(5, 10, 60, 200);
+    uniedit::LineCommandGutter gutter(
+        &owner, [](ue_event) { return UE_OK; }, [&] { return frame; });
+    ue_request request{};
+    ue_event reply{};
+    request.kind = UE_CMD_LINE_TOGGLE;
+    request.arg0 = 1;
+    QCOMPARE(gutter.execute(request, {}, reply), UE_OK);
+    QTRY_COMPARE(gutter.geometry(), frame.column);
+    auto *table =
+        gutter.findChild<QTableWidget *>(QStringLiteral("line-command-fields"));
+    QVERIFY(table);
+    QTRY_COMPARE(table->rowCount(), 2);
+    QVERIFY(table->editTriggers() & QAbstractItemView::AnyKeyPressed);
+    QCOMPARE(table->item(1, 0)->data(Qt::UserRole).toULongLong(), qulonglong(8));
+    QCOMPARE(table->item(1, 0)->text(), QString());
+  }
 };
 QTEST_MAIN(LineCommandsTest)
 #include "line_commands_test.moc"

@@ -34,8 +34,16 @@ CommandBar::CommandBar(QWidget *parent, NativeEventSink sink,
   retry_.setInterval(25);
   QObject::connect(&retry_, &QTimer::timeout, this, [this] { flush(); });
   retry_.start();
-  hide();
+  // Поле растягивается на всю ширину панели, а не остаётся по sizeHint.
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  // Внутри QToolBar видимостью управляет панель: QWidget::setVisible у виджета
+  // панели не пересчитывает её раскладку, и поле оставалось обрезанным полосой
+  // высотой в 21 точку и шириной в 46.
+  if (!qobject_cast<QToolBar *>(parent))
+    hide();
 }
+/** host возвращает панель, в которую вложено поле, либо nullptr. */
+QToolBar *CommandBar::host() const { return qobject_cast<QToolBar *>(parentWidget()); }
 void CommandBar::flush() {
   if (pending_ && sink_(staged_) == UE_OK)
     pending_ = false;
@@ -162,13 +170,12 @@ ue_status CommandBar::execute(const ue_request &request,
   if (request.kind == UE_CMD_COMMAND_TOGGLE) {
     if (request.arg0 > 2 || request.arg1 || !payload.isEmpty())
       return UE_INVALID;
-    const bool show = request.arg0 == 0 ? isHidden() : request.arg0 == 1;
-    if (auto *toolbar = qobject_cast<QToolBar *>(parentWidget()))
-      toolbar->setVisible(show);
-    setVisible(show);
-    if (!isHidden())
+    QWidget *shown = host() ? static_cast<QWidget *>(host()) : this;
+    const bool show = request.arg0 == 0 ? shown->isHidden() : request.arg0 == 1;
+    shown->setVisible(show);
+    if (!shown->isHidden())
       input_->setFocus(Qt::ShortcutFocusReason);
-    reply.arg0 = !isHidden();
+    reply.arg0 = !shown->isHidden();
     return UE_OK;
   }
   if (request.kind == UE_CMD_COMMAND_CLEAR) {
@@ -187,9 +194,10 @@ ue_status CommandBar::execute(const ue_request &request,
     token_ = upper_ = blocks_ = 0;
     pending_ = granted_ = false;
     staged_ = {};
-    hide();
-    if (auto *toolbar = qobject_cast<QToolBar *>(parentWidget()))
-      toolbar->hide();
+    if (host())
+      host()->hide();
+    else
+      hide();
     return UE_OK;
   }
   if (!token_ || request.arg0 != token_)

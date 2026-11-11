@@ -20,11 +20,22 @@ LineGutterFrame MainWindow::lineFrame() const {
   frame.binding.document_id = tab.document;
   frame.binding.expected_revision = tab.revision;
   frame.binding.window_generation = tab.generation;
+  // Колонка номеров вида в координатах родителя поля: строковые команды
+  // набираются прямо поверх номера строки, как в префиксной области ISPF.
+  const auto column = [this](QWidget *viewport, int width) {
+    const auto origin = viewport->mapTo(gutter_->parentWidget(), QPoint(0, 0));
+    return QRect(origin, QSize(width, viewport->height()));
+  };
   if (auto *editor = qobject_cast<ScintillaEditBase *>(widget)) {
     const auto first = editor->send(SCI_GETFIRSTVISIBLELINE);
     frame.height = std::max(1, int(editor->send(SCI_TEXTHEIGHT, 0)));
-    frame.top = editor->viewport()->mapToGlobal(QPoint(0, 0)).y() -
-                gutter_->mapToGlobal(QPoint(0, 0)).y();
+    // Метки вида CC, DD или I10 должны помещаться: поле номеров не уже шести знаков.
+    // Функция вызывается только при видимом поле строковых команд.
+    const auto prefix = int(editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "999999"));
+    if (editor->send(SCI_GETMARGINWIDTHN, 0) < prefix)
+      editor->send(SCI_SETMARGINWIDTHN, 0, prefix);
+    frame.column = column(editor->viewport(), int(editor->send(SCI_GETMARGINWIDTHN, 0)));
+    frame.font = editor->font();
     const auto count = editor->viewport()->height() / frame.height + 1;
     const auto lines = editor->send(SCI_GETLINECOUNT);
     for (int row = 0; row < count; ++row) {
@@ -49,8 +60,8 @@ LineGutterFrame MainWindow::lineFrame() const {
     }
   } else if (auto *browse = dynamic_cast<BigFileView *>(widget)) {
     frame.height = std::max(1, browse->fontMetrics().height());
-    frame.top = browse->viewport()->mapToGlobal(QPoint(0, 0)).y() -
-                gutter_->mapToGlobal(QPoint(0, 0)).y();
+    frame.column = column(browse->viewport(), browse->rulerInset());
+    frame.font = browse->font();
     const auto first = size_t(browse->verticalScrollBar()->value());
     const auto count = browse->viewport()->height() / frame.height + 1;
     for (int row = 0;

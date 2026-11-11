@@ -7,6 +7,7 @@
 #include <QTimer>
 #include <QWidget>
 class QLabel;
+class QToolBar;
 namespace uniedit {
 /** Необязательный Command ===> ввод с admitted порционным UTF-8 transfer. */
 class CommandBar final : public QWidget {
@@ -52,6 +53,8 @@ private:
   /** recall/complete меняют только локальный input document. */
   void recall(bool previous);
   void complete();
+  /** host возвращает QToolBar, в который вложено поле, либо nullptr. */
+  QToolBar *host() const;
 };
 } // namespace uniedit
 #endif

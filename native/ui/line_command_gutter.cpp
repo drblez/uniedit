@@ -4,7 +4,9 @@
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QPainter>
 #include <QScopedValueRollback>
+#include <QStyle>
 #include <QSignalBlocker>
 #include <QStringDecoder>
 #include <QStyledItemDelegate>
@@ -38,13 +40,31 @@ public:
     }
     return editor;
   }
+  /** Пустая ячейка показывает номер исходной строки, как префиксная область
+   * ISPF; набранная метка рисуется вместо номера. Модель хранит только метку.
+   * @param painter Рисование; @param option Геометрия; @param index Ячейка. */
+  void paint(QPainter *painter, const QStyleOptionViewItem &option,
+             const QModelIndex &index) const override {
+    const auto line = index.data(Qt::UserRole).toULongLong();
+    if (!index.data(Qt::DisplayRole).toString().isEmpty() || !line) {
+      QStyledItemDelegate::paint(painter, option, index);
+      return;
+    }
+    QStyleOptionViewItem number = option;
+    initStyleOption(&number, index);
+    number.text = QString::number(qulonglong(line));
+    number.displayAlignment = Qt::AlignRight | Qt::AlignVCenter;
+    number.palette.setColor(QPalette::Text,
+                            option.palette.color(QPalette::PlaceholderText));
+    QApplication::style()->drawControl(QStyle::CE_ItemViewItem, &number,
+                                       painter, option.widget);
+  }
 };
 } // namespace
 LineCommandGutter::LineCommandGutter(QWidget *parent, NativeEventSink sink,
                                      std::function<LineGutterFrame()> frame)
     : QWidget(parent), sink_(std::move(sink)), frame_(std::move(frame)) {
   setObjectName(QStringLiteral("line-command-gutter"));
-  setFixedWidth(76);
   layout_ = new QVBoxLayout(this);
   layout_->setContentsMargins(0, 0, 0, 0);
   layout_->setSpacing(0);
@@ -58,6 +78,11 @@ LineCommandGutter::LineCommandGutter(QWidget *parent, NativeEventSink sink,
   table_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   table_->setFrameShape(QFrame::NoFrame);
   table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+  // Метка набирается сразу поверх номера: щелчок и любая клавиша начинают ввод.
+  table_->setEditTriggers(QAbstractItemView::CurrentChanged |
+                          QAbstractItemView::SelectedClicked |
+                          QAbstractItemView::DoubleClicked |
+                          QAbstractItemView::AnyKeyPressed);
   table_->setItemDelegate(new LineFieldDelegate(table_, [this] {
     guarded([&]() -> ue_status {
       submit();
@@ -127,7 +152,12 @@ void LineCommandGutter::refresh() {
         changed = true;
         break;
       }
-  layout_->setContentsMargins(0, std::max(0, frame.top), 0, 0);
+  // Поле лежит поверх колонки номеров активного вида и повторяет её шрифт.
+  if (geometry() != frame.column)
+    setGeometry(frame.column);
+  raise();
+  if (table_->font() != frame.font)
+    table_->setFont(frame.font);
   if (!changed)
     return;
   // FocusOut фиксирует поле старой исходной строки до смены строк viewport.

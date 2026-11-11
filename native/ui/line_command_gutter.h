@@ -1,7 +1,9 @@
 #ifndef UNIEDIT_LINE_COMMAND_GUTTER_H
 #define UNIEDIT_LINE_COMMAND_GUTTER_H
 #include "scintilla_view.h"
+#include <QFont>
 #include <QMap>
+#include <QRect>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -18,10 +20,15 @@ struct LineGutterRow {
 struct LineGutterFrame {
   ue_request binding{};
   std::vector<LineGutterRow> rows;
-  int top = 0, height = 20;
+  /** column — колонка номеров активного вида в координатах родителя поля;
+   * пустая без вида. height — высота строки, font — шрифт номеров вида. */
+  QRect column;
+  int height = 20;
+  QFont font;
 };
-/** Поле слева от source numbers: primary marks session, отдельный admitted
- * batch. */
+/** Префиксная область ISPF поверх колонки номеров строк: пока метки нет, в
+ * ячейке виден номер строки, набранная метка его заменяет. Primary marks
+ * session, отдельный admitted batch. */
 class LineCommandGutter final : public QWidget {
 public:
   /** Создаёт поле без чтения документа.
@@ -45,7 +52,7 @@ protected:
 private:
   /** table_ — ограниченный текущим viewport редактор primary marks. */
   QTableWidget *table_;
-  /** layout_ задаёт геометрию поля относительно viewport. */
+  /** layout_ растягивает таблицу на всю колонку номеров. */
   QVBoxLayout *layout_;
 
   /** Первичные marks принадлежат session input, не текстовому root/history. */

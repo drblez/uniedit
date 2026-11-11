@@ -144,7 +144,8 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("Показать или скрыть командную строку - %1.").arg(key(UE_ACTION_COMMAND));
         break;
     case HelpTopic::LineCommands:
-        lines << QStringLiteral("Метка вводится в поле перед номером строки; Enter выполняет весь набор.")
+        lines << QStringLiteral("Метка набирается прямо в поле номера строки и заменяет номер;")
+              << QStringLiteral("Enter выполняет весь набор. Пустое поле снова показывает номер.")
               << QString()
               << QStringLiteral("I, In        вставить n пустых строк после строки")
               << QStringLiteral("D, Dn        удалить n строк")
