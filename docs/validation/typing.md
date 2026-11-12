@@ -118,3 +118,16 @@ Installer SHA-256: `cd115db804efde21a19c9bf43931748b9cdccad2e58c24294722e7aeca0a
 с испытанным installer. Asset: `UniEdit-0.1.0-preview.2-windows-amd64-setup.exe`,
 21 977 018 байт. Повторное скачивание опубликованных assets подтвердило тот же
 SHA-256 установщика и checksum-файла. Preview.1 не изменялся.
+
+## Геометрия текста preview.3
+
+В ISPF Enhanced колонка строковых команд расширяла margin Scintilla до 54 px,
+а ACK каждого ввода сбрасывал его до 18 px. Получался сдвиг текста на 36 px.
+Теперь одна функция учитывает резерв колонки и естественную ширину номера.
+
+[Windows CI 43286246474](https://github.com/drblez/uniedit/actions/runs/43286246474),
+commit `41263a6`: все шесть профилей windows11/Fusion × 100/125/150% — PASS.
+Проверяются координаты viewport/text/XOffset и обе границы raster статической
+строки при перерисовке во время русского ввода. Физическая Windows 11 владельца
+отдельно не проверена. Общий CI этого run — FAIL: восстановление layout и путь
+Windows test executable; installer не опубликован.
