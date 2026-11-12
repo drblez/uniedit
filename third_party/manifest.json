@@ -11,7 +11,16 @@
       },
       "source_prefix": "scintilla",
       "license": "LicenseRef-Scintilla",
-      "verification": "HTTPS официального выпуска, версия внутри архива"
+      "verification": "HTTPS официального выпуска, версия внутри архива",
+      "local_patches": [
+        {
+          "file": "third_party/patches/scintilla-qt-event-modifiers.diff",
+          "sha256": "e764ca6111b483fc31d026cbedbf0b014e261bb368faad7e30eb0c7e338fb0c9",
+          "source_file": "qt/ScintillaEditBase/ScintillaEditBase.cpp",
+          "original_source_sha256": "d756f205f5861540678bc77bc73b8b10168b91da6f65c96df2781a51e414ce8f",
+          "reason": "Отложенные клавиши используют собственные модификаторы, а не состояние последующего Ctrl/Shift; не теряют текст и не превращают Backspace в Ctrl+Backspace."
+        }
+      ]
     },
     {
       "name": "lexilla",

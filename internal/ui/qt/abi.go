@@ -76,6 +76,7 @@ const (
 	ShowViewCommand = C.UE_CMD_SHOW_VIEW
 	// SetInputCommand задаёт допуск native ввода без изменения логического root,
 	// завершает барьер действия и обновляет разрешение платформенного IME.
+	// Отложенные клавиши сохраняют модификаторы исходного события.
 	SetInputCommand = C.UE_CMD_SET_INPUT
 	// ResolveEditCommand — заканчивает отклонённое native proposal и требует восстановления проекции.
 	ResolveEditCommand = C.UE_CMD_RESOLVE_EDIT

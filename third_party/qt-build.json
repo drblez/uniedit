@@ -62,7 +62,7 @@
       }
     ]
   },
-  "manifest_sha256": "f0706d5ceda5371b75f0eda0a2559ff32827f0de8dae8bd4fda0e7cd783726e6",
+  "manifest_sha256": "b324109299c66cadf6a22ea3a661109d7233889a1a5063a0a2e3af8bcd913e71",
   "compiler": "g++ (GCC) 16.2.1 20260810",
   "cmake_version": "4.4.5",
   "test": {

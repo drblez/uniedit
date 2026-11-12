@@ -122,10 +122,17 @@ def prepare(component: dict, source: Path, destination: Path, records: dict, pat
         records: Обновляемый provenance отчёт.
         patch: Необязательное описание исправлений/адаптации контекста.
     Returns:
-        None; несоответствие состава/hash/patch вызывает исключение."""
+        Словарь подтверждённого происхождения; несоответствие состава/hash/patch
+        вызывает исключение."""
     key = component["name"]
     previous = records.get(key)
     expected = {"archive_sha256": component["archive"]["sha256"]}
+    local_patches = component.get("local_patches", [])
+    for local in local_patches:
+        if sha256(ROOT / local["file"]) != local["sha256"]:
+            raise ValueError("Изменено локальное исправление зависимости")
+    if local_patches:
+        expected["local_patches_sha256"] = hashlib.sha256(json.dumps(local_patches, sort_keys=True).encode()).hexdigest()
     if patch:
         expected["patch_sha256"] = patch["archive"]["sha256"]
         expected["context_sha256"] = hashlib.sha256(json.dumps(patch.get("context_adjustments", {}), sort_keys=True).encode()).hexdigest()
@@ -152,6 +159,11 @@ def prepare(component: dict, source: Path, destination: Path, records: dict, pat
             if not version or version[1] != component["version"]:
                 raise ValueError("Версия Qt внутри архива не совпадает")
         applied = []
+        for local in local_patches:
+            if sha256(extracted / local["source_file"]) != local["original_source_sha256"]:
+                raise ValueError("Исходник не соответствует локальному исправлению")
+            _apply_git_patch((ROOT / local["file"]).read_bytes(), extracted)
+            applied.append({"file": local["file"], "sha256": local["sha256"]})
         if patch:
             patch_archive = CACHE / patch["archive"]["filename"]
             if sha256(patch_archive) != patch["archive"]["sha256"]:

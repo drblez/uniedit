@@ -207,6 +207,40 @@ func TestDesktopContinuousTypingPaint(t *testing.T) {
 	}
 }
 
+// TestDesktopCopyRightBackspace сохраняет порядок копирования, снятия Ctrl+A
+// стрелкой и удаления: следующий Ctrl+A/C не должен менять предыдущие клавиши.
+func TestDesktopCopyRightBackspace(t *testing.T) {
+	base := localDesktopDir(t)
+	h := startTypingNew(t, base)
+	text := strings.Repeat("ТекстёЯюаб", 10)
+	if !commitIME(h.handle(), text) {
+		t.Fatal("IME")
+	}
+	h.wait("Edited")
+	h.action(qt.SelectAllAction, "Action")
+	if !shortcut(h.handle(), 'C') || !navigationKey(h.handle(), 0x01000014, 0) ||
+		!navigationKey(h.handle(), 0x01000003, 0) || !shortcut(h.handle(), 'A') || !shortcut(h.handle(), 'C') {
+		t.Fatal("copy/right/backspace/copy")
+	}
+	// Сохранение стоит за клавишами в той же очереди; файл проверяет root Go.
+	path := filepath.Join(base, "backspace.txt")
+	if !triggerAction(qt.SaveAsAction) {
+		t.Fatal("Save As")
+	}
+	h.answer(1, path)
+	for {
+		if e := h.wait("Action"); e.Action == qt.SaveAsAction {
+			break
+		}
+	}
+	got, err := os.ReadFile(path)
+	want := string([]rune(text)[:99])
+	if err != nil || string(got) != want {
+		t.Fatalf("Backspace: bytes=%d want=%d err=%v", len(got), len(want), err)
+	}
+	h.stop()
+}
+
 // TestDesktopShutdownDuringSaveAsPrompt завершает ожидание UI, сохраняя dirty
 // root через graceful State drain; следующий запуск восстанавливает введённое.
 func TestDesktopShutdownDuringSaveAsPrompt(t *testing.T) {

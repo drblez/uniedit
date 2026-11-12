@@ -1,0 +1,27 @@
+--- a/qt/ScintillaEditBase/ScintillaEditBase.cpp
++++ b/qt/ScintillaEditBase/ScintillaEditBase.cpp
+@@ -208,9 +208,10 @@
+ 
+ void ScintillaEditBase::keyPressEvent(QKeyEvent *event)
+ {
++	// Replay uses the modifiers captured with this event, not a later key.
+ 	// All keystrokes containing the meta modifier are
+ 	// assumed to be shortcuts not handled by scintilla.
+-	if (QApplication::keyboardModifiers() & Qt::MetaModifier) {
++	if (event->modifiers() & Qt::MetaModifier) {
+ 		QAbstractScrollArea::keyPressEvent(event);
+ 		emit keyPressed(event);
+ 		return;
+@@ -243,9 +244,9 @@
+ 		default:                    key = event->key(); break;
+ 	}
+ 
+-	const bool shift = QApplication::keyboardModifiers() & Qt::ShiftModifier;
+-	const bool ctrl  = QApplication::keyboardModifiers() & Qt::ControlModifier;
+-	const bool alt   = QApplication::keyboardModifiers() & Qt::AltModifier;
++	const bool shift = event->modifiers() & Qt::ShiftModifier;
++	const bool ctrl  = event->modifiers() & Qt::ControlModifier;
++	const bool alt   = event->modifiers() & Qt::AltModifier;
+ 
+ 	bool consumed = false;
+ 	const bool added = sqt->KeyDownWithModifiers(static_cast<Keys>(key),

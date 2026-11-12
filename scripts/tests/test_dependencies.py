@@ -6,6 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 import subprocess
+import tarfile
+from unittest.mock import patch
 
 # Имя prepare-deps содержит дефис; загружаем модуль непосредственно по пути.
 SPEC = importlib.util.spec_from_file_location("prepare_deps", Path(__file__).parents[1] / "prepare-deps.py")
@@ -44,6 +46,35 @@ class DependencyHashTests(unittest.TestCase):
             DEPENDENCIES._apply_git_patch(data, source)
             self.assertEqual((source / "code.cpp").read_bytes(), b"// context\nnew\n")
             self.assertEqual((root / "code.cpp").read_bytes(), b"outer\n")
+
+    def test_local_patch_checks_source_patch_and_reused_tree(self):
+        """Локальное исправление применяется точно; изменение patch/source не принимается."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            source.mkdir()
+            (source / "code.cpp").write_bytes(b"old\n")
+            archive = root / "source.tar"
+            with tarfile.open(archive, "w") as bundle:
+                bundle.add(source, arcname="source")
+            diff = root / "fix.diff"
+            diff.write_bytes(b"--- a/code.cpp\n+++ b/code.cpp\n@@ -1 +1 @@\n-old\n+new\n")
+            local = {"file": "fix.diff", "sha256": DEPENDENCIES.sha256(diff),
+                     "source_file": "code.cpp", "original_source_sha256": hashlib.sha256(b"old\n").hexdigest()}
+            component = {"name": "fixture", "archive": {"sha256": DEPENDENCIES.sha256(archive)},
+                         "source_prefix": "source", "local_patches": [local]}
+            destination = root / "prepared"
+            with patch.object(DEPENDENCIES, "ROOT", root):
+                record = DEPENDENCIES.prepare(component, archive, destination, {}, None)
+                self.assertEqual((destination / "code.cpp").read_bytes(), b"new\n")
+                self.assertEqual(record["patches"], [{"file": "fix.diff", "sha256": local["sha256"]}])
+                self.assertEqual(DEPENDENCIES.prepare(component, archive, destination, {"fixture": record}, None), record)
+                local["original_source_sha256"] = "0" * 64
+                with self.assertRaisesRegex(ValueError, "Исходник не соответствует"):
+                    DEPENDENCIES.prepare(component, archive, root / "rejected", {}, None)
+                diff.write_bytes(b"modified\n")
+                with self.assertRaisesRegex(ValueError, "Изменено локальное исправление"):
+                    DEPENDENCIES.prepare(component, archive, destination, {"fixture": record}, None)
 
 
 if __name__ == "__main__":

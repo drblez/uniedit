@@ -71,6 +71,7 @@ class _WindowsInput:
         self.window = 0
         self.prior_layout = None
         self.clipboard_length = None
+        self.foreground_owned = None
 
     def find(self) -> int:
         """Возвращает видимое главное HWND данного pid либо 0 до его создания."""
@@ -156,6 +157,7 @@ class _WindowsInput:
         """Проверяет настоящий Ctrl+A/C и CF_UNICODETEXT, не читая модель Go."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            self.foreground_owned = self.user.GetForegroundWindow() == self.window
             if self.user.OpenClipboard(None):
                 try:
                     self.user.EmptyClipboard()
@@ -166,6 +168,7 @@ class _WindowsInput:
         self.press(0x41, True)
         self.press(0x43, True)
         while time.monotonic() < deadline:
+            self.foreground_owned = self.user.GetForegroundWindow() == self.window
             if self.user.OpenClipboard(None):
                 try:
                     handle = self.user.GetClipboardData(13)
@@ -244,6 +247,7 @@ def check_typing(binary: Path, reports: Path) -> bool:
                 driver.text(character)
             if not driver.copied(value):
                 raise ValueError("Непрерывный ввод потерял/изменил символы")
+            report.update(unicode_input="PASS", unicode_characters=len(value))
             driver.press(8)
             layout = driver.russian_layout()
             value = "ТекстёЯюаб" * 10
@@ -253,6 +257,7 @@ def check_typing(binary: Path, reports: Path) -> bool:
                 driver.layout_character(character, layout)
             if not driver.copied(value):
                 raise ValueError("Ввод/Ctrl+A/C в русской раскладке изменил текст")
+            report.update(russian_input="PASS", russian_layout="00000419/PASS", layout_characters=len(value))
             driver.press(0x27)  # Снять Ctrl+A и поставить caret в конец.
             driver.press(8)
             if not driver.copied(value[:-1]):
@@ -278,7 +283,7 @@ def check_typing(binary: Path, reports: Path) -> bool:
         report["reason"] = str(exc)
         if driver is not None:
             report["clipboard_length"] = driver.clipboard_length
-            report["foreground_owned"] = driver.user.GetForegroundWindow() == driver.window
+            report["foreground_owned"] = driver.foreground_owned
     finally:
         if process is not None and process.poll() is None:
             subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=20)
