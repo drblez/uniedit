@@ -42,8 +42,15 @@ build/bin/uniedit --read-only -- файл.txt
 build/bin/uniedit --browse -- журнал.log
 ```
 
-На Windows используется один MinGW-w64 13.1/Qt/CGO kit, `--emit-env powershell`
-и `. .\build\env.ps1`; на macOS — Qt/Clang. Глобальные настройки Go не меняются.
+На Windows используется согласованный MinGW-w64/Qt/CGO kit, `--emit-env powershell`
+и `. .\build\env.ps1`; на macOS — Qt/Clang. Прежний Windows SDK закрепляет GCC
+13.1.0; SDK с GCC 15.1.0 явно задаёт `windows_gcc_version` в своём inventory.
+`UNIEDIT_QT_SDK` выбирает отдельный inventory с теми же проверками хешей и patches.
+Локальный [Windows-комплект под Wine](docs/validation/windows-wine.md) запускается
+через `python3 scripts/wine.py`. Глобальные настройки Go не меняются.
+Для автоматической сборки и проверки на Windows настроен
+[GitHub Actions](docs/validation/github-actions.md); готовые `.exe` и DLL
+доступны в артефактах запуска.
 `--index` явно запрашивает необязательный индекс; обычное открытие его не требует.
 
 ## Проверки и поставка

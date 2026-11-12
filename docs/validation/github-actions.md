@@ -1,0 +1,58 @@
+# Windows-сборка на GitHub Actions
+
+[Workflow Windows build and tests](https://github.com/drblez/uniedit/actions/workflows/windows.yml)
+использует стандартный GitHub-hosted runner `windows-2025` amd64. Это нативная
+Windows-среда, поэтому проверки DACL/ADS/ReplaceFileW выполняются вне Wine.
+
+Запуски происходят при push в `codex/001-uniedit-editor`, `main`, `master`,
+при pull request и вручную через **Actions → Windows build and tests → Run workflow**.
+Изменения только Markdown/документации не запускают автоматическую сборку.
+Новый запуск той же ветки отменяет предыдущий незавершённый.
+
+## Что выполняется
+
+1. Устанавливаются Go 1.27.3 и Python 3.14.0.
+2. `scripts/setup-windows.py` загружает Qt 6.12.0, MinGW GCC 15.1.0,
+   CMake, Ninja и pkgconf. Архивы закреплены URL/SHA-256 в
+   `third_party/windows-toolchain.json`; хеш проверяется и после восстановления кэша.
+3. Исходные зависимости проверяются по `third_party/manifest.json`.
+   Core5Compat собирается с обязательными исправлениями. Создаётся отдельный
+   Windows inventory; Linux inventory не заменяется.
+4. `scripts/build.py` собирает оба приложения и раскладывает Qt/MinGW DLL/plugins.
+5. `scripts/test-windows-ci.py` проверяет runtime без DLL SDK в PATH и IPC Hello
+   трёх ролей worker. Затем независимо выполняются `go test ./...`,
+   `go test -race ./...` и `go vet ./...`. Тестовый кэш отключён через `-count=1`.
+6. Сохраняются бинарные файлы с лицензиями и фактическими отчётами тестов.
+
+Go-тесты включают шесть Windows-сценариев сохранения/экспорта, которые отказали
+под Wine. Ошибки не игнорируются и не переводятся в успешный статус.
+Запуск CI не объявляет выполненным полный quality gate `scripts/check.py`:
+отдельные Qt integration suites, fuzzing и sanitizer-профили остаются за его рамками.
+
+Внутри runner после подготовки SDK те же действия можно выполнить вручную:
+
+```powershell
+python scripts/setup-windows.py --output build/ci/windows --github-env
+# В GitHub Actions окружение из GITHUB_ENV применяется к следующему шагу.
+python scripts/build.py --output build/ci/windows/product --jobs 2 --emit-env powershell
+. ./build/ci/windows/product/env.ps1
+python scripts/test-windows-ci.py --build build/ci/windows/product
+```
+
+## Где скачать результат
+
+Внизу страницы конкретного запуска, в разделе **Artifacts**:
+
+- `uniedit-windows-amd64-<commit>` — оба `.exe`, DLL/plugins, лицензии и `CI-TESTS.json`;
+- `windows-reports-<run>` — инвентарь SDK, отчёты сборки, runtime, обычных Go-тестов,
+  race и vet. Файл `windows-ci.json` содержит статусы и имена упавших тестов.
+
+Архив сборки доступен и при последующем отказе тестов, если сборка завершилась
+успешно. Статус тестов нужно смотреть в запуске и `CI-TESTS.json`.
+Это артефакт CI; официальный release автоматически не публикуется.
+Срок хранения артефактов — семь дней. Права workflow ограничены чтением
+репозитория, Actions закреплены точными commit SHA; дополнительных secrets нет.
+
+Для приватного репозитория стандартные runner используют доступные минуты
+GitHub Actions аккаунта. Настройки оплаты и лимиты аккаунта workflow не меняет.
+См. [справочник GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).

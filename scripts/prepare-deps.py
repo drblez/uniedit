@@ -41,7 +41,10 @@ def tree_hash(path: Path) -> str:
     Returns:
         SHA-256 упорядоченных относительных имён/содержимого."""
     digest = hashlib.sha256()
-    for entry in sorted(path.rglob("*")):
+    # WindowsPath сравнивает имена без учёта регистра, PosixPath — с учётом.
+    # Сортируем исходные компоненты строками: lock одного checkout одинаков
+    # на обеих ОС, включая соседние имена вроде File/file и dir.txt/dir/file.
+    for entry in sorted(path.rglob("*"), key=lambda item: item.relative_to(path).parts):
         if entry.is_symlink():
             value = b"link:" + os.readlink(entry).encode()
         elif entry.is_file():
@@ -130,10 +133,10 @@ def prepare(component: dict, source: Path, destination: Path, records: dict, pat
         if not extracted.is_dir() or extracted.is_symlink():
             raise ValueError("Не найден корень исходников архива")
         if key in {"scintilla", "lexilla"}:
-            if (extracted / "version.txt").read_text().strip() != component["version"].replace(".", ""):
+            if (extracted / "version.txt").read_text(encoding="utf-8").strip() != component["version"].replace(".", ""):
                 raise ValueError(f"Версия {key} внутри архива не совпадает")
         if key.startswith("qt"):
-            version = re.search(r'set\(QT_REPO_MODULE_VERSION "([^"]+)"\)', (extracted / ".cmake.conf").read_text())
+            version = re.search(r'set\(QT_REPO_MODULE_VERSION "([^"]+)"\)', (extracted / ".cmake.conf").read_text(encoding="utf-8"))
             if not version or version[1] != component["version"]:
                 raise ValueError("Версия Qt внутри архива не совпадает")
         applied = []
@@ -178,7 +181,7 @@ def main() -> int:
     parser.add_argument("--download", action="store_true", help="Разрешить сетевую загрузку недостающих архивов")
     args = parser.parse_args()
     try:
-        manifest = json.loads((ROOT / "third_party/manifest.json").read_text())
+        manifest = json.loads((ROOT / "third_party/manifest.json").read_text(encoding="utf-8"))
         if manifest.get("schema") != 1:
             raise ValueError("Неизвестная схема manifest")
         components = {c["name"]: c for c in manifest["components"]}
@@ -186,7 +189,7 @@ def main() -> int:
         if set(components) != expected_names:
             raise ValueError("Состав зависимостей не соответствует плану")
         sources = {key: archive(value, args.download) for key, value in components.items()}
-        records = json.loads(LOCK.read_text()) if LOCK.exists() else {}
+        records = json.loads(LOCK.read_text(encoding="utf-8")) if LOCK.exists() else {}
         for key in ["scintilla", "lexilla", "qtbase", "qt5compat"]:
             destination = ROOT / ("third_party/" + key if key in {"scintilla", "lexilla"} else "build/deps/sources/" + key)
             patch = components["qt5compat-security-patch"] if key == "qt5compat" else None
@@ -194,14 +197,14 @@ def main() -> int:
             # Каждый завершённый компонент получает собственную подтверждённую запись.
             LOCK.parent.mkdir(parents=True, exist_ok=True)
             temporary = LOCK.with_suffix(".json.tmp")
-            temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n")
+            temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             temporary.replace(LOCK)
             print(f"Проверен и подготовлен {key} {components[key]['version']}", flush=True)
         if sys.platform == "linux" and os.uname().machine == "x86_64":
             tool = next(c for c in manifest["build_tools"] if c["name"] == "cmake")
             source = archive(tool, args.download)
             records["cmake"] = prepare(tool, source, ROOT / "build/tools" / tool["source_prefix"], records, None)
-            LOCK.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n")
+            LOCK.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as exc:
         print(f"Подготовка зависимостей остановлена: {exc}", file=sys.stderr)

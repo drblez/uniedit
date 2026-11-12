@@ -69,7 +69,8 @@ def validate_sdk(root: Path) -> dict:
         ValueError: Несогласованный состав, версия, происхождение или hash."""
     manifest_file = root / "third_party/manifest.json"
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-    sdk = json.loads((root / "third_party/qt-build.json").read_text(encoding="utf-8"))
+    sdk_file = sdk_path(root, os.environ.get("UNIEDIT_QT_SDK", "third_party/qt-build.json"))
+    sdk = json.loads(sdk_file.read_text(encoding="utf-8"))
     if manifest.get("schema") != 1 or sdk.get("schema") != 1:
         raise ValueError("Неподдерживаемая схема manifest/SDK")
     if sdk.get("manifest_sha256") != digest(manifest_file):
@@ -97,7 +98,8 @@ def validate_sdk(root: Path) -> dict:
     return sdk
 
 
-def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, system: str) -> None:
+def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, system: str,
+                 windows_gcc_version: str = "13.1.0") -> None:
     """Проверяет единый ABI компиляторов и Qt.
 
     Args:
@@ -106,16 +108,18 @@ def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, syste
         cxx_target: Target C++ compiler.
         version: Версия C compiler.
         system: Linux/Windows/Darwin текущего хоста.
+        windows_gcc_version: Закреплённая в выбранном Windows SDK версия GCC.
     Returns:
         None; несовместимый kit отклоняется ValueError."""
     if cc_target != cxx_target:
         raise ValueError("C и C++ компиляторы принадлежат разным kit")
     if system == "Windows":
-        # Официальные сборки Qt 6.12.0 для MinGW собраны MinGW-w64 13.1 (posix, seh, msvcrt).
-        # Компилятор с другим CRT несовместим с ними в одном процессе: libstdc++-6.dll
-        # сборки с UCRT не загружается в Qt-программы (0xC0000139).
-        if spec != "win32-g++" or "mingw" not in cxx_target or version != "13.1.0":
-            raise ValueError("Windows требует согласованный MinGW-w64 13.1, не MSVC")
+        # Старый SDK использует 13.1. Новый официальный Qt 6.12 сообщает 15.1
+        # в qconfig.pri, хотя его installer metadata всё ещё указывает 13.1.
+        # Версия задаётся отдельно для SDK: это не разрешение смешивать kit/CRT.
+        if (windows_gcc_version not in {"13.1.0", "15.1.0"} or spec != "win32-g++"
+                or "mingw" not in cxx_target or version != windows_gcc_version):
+            raise ValueError("Windows требует согласованный MinGW-w64 " + windows_gcc_version + ", не MSVC")
     elif system == "Darwin":
         if spec != "macx-clang" or "darwin" not in cxx_target:
             raise ValueError("macOS требует согласованный Qt/Clang kit")
@@ -279,7 +283,8 @@ def main() -> int:
         cxx_target = run([cxx, "-dumpmachine"], capture=True)
         validate_kit(run([str(qmake), "-query", "QMAKE_XSPEC"], capture=True),
                      run([cc, "-dumpmachine"], capture=True), cxx_target,
-                     run([cc, "-dumpfullversion", "-dumpversion"], capture=True), platform.system())
+                     run([cc, "-dumpfullversion", "-dumpversion"], capture=True), platform.system(),
+                     sdk.get("windows_gcc_version", "13.1.0"))
         go = shutil.which("go")
         if not go:
             raise ValueError("Не найден Go")

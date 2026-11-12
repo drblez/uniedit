@@ -1,0 +1,4 @@
+# Эти файлы участвуют в SHA-256 provenance и должны сохранять байты на Windows.
+/third_party/manifest.json text eol=lf
+/third_party/windows-toolchain.json text eol=lf
+/third_party/patches/*.diff text eol=lf

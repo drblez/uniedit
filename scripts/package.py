@@ -153,8 +153,9 @@ def licenses(package: Path, origins: list[Path]) -> None:
         common=Path('/usr/share/licenses/common')
         if common.is_dir(): shutil.copytree(common,target/'runtime/common',dirs_exist_ok=True)
     (target/'runtime-provenance.json').write_text(json.dumps(provenance,ensure_ascii=False,indent=2)+'\n')
-    for name in ['manifest.json','qt-build.json']:
-        copy_file(ROOT/'third_party'/name,target/name)
+    copy_file(ROOT/'third_party/manifest.json',target/'manifest.json')
+    sdk_inventory=builder.sdk_path(ROOT,os.environ.get('UNIEDIT_QT_SDK','third_party/qt-build.json'))
+    copy_file(sdk_inventory,target/'qt-build.json')
     copy_file(ROOT/'third_party/xpath/go.mod',target/'xpath-go.mod')
 
 

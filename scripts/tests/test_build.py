@@ -8,6 +8,7 @@ import platform
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 module_spec = importlib.util.spec_from_file_location("uniedit_build", Path(__file__).parents[1] / "build.py")
 build = importlib.util.module_from_spec(module_spec)
@@ -29,6 +30,14 @@ class KitTests(unittest.TestCase):
         build.validate_kit("win32-g++", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "13.1.0", "Windows")
         build.validate_kit("linux-g++", "x86_64-linux-gnu", "x86_64-linux-gnu", "13.3.0", "Linux")
         build.validate_kit("macx-clang", "arm64-apple-darwin24", "arm64-apple-darwin24", "16.0.0", "Darwin")
+
+    def test_new_windows_sdk_requires_its_own_compiler(self):
+        """Новый SDK принимает свой GCC; смешение со старым kit вызывает отказ."""
+        build.validate_kit("win32-g++", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "15.1.0", "Windows", "15.1.0")
+        with self.assertRaises(ValueError):
+            build.validate_kit("win32-g++", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "13.1.0", "Windows", "15.1.0")
+        with self.assertRaises(ValueError):
+            build.validate_kit("win32-g++", "x86_64-w64-mingw32", "x86_64-w64-mingw32", "15.1.0", "Windows")
 
 
 class SDKTests(unittest.TestCase):
@@ -63,6 +72,20 @@ class SDKTests(unittest.TestCase):
 
     def test_complete_sdk_is_accepted(self):
         self.assertEqual(self.validate()["qt_version"], "6.12.0")
+
+    def test_alternative_sdk_does_not_replace_default_inventory(self):
+        """Выбор inventory сохраняет основной файл и проверяет хеши библиотек."""
+        self.validate()
+        alternate = self.root / "wine-sdk.json"
+        alternate.write_text(json.dumps(self.sdk))
+        original = self.root / "third_party/qt-build.json"
+        before = original.read_bytes()
+        with patch.dict(build.os.environ, {"UNIEDIT_QT_SDK": str(alternate)}):
+            self.assertEqual(build.validate_sdk(self.root), self.sdk)
+            (self.root / "Core.fixture").write_bytes(b"wrong library")
+            with self.assertRaises(ValueError):
+                build.validate_sdk(self.root)
+        self.assertEqual(original.read_bytes(), before)
 
     def test_modified_library_is_rejected(self):
         (self.root / "Core5Compat.fixture").write_bytes(b"unpatched replacement")
