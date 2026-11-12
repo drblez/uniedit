@@ -26,6 +26,11 @@ Windows-среда, поэтому проверки DACL/ADS/ReplaceFileW вып
 
 Go-тесты включают шесть Windows-сценариев сохранения/экспорта, которые отказали
 под Wine. Ошибки не игнорируются и не переводятся в успешный статус.
+На Windows исправления применяются через `git apply` с полным контекстом.
+Его рабочий каталог изолирован от внешнего Git checkout через
+`GIT_CEILING_DIRECTORIES`, чтобы пути staging не пропускались молча.
+После четырёх исправлений байты исходников и тестов сверены с проверенным
+результатом GNU patch на Linux; различались только резервные `.orig` файлы GNU patch.
 Запуск CI не объявляет выполненным полный quality gate `scripts/check.py`:
 отдельные Qt integration suites, fuzzing и sanitizer-профили остаются за его рамками.
 
@@ -56,3 +61,35 @@ python scripts/test-windows-ci.py --build build/ci/windows/product
 Для приватного репозитория стандартные runner используют доступные минуты
 GitHub Actions аккаунта. Настройки оплаты и лимиты аккаунта workflow не меняет.
 См. [справочник GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+
+## Первый полный запуск, 2026-11-12
+
+[Запуск 43149784758](https://github.com/drblez/uniedit/actions/runs/43149784758),
+коммит `d31c49fe0eddafd8547d69204a77eb3d7b7162b7`, длительность 14 минут 58 секунд:
+
+| Проверка | Фактический результат |
+| --- | --- |
+| SDK и исправленный Core5Compat | PASS |
+| Сборка обоих `.exe` и deployment | PASS |
+| Runtime без DLL SDK в PATH; три worker Hello | PASS |
+| Обычные Go-тесты | 385 PASS, 2 FAIL, 2 SKIP |
+| Go-тесты с `-race` | 385 PASS, 2 FAIL, 2 SKIP |
+| `go vet ./...` | PASS |
+| Архив сборки и диагностические артефакты | Загружены |
+
+Два FAIL в обоих профилях:
+
+- `TestWindowsSaveRealReplacementKeepsDACLAndIndependentBackup`;
+- `TestWindowsSaveIgnoresAlternateDataStreams`.
+
+Оба завершаются внутри `prepareWindowsSave` с сообщением
+«требуется сохранение в новый локальный файл». Точный системный вызов ещё не
+локализован; эти отказы воспроизводятся на нативной Windows и не могут быть
+объяснены только Wine.
+Остальные четыре сценария из шести отказавших под Wine на Windows прошли.
+Два SKIP относятся к отдельным профилям `TestRegexpCostProfile` и
+`TestJSONDiskBeyond256MiB`, а не к Windows file tests.
+
+Общий статус запуска **FAIL** из-за указанных тестов; сборка доступна в
+`uniedit-windows-amd64-d31c49fe0eddafd8547d69204a77eb3d7b7162b7` (около 28 МБ).
+Отчёты скачаны локально в `build/github-actions/43149784758/reports`.

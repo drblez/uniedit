@@ -1,9 +1,13 @@
 # Windows: контракты и границы подтверждения
 
 Конституция 3.1.0; платформа Windows без обязательной версии ОС и матрицы
-архитектур. Проверки выполняются на текущем Linux-хосте. Нативный Windows,
-установленный GUI, системный IME и реальная NTFS публикация: **NOT_RUN**.
-Отдельный стенд не требуется; локальный PASS не подменяет эти свойства.
+архитектур. Основные проверки выполняются на текущем Linux-хосте.
+2026-11-12 дополнительно настроен нативный Windows GitHub Actions:
+[сборка и результаты](github-actions.md). Сборка, runtime и vet прошли;
+обычные и race Go-тесты дали 385 PASS, 2 FAIL, 2 SKIP каждый.
+Из шести сценариев, отказавших под Wine, четыре прошли на Windows, два
+теста сохранения отказали с ErrSaveAsRequired. Полная GUI/IME приёмка остаётся
+**NOT_RUN**. Отдельный пользовательский стенд не требуется.
 
 ## Проверенные контракты
 
@@ -47,8 +51,8 @@ ENOSPC, Sync, Close, checkpoint и publication; реальные Btrfs исхо�
 Без него статус NOT_CONFIGURED; ключи в Git не хранятся.
 
 Механизм deployment следует [Qt Windows Deployment](https://doc.qt.io/qt-6/windows-deployment.html).
-Контрактные проверки entrypoint/hash не подтверждают запуск windeployqt,
-поставленные Windows DLL или реальную подпись. Эти исходы пока NOT_RUN.
+Первый Windows CI дополнительно подтвердил запуск windeployqt и runtime с
+поставленными DLL без SDK в PATH. Реальная цифровая подпись остаётся NOT_RUN.
 
 Общая последовательность modal IME→WAL, клавиши, conflict detection shortcuts,
 Unicode FileSource и смешанные EOL проверяются Qt/Go на текущем хосте.
