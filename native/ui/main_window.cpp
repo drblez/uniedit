@@ -218,6 +218,11 @@ ue_status MainWindow::searchQuery(const ue_request &request, const QByteArray &p
     return UE_INVALID;
 }
 MainWindow::~MainWindow() {
+    // Retained-проекции уже отсутствуют в views_, но остаются дочерними widgets.
+    // QWidget удаляет их после разрушения полей MainWindow: их destroyed/updateUi
+    // не должны обращаться к уже освобождённой views_.
+    for (auto *object : findChildren<QObject *>())
+        QObject::disconnect(object, nullptr, this, nullptr);
     for (const auto &entry : views_)
         if (entry.second.widget)
             QObject::disconnect(entry.second.widget, nullptr, this, nullptr);

@@ -65,7 +65,8 @@ def main() -> int:
                 work.mkdir(parents=True, exist_ok=True)
                 command = [str(build_tool.sdk_path(ROOT, sdk["qmake"]["path"])), str(ROOT / "native/tests/tests.pro"),
                            "UNIEDIT_TEST_SOURCE=" + str(source),
-                           "UNIEDIT_LIB_DIR=" + str(output / "lib"), "CONFIG+=debug", "CONFIG-=release"]
+                           "UNIEDIT_LIB_DIR=" + str(output / "lib"), "CONFIG+=debug", "CONFIG-=release",
+                           "DESTDIR=" + str(work)]
                 if args.sanitizer != "none":
                     command.append("UNIEDIT_SANITIZER=" + args.sanitizer)
                     # Общие инструментированные bridge objects имеют одинаковые

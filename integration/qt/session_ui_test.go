@@ -286,7 +286,7 @@ func TestDesktopLayoutAndPositionPersist(t *testing.T) {
 		}
 		after := sessionDetails(t)
 		// Qt корректирует геометрию, если сохранённое окно больше доступного экрана.
-		// Высота 720 помещается и в виртуальный offscreen, и в нативные экраны CI.
+		// Размер 760×560 с рамкой помещается и в рабочую область Windows CI.
 		indices := []int{2, 3, 4, 5, 6, 7, 8, 9, 11, 12}
 		if os.Getenv("UNIEDIT_QT_NATIVE") == "1" {
 			indices = append(indices, 1)

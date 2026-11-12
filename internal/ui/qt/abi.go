@@ -1,4 +1,5 @@
 // Package qt ограничивает unsafe/C ABI адаптером; QWidget pointers здесь нет.
+// Native teardown отключает сигналы сохранённых проекций до разрушения оболочки.
 package qt
 
 /*

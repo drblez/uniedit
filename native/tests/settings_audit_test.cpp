@@ -15,6 +15,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QScreen>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QTableView>
@@ -24,10 +25,12 @@
 #include <memory>
 
 namespace {
+/** Родитель моделирует главное окно приложения для нативных диалогов. */
+QWidget *panelOwner = nullptr;
 /** Создаёт реальный режим панели поиска без обхода файлов и Go execution. */
 std::unique_ptr<uniedit::SearchDialog> searchPanel(int mode) {
   auto panel = std::make_unique<uniedit::SearchDialog>(
-      true, true, mode == 1, nullptr, mode == 2 || mode == 10);
+      true, true, mode == 1, panelOwner, mode == 2 || mode == 10);
   if (mode == 3 || mode == 4)
     panel->filterMode(mode == 4);
   if (mode == 5 || mode == 6 || mode == 9)
@@ -40,6 +43,7 @@ std::unique_ptr<uniedit::SearchDialog> searchPanel(int mode) {
     panel->setProperty("uniedit-memory-key", "results-search");
     panel->setPatternCaption(QStringLiteral("Текст в строках выдачи:"));
   }
+  panel->setWindowModality(Qt::WindowModal);
   return panel;
 }
 /** Только пользовательские параметры; ввод операции и контекстная область сюда
@@ -80,7 +84,17 @@ QJsonObject options(QDialog *panel, bool change) {
  */
 class SettingsAuditTest final : public QObject {
   Q_OBJECT
+private:
+  /** Настоящий родитель: самостоятельные панели WM вправе размещать плитками. */
+  QWidget owner_;
 private slots:
+  /** Показывает родителя до диалогов, как в приложении. */
+  void initTestCase() {
+    panelOwner = &owner_;
+    owner_.resize(1000, 700);
+    owner_.show();
+    QVERIFY(QTest::qWaitForWindowActive(&owner_));
+  }
   /** Каждый режим получает отдельный набор настроек; сериализация имитирует
    * границу запуска. */
   void everySearchOptionRoundTrips_data() {
@@ -96,7 +110,11 @@ private slots:
     QVERIFY(QTest::qWaitForWindowActive(first.get()));
     const auto expected = options(first.get(), true);
     QVERIFY(!expected.isEmpty());
-    first->resize(first->width(), first->height() + 20);
+    // Учитываем рамку/рабочую область: restoreGeometry вправе уменьшить окно,
+    // которое не помещается на экран runner.
+    first->resize(QSize(first->width(), first->height() + 20)
+                      .boundedTo(first->screen()->availableGeometry().size() - QSize(80, 100)));
+    QTest::qWait(50);
     const auto size = first->size();
     first->reject();
     first.reset();
@@ -108,7 +126,7 @@ private slots:
     second->show();
     QVERIFY(QTest::qWaitForWindowActive(second.get()));
     QCOMPARE(options(second.get(), false), expected);
-    QCOMPARE(second->size(), size);
+    QTRY_COMPARE(second->size(), size);
     second->reject();
   }
   /** Подпись основного действия, подсказка и реальные Enter/Ctrl+Enter
@@ -127,6 +145,7 @@ private slots:
     });
     panel->show();
     QVERIFY(QTest::qWaitForWindowActive(panel.get()));
+    QTRY_COMPARE(QApplication::activeWindow(), panel.get());
     auto *button = panel->findChild<QPushButton *>("search-all");
     QVERIFY(button &&
             button->text().startsWith(uniedit::executeShortcutName() + "="));
@@ -173,6 +192,7 @@ private slots:
       });
       panel->show();
       QVERIFY(QTest::qWaitForWindowActive(panel.get()));
+      QTRY_COMPARE(QApplication::activeWindow(), panel.get());
       auto *widget = panel->findChild<QWidget *>(name);
       if (!widget || !widget->isVisible() || !widget->isEnabled())
         continue;
@@ -207,6 +227,7 @@ private slots:
         auto panel = searchPanel(mode);
         panel->show();
         QVERIFY(QTest::qWaitForWindowActive(panel.get()));
+        QTRY_COMPARE(QApplication::activeWindow(), panel.get());
         auto *widget = panel->findChild<QWidget *>(name);
         if (!widget || !widget->isVisible() || !widget->isEnabled())
           continue;
@@ -253,8 +274,9 @@ private slots:
     QVERIFY(dir.isValid());
     auto make = [&] {
       auto p = std::make_unique<uniedit::FilePanel>(
-          nullptr, uniedit::FilePanel::Mode(mode), "files", dir.path());
+          panelOwner, uniedit::FilePanel::Mode(mode), "files", dir.path());
       p->setObjectName("file-audit");
+      p->setWindowModality(Qt::WindowModal);
       return p;
     };
     auto first = make();
@@ -264,7 +286,9 @@ private slots:
     auto *tree = first->findChild<QTreeView *>("file-list");
     QVERIFY(tree);
     tree->sortByColumn(3, Qt::DescendingOrder);
-    first->resize(first->width(), first->height() + 20);
+    first->resize(QSize(first->width(), first->height() + 20)
+                      .boundedTo(first->screen()->availableGeometry().size() - QSize(80, 100)));
+    QTest::qWait(50);
     const auto size = first->size();
     first->reject();
     first.reset();
@@ -275,7 +299,7 @@ private slots:
     second->show();
     QVERIFY(QTest::qWaitForWindowActive(second.get()));
     QCOMPARE(options(second.get(), false), expected);
-    QCOMPARE(second->size(), size);
+    QTRY_COMPARE(second->size(), size);
     auto *restored = second->findChild<QTreeView *>("file-list");
     QVERIFY(restored);
     QCOMPARE(restored->header()->sortIndicatorSection(), 3);

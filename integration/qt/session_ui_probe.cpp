@@ -186,7 +186,8 @@ extern "C" int ue_session_layout_change() {
         auto *w = sessionWindow();
         if (!w)
           return;
-        w->resize(1040, 720);
+        // Размер с рамкой помещается и в рабочую область Windows CI 1024×768.
+        w->resize(760, 560);
         if (auto *dock = w->findChild<QDockWidget *>("search-results-dock")) {
           w->addDockWidget(Qt::RightDockWidgetArea, dock);
           dock->hide();
