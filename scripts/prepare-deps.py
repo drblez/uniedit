@@ -55,6 +55,18 @@ def tree_hash(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _apply_git_patch(data: bytes, directory: Path) -> None:
+    """Применяет точный diff вне контекста внешнего Git checkout, без fuzzy matching."""
+    environment = os.environ.copy()
+    # Без ceiling git apply из вложенного staging может молча пропустить src/,
+    # считая пути относительно внешнего checkout. Индекс проекта не используется.
+    environment["GIT_CEILING_DIRECTORIES"] = str(directory.parent.resolve())
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]:
+        environment.pop(key, None)
+    subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=data,
+                   cwd=directory, env=environment, check=True, timeout=30)
+
+
 def archive(component: dict, download: bool) -> Path:
     """Находит и проверяет locked archive.
 
@@ -161,8 +173,13 @@ def prepare(component: dict, source: Path, destination: Path, records: dict, pat
                         changes = [s for s in data.splitlines() if s[:1] in (b"+", b"-") and not s.startswith((b"+++", b"---")) and s[1:].strip()]
                         if changes != original_changes:
                             raise ValueError("Адаптация меняет добавления/удаления официального исправления")
-                    subprocess.run(["patch", "--batch", "--fuzz=0", "--forward", "-p1"],
-                                   input=data, cwd=extracted, check=True, timeout=30)
+                    if os.name == "nt":
+                        # Старый GNU patch из Windows runner отклоняет точный
+                        # адаптированный hunk; git apply сохраняет все context checks.
+                        _apply_git_patch(data, extracted)
+                    else:
+                        subprocess.run(["patch", "--batch", "--fuzz=0", "--forward", "-p1"],
+                                       input=data, cwd=extracted, check=True, timeout=30)
                     applied.append({"file": name, "sha256": hashlib.sha256(bundle.read(name)).hexdigest(),
                                     **({"context_sha256": adjustment["replacement_sha256"]} if adjustment else {})})
         record = {**expected, "path": str(destination.relative_to(ROOT)),

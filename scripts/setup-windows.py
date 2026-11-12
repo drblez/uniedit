@@ -128,12 +128,8 @@ def main() -> int:
             pc.write_text(re.sub(r"^prefix=.*$", "prefix=" + qt.as_posix(),
                                  pc.read_text(encoding="utf-8"), flags=re.M), encoding="utf-8")
         values = _environment(output, qt, compat)
-        if not shutil.which("patch"):
-            git = shutil.which("git")
-            patch_directory = Path(git).parent.parent / "usr/bin" if git else Path()
-            if not (patch_directory / "patch.exe").is_file():
-                raise ValueError("Нужен patch.exe из Git for Windows")
-            values["PATH"] += os.pathsep + str(patch_directory)
+        if not shutil.which("git"):
+            raise ValueError("Нужен Git for Windows для точного применения исправлений")
         os.environ.update({k: v + os.pathsep + os.environ.get(k, "") if k == "PATH" else v
                            for k, v in values.items()})
         # Подтверждаем версию по самому SDK, а не устаревшей зависимости Updates.xml.
