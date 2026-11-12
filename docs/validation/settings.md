@@ -91,7 +91,7 @@
   физическая macOS проверка остаётся NOT_RUN. Старые schema 1 и manifests без tag 101 продолжают читаться. Неизвестный или
   повреждённый журнал не перезаписывается.
 - В Windows CI добавлены эти интеграционные сценарии и `settings_audit_test`
-  с настоящей платформой Windows. Первый run `43286246474` не прошёл: layout и путь test executable; подробная диагностика собирается повторным run. Installer не опубликован.
+  с настоящей платформой Windows. Итоговый run `43291817049` — PASS, включая 47 native settings tests. Первые `43286246474`/`43289416680` не прошли из-за пути test executable и размеров окна за пределами рабочей области runner; эти installer не публиковались.
 - Физическая клавиатура/оконный менеджер Windows 11 владельца отдельно не
   проверены; автоматическая проверка не заменяет пользовательскую приёмку.
 
@@ -105,4 +105,31 @@ Qt→Go→State (крестик/F2/layout/search/origin) на Wayland — PASS, 
 Общий ASan выявил use-after-free при разрушении сохранённой заменённой проекции:
 её destroyed вызывал MainWindow::removeView после разрушения views_. Отключение
 сигналов дочерних объектов до разрушения полей исправлено; отдельный повторный
-word_wrap/ASan — **10 PASS**, без ошибки памяти. Полный повтор ещё требуется.
+word_wrap/ASan — **10 PASS**, без ошибки памяти. Полный повтор ASan — 32 набора, 280 PASS; UBSan — столько же, ошибок в stderr нет.
+
+## Финальный результат preview.3
+
+Commit `f37db600485d9f0907b2a3b916dd887f270b3798`:
+
+- Полный `scripts/check.py` — **PASS**, 17 шагов, 903,0 с; исходники во время
+  проверки не менялись (`source_sha256`
+  `c1f6f83a633e3846e89582797c5fe5bfc4cbaed5e562f24a0dfed6fc004a6bec`).
+- Go, race, vet, Staticcheck 0.8.2, Python (39), интеграционные, Qt (355,863 с),
+  upstream XPath и четыре fuzz-профиля — PASS.
+- C++ none/ASan/UBSan — по **32 набора, 280 PASS, 0 FAIL, 0 SKIP**.
+- Финальные окна Wayland: dialogs **47 PASS**, layout/restart — PASS (4,725 с).
+- [Windows CI 43291817049](https://github.com/drblez/uniedit/actions/runs/43291817049)
+  — **PASS**: runtime, Go/race/vet, все сценарии сохранения настроек/сессии,
+  47 проверок нативных диалогов, шесть DPI/style-профилей, install/uninstall.
+- Установленный exe: **200 символов** через SendInput VK_PACKET и RU-раскладку;
+  clipboard, Backspace, Undo, Save, exit — PASS. Физическая клавиатура и OS IME
+  не проверены; полная пользовательская приёмка macOS также остаётся NOT_RUN.
+
+Installer `UniEdit-0.1.0-preview.3-windows-amd64-setup.exe`:
+SHA-256 `277792962c95e046edb41b31a8050a9d74ba840ea3eb488cc3f97ed9437f79bc`.
+Тег `v0.1.0-preview.3` указывает на тот же испытанный commit.
+
+[Выпуск preview.3](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.3)
+опубликован как prerelease; installer — 21 997 846 байт. Серверный hash совпал
+с испытанным CI artifact. Особенность поиска run при публикации и подтверждённый
+прямой API gate описаны в `typing.md`.

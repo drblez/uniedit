@@ -131,3 +131,26 @@ commit `41263a6`: все шесть профилей windows11/Fusion × 100/125
 строки при перерисовке во время русского ввода. Физическая Windows 11 владельца
 отдельно не проверена. Общий CI этого run — FAIL: восстановление layout и путь
 Windows test executable; installer не опубликован.
+
+Итоговый [Windows CI 43291817049](https://github.com/drblez/uniedit/actions/runs/43291817049),
+commit `f37db60`: **PASS**. Все шесть профилей повторно прошли.
+DPR 1000/1250/1500 подтверждён; в каждом профиле обе границы raster, text origin,
+viewport и XOffset имеют смещение **0 px**, потерянных raster samples — 0.
+Для обычной нумерации 32 samples, для колонки команд 59–65 samples.
+47 нативных тестов диалогов и сценарии сохранения состояния — PASS.
+Установленный exe: 200 символов VK_PACKET/RU, clipboard/Backspace/Undo/Save/exit
+— PASS; install/uninstall — PASS. SHA-256 preview.3:
+`277792962c95e046edb41b31a8050a9d74ba840ea3eb488cc3f97ed9437f79bc`.
+
+[v0.1.0-preview.3](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.3)
+опубликован (prerelease, не draft), installer — 21 997 846 байт. Серверный digest
+совпадает с приведённым SHA-256 и скачанным артефактом успешного CI.
+
+Workflow публикации `43294988455` остановился: фильтр API `status=success` не
+вернул новый успешный run. Прямой GET `/actions/runs/43291817049` подтвердил
+completed/success, push, `.github/workflows/windows.yml` и точный SHA `f37db60`.
+После этой проверки штатный `publish-windows-release.py` успешно опубликовал
+уже скачанные CI assets с проверкой commit/install/input gate, hash installer,
+checksum и обоих серверных digest. Условия публикации не ослаблялись, assets
+предыдущих выпусков не менялись. Доказательство прямой проверки —
+`build/preview3-ci-run.json`.
