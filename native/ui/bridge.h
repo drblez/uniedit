@@ -15,7 +15,7 @@ extern "C" {
  * порцию 256 КиБ, UE_QUEUE_CAPACITY — pending+непрочитанные события четырьмя. */
 enum {
     UE_ABI_MAJOR = 1,
-    UE_ABI_MINOR = 18,
+    UE_ABI_MINOR = 19,
     /** SetSelection: явно раскрыть исходные строки выбранного диапазона. */
     UE_SELECTION_REVEAL = 1,
     UE_MAX_PAYLOAD_BYTES = 256 * 1024, /**< максимум одного owned C++ payload, 256 КиБ, не размер документа. */

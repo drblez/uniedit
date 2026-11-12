@@ -128,7 +128,7 @@ class EditEventsTest final : public QObject {
             const auto last = event.header.kind == UE_EVENT_EDIT_END;
             if (event.header.kind == UE_EVENT_EDIT_BEGIN)
                 origin = event.header.arg1;
-            if (event.header.kind == UE_EVENT_EDIT_DATA && origin != 1) {
+            if (event.header.kind == UE_EVENT_EDIT_DATA && origin != 1 && !(origin >> 32)) {
                 const auto received = event.header.arg1 + uint64_t(event.payload.size());
                 if (call(UE_CMD_EDIT_DATA_DONE, event.header.arg0, received).status != UE_OK)
                     qFatal("Data credit rejected");
@@ -144,7 +144,7 @@ class EditEventsTest final : public QObject {
                     uint64_t origin) {
         QCOMPARE(event.header.kind, uint32_t(UE_EVENT_EDIT_BEGIN));
         QCOMPARE(event.header.arg0, seq);
-        QCOMPARE(event.header.arg1, origin);
+        QCOMPARE(event.header.arg1 & uint64_t(0xffffffff), origin);
         QCOMPARE(event.header.window_generation, generation_);
         QCOMPARE(event.payload.size(), qsizetype(24));
         QCOMPARE(qFromLittleEndian<quint64>(event.payload.constData()), start);
@@ -176,10 +176,10 @@ class EditEventsTest final : public QObject {
         QCOMPARE(events[1].payload, QByteArray("X"));
         QCOMPARE(events[2].header.arg1, uint64_t(1));
         QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(5));
-        // Нажатие во время неподтверждённой правки откладывается, а не теряется:
-        // текст не меняется, пока правка не разрешена.
+        // Preview показывается до подтверждения X. Отказ X переигрывает
+        // ещё не опубликованный Y после восстановления проекции старого root.
         QTest::keyClicks(editor(), "Y");
-        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(5));
+        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(6));
         QCOMPARE(call(UE_CMD_RESOLVE_EDIT, 1, 2).status, uint32_t(UE_OK));
         restore();
         events = collect();
@@ -200,6 +200,32 @@ class EditEventsTest final : public QObject {
         QCOMPARE(events[1].payload, QByteArray("X"));
         QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(3));
         QCOMPARE(editor()->send(SCI_CANUNDO), sptr_t(0));
+    }
+    /** Диск подтверждает X, пока новый AC уже виден. ACK сверяет снимок X,
+     * затем preview публикуется ровно один раз без повторного ввода и swap. */
+    void previewKeepsVisibleTypingAheadOfAcknowledgement() {
+        auto *widget = editor();
+        const auto identity = widget->send(SCI_GETDOCPOINTER);
+        QTest::keyClicks(widget, "X");
+        collect();
+        QTest::keyClicks(widget, "AB");
+        QTest::keyClick(widget, Qt::Key_Backspace);
+        QTest::keyClicks(widget, "C");
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(7));
+        QInputMethodQueryEvent query(Qt::ImEnabled);
+        QCoreApplication::sendEvent(widget, &query);
+        QVERIFY(query.value(Qt::ImEnabled).toBool());
+        ++revision_;
+        ++generation_;
+        QByteArray length(8, 0);
+        qToLittleEndian<quint64>(5, length.data());
+        QCOMPARE(call(UE_CMD_ACCEPT_EDIT, 1, 22, 0, length).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
+        const auto events = collect();
+        checkBegin(events.front(), 2, 3, 3, 1);
+        QCOMPARE(events[1].payload, QByteArray("AC"));
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(7));
+        QCOMPARE(widget->send(SCI_GETDOCPOINTER), identity);
     }
     void confirmedLocalEditAdoptsGoRevisionWithoutReloadingFullBuffer() {
         auto *widget = editor();
@@ -278,7 +304,7 @@ class EditEventsTest final : public QObject {
         auto events = collect();
         checkBegin(events.front(), 1, 2, 2, 2);
         QCOMPARE(events[1].payload, QString::fromUtf8("я😀").toUtf8());
-        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(4));
+        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(10));
         QCOMPARE(call(UE_CMD_RESOLVE_EDIT, 1, 2).status, uint32_t(UE_OK));
         restore();
         QApplication::clipboard()->setText(QStringLiteral("a") + QChar(0xd800));

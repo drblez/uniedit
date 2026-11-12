@@ -37,7 +37,7 @@ class InstallerGateTests(unittest.TestCase):
             version = "0.1.0-preview.1"
             compiled = {"status": "PASS", "scope": "application-build", "version": version}
             tests = {"status": "PASS", "scope": "windows-ci", "native_windows": True, "runtime": "PASS",
-                     "checks": [{"id": name, "status": "PASS"} for name in ["go-test", "go-race", "go-vet"]]}
+                     "checks": [{"id": name, "status": "PASS"} for name in ["go-test", "go-race", "go-vet", "qt-typing"]]}
             for name in ["uniedit.exe", "uniedit-worker.exe", "Qt6Core.dll", "Qt6Core5Compat.dll", "platforms/qwindows.dll", "licenses/qt-build.json"]:
                 file = root / "bin" / name
                 file.parent.mkdir(parents=True, exist_ok=True)
@@ -46,7 +46,7 @@ class InstallerGateTests(unittest.TestCase):
             report = root / "reports/windows-ci.json"
             report.write_text(json.dumps(tests))
             INSTALLER._validate_build(root, version)
-            for mutation in [dict(status="FAIL"), dict(native_windows=False), dict(checks=tests["checks"][:2])]:
+            for mutation in [dict(status="FAIL"), dict(native_windows=False), dict(checks=tests["checks"][:3])]:
                 report.write_text(json.dumps({**tests, **mutation}))
                 with self.assertRaises(ValueError):
                     INSTALLER._validate_build(root, version)

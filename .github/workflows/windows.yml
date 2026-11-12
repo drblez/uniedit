@@ -78,7 +78,7 @@ jobs:
         id: build
         run: python scripts/build.py --output build/ci/windows/product --mode release --jobs 2 --emit-env powershell --version "$env:UNIEDIT_BUILD_VERSION"
 
-      - name: Runtime, native Windows file tests, Go race and vet
+      - name: Runtime, native Windows GUI typing, Go tests, race and vet
         run: |
           . ./build/ci/windows/product/env.ps1
           python scripts/test-windows-ci.py --build build/ci/windows/product

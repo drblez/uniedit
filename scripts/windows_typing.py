@@ -1,0 +1,231 @@
+"""Проверка ввода установленного exe через Windows SendInput, без тестовых API."""
+
+from __future__ import annotations
+
+import ctypes
+from contextlib import ExitStack
+from ctypes import wintypes as w
+import json
+import os
+from pathlib import Path
+import subprocess
+import shutil
+import tempfile
+import time
+
+
+class WindowsInput:
+    """Управляет только окном запущенного тестом процесса на Windows runner."""
+
+    def __init__(self, pid: int):
+        """Связывает драйвер с pid; HWND других процессов не выбираются."""
+        self.pid = pid
+        self.user = ctypes.WinDLL("user32", use_last_error=True)
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        pointer = ctypes.c_size_t
+
+        class Mouse(ctypes.Structure):
+            """Layout Win32 MOUSEINPUT нужен только для правильного размера union."""
+            _fields_ = [("dx", w.LONG), ("dy", w.LONG), ("data", w.DWORD),
+                        ("flags", w.DWORD), ("time", w.DWORD), ("extra", pointer)]
+
+        class Keyboard(ctypes.Structure):
+            """Layout Win32 KEYBDINPUT; extra имеет разрядность указателя."""
+            _fields_ = [("vk", w.WORD), ("scan", w.WORD), ("flags", w.DWORD),
+                        ("time", w.DWORD), ("extra", pointer)]
+
+        class Payload(ctypes.Union):
+            """Union INPUT с естественным выравниванием Win64."""
+            _fields_ = [("keyboard", Keyboard), ("mouse", Mouse)]
+
+        class Input(ctypes.Structure):
+            """Layout Win32 INPUT; type=1 означает keyboard."""
+            _fields_ = [("kind", w.DWORD), ("payload", Payload)]
+
+        self.input_type = Input
+        self.keyboard_type = Keyboard
+        self.callback_type = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        self.user.EnumWindows.argtypes = [self.callback_type, w.LPARAM]
+        self.user.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+        self.user.IsWindowVisible.argtypes = [w.HWND]
+        self.user.GetWindow.argtypes = [w.HWND, w.UINT]
+        self.user.GetWindow.restype = w.HWND
+        self.user.SetForegroundWindow.argtypes = [w.HWND]
+        self.user.GetForegroundWindow.restype = w.HWND
+        self.user.SendInput.argtypes = [w.UINT, ctypes.POINTER(Input), ctypes.c_int]
+        self.user.OpenClipboard.argtypes = [w.HWND]
+        self.user.GetClipboardData.argtypes = [w.UINT]
+        self.user.GetClipboardData.restype = w.HANDLE
+        self.kernel.GlobalLock.argtypes = [w.HANDLE]
+        self.kernel.GlobalLock.restype = ctypes.c_void_p
+        self.kernel.GlobalUnlock.argtypes = [w.HANDLE]
+        self.user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        self.window = 0
+
+    def find(self) -> int:
+        """Возвращает видимое главное HWND данного pid либо 0 до его создания."""
+        found = []
+
+        @self.callback_type
+        def visit(hwnd, _):
+            """Собирает только собственные видимые окна без owner HWND."""
+            pid = w.DWORD()
+            self.user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == self.pid and self.user.IsWindowVisible(hwnd) and not self.user.GetWindow(hwnd, 4):
+                found.append(hwnd)
+            return True
+
+        self.user.EnumWindows(visit, 0)
+        return found[0] if found else 0
+
+    def focus(self) -> None:
+        """Требует реальный foreground собственного окна; без него тест не PASS."""
+        self.user.SetForegroundWindow(self.window)
+        if self.user.GetForegroundWindow() != self.window:
+            raise ValueError("Windows не предоставила foreground тестовому редактору")
+
+    def key(self, vk: int = 0, scan: int = 0, flags: int = 0) -> None:
+        """Отправляет один Win32 keyboard INPUT; отказ не заменяется direct API."""
+        event = self.input_type()
+        event.kind = 1
+        event.payload.keyboard = self.keyboard_type(vk, scan, flags, 0, 0)
+        if self.user.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) != 1:
+            raise OSError("Windows SendInput отклонён")
+
+    def press(self, vk: int, control: bool = False) -> None:
+        """Доставляет клавишу или Ctrl-сочетание с обязательным отпусканием Ctrl."""
+        if control:
+            self.key(0x11)
+        try:
+            self.key(vk)
+            self.key(vk, flags=2)
+        finally:
+            if control:
+                self.key(0x11, flags=2)
+
+    def text(self, value: str) -> None:
+        """Доставляет UTF-16 через VK_PACKET, включая русские символы."""
+        encoded = value.encode("utf-16-le")
+        for offset in range(0, len(encoded), 2):
+            unit = int.from_bytes(encoded[offset:offset+2], "little")
+            self.key(scan=unit, flags=4)
+            self.key(scan=unit, flags=6)
+
+    def copied(self, expected: str, timeout: float = 5) -> bool:
+        """Проверяет настоящий Ctrl+A/C и CF_UNICODETEXT, не читая модель Go."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.user.OpenClipboard(None):
+                try:
+                    self.user.EmptyClipboard()
+                finally:
+                    self.user.CloseClipboard()
+                break
+            time.sleep(.01)
+        self.press(0x41, True)
+        self.press(0x43, True)
+        while time.monotonic() < deadline:
+            if self.user.OpenClipboard(None):
+                try:
+                    handle = self.user.GetClipboardData(13)
+                    address = self.kernel.GlobalLock(handle) if handle else None
+                    if address:
+                        try:
+                            if ctypes.wstring_at(address) == expected:
+                                return True
+                        finally:
+                            self.kernel.GlobalUnlock(handle)
+                finally:
+                    self.user.CloseClipboard()
+            time.sleep(.01)
+        return False
+
+
+def _cleanup_process(process: subprocess.Popen, base: Path, reports: Path) -> None:
+    """Останавливает только свой process tree и сохраняет логи до удаления профиля."""
+    if process.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=20)
+        process.wait(timeout=20)
+    for log in (base / "profile").rglob("*.log"):
+        target = reports / "application-logs" / log.relative_to(base / "profile")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(log, target)
+
+
+def check_typing(binary: Path, reports: Path) -> bool:
+    """Запускает поставочный exe и проверяет paced русский ввод/Backspace/Undo/Save.
+
+    Args:
+        binary: Каталог установленного приложения и его runtime.
+        reports: Каталог фактического отчёта и синтетических логов приложения.
+    Returns:
+        True только после точного совпадения clipboard, сохранённого файла и
+        штатного выхода. Физическая клавиатура и конкретный IME ОС не проверяются.
+    """
+    reports.mkdir(parents=True, exist_ok=True)
+    report = {"status": "FAIL", "scope": "installed-windows-input", "delivery": "SendInput/VK_PACKET",
+              "physical_keyboard": "NOT_RUN", "os_ime": "NOT_RUN"}
+    process = None
+    driver = None
+    try:
+        if os.name != "nt" or "WINEPREFIX" in os.environ:
+            raise ValueError("Нужен нативный Windows desktop")
+        with tempfile.TemporaryDirectory(prefix="uniedit-input-") as temporary, ExitStack() as cleanup:
+            base = Path(temporary)
+            path = base / "проверка ввода.txt"
+            path.write_text("ready", encoding="utf-8")
+            env = os.environ.copy()
+            system = Path(env.get("SystemRoot", r"C:\Windows"))
+            env.update(LOCALAPPDATA=str(base / "profile"), QT_QPA_PLATFORM="windows",
+                       PATH=os.pathsep.join(map(str, [binary, system / "System32", system])))
+            for key in ["QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_IM_MODULE"]:
+                env.pop(key, None)
+            process = subprocess.Popen([str(binary / "uniedit.exe"), str(path)], cwd=base, env=env)
+            cleanup.callback(_cleanup_process, process, base, reports)
+            driver = WindowsInput(process.pid)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and process.poll() is None:
+                driver.window = driver.find()
+                if driver.window:
+                    driver.focus()
+                    if driver.copied("ready", 1):
+                        break
+                time.sleep(.05)
+            else:
+                raise ValueError("Поставочный редактор не открыл контрольный документ")
+            driver.press(8)  # Удалить выделенный startup oracle.
+            value = "ТекстabcЯю" * 10
+            started = time.monotonic()
+            for index, character in enumerate(value):
+                time.sleep(max(0, started + index * .05 - time.monotonic()))
+                driver.text(character)
+            if not driver.copied(value):
+                raise ValueError("Непрерывный ввод потерял/изменил символы")
+            driver.press(0x27)  # Снять Ctrl+A и поставить caret в конец.
+            driver.press(8)
+            if not driver.copied(value[:-1]):
+                raise ValueError("Backspace изменил неверный диапазон")
+            driver.press(0x5A, True)
+            if not driver.copied(value):
+                raise ValueError("Undo не восстановил текст")
+            driver.press(0x53, True)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if path.read_bytes() == value.encode("utf-8"):
+                    break
+                time.sleep(.02)
+            else:
+                raise ValueError("Ctrl+S не сохранил весь введённый текст")
+            driver.user.PostMessageW(driver.window, 0x10, 0, 0)
+            if process.wait(timeout=20) != 0:
+                raise ValueError("Поставочный редактор завершился с ошибкой")
+            report.update(status="PASS", characters=100, interval_ms=50,
+                          clipboard="PASS", backspace="PASS", undo="PASS", save="PASS", exit="PASS")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        report["reason"] = str(exc)
+    finally:
+        if process is not None and process.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=20)
+        (reports / "typing.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=False), flush=True)
+    return report["status"] == "PASS"

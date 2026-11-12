@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 
@@ -78,11 +79,11 @@ func (o *desktopOwner) checkpointRecord(ctx context.Context, r *desktopRecord, c
 	next := e.checkpoint + 1
 	backend, err := o.state.CreateObject(ctx, platform.ObjectName{Kind: platform.SessionObject, ID: next, Generation: e.Generation})
 	if err != nil {
-		return err
+		return fmt.Errorf("создание manifest: %w", err)
 	}
 	_, err = e.Generations.Capture()
 	if err != nil {
-		return err
+		return fmt.Errorf("снимок поколения: %w", err)
 	}
 	state := session.SessionDocument{Document: e.Document.Snapshot(), Root: e.Root.Reference(), History: e.History.Reference(), SavedRoot: e.savedRoot, Catalogue: e.Catalogue.Reference(), SavedFormat: e.savedFormat, RecoveryGeneration: e.Generation, WALID: uint64(e.Document.Snapshot().ID), DurableSequence: e.Log.Snapshot().DurableSequence, Source: e.Expected, View: e.View.Snapshot()}
 	previous, err := o.state.Object(platform.ObjectName{Kind: platform.SessionObject, ID: e.checkpoint, Generation: e.Generation}, false)
@@ -97,7 +98,7 @@ func (o *desktopOwner) checkpointRecord(ctx context.Context, r *desktopRecord, c
 		return err
 	}
 	if err = rewriteEditorManifest(ctx, previous, backend, spool, state, e.SourcePath, e.Document.IsReadOnly(), r.pendingSave); err != nil {
-		return err
+		return fmt.Errorf("запись manifest: %w", err)
 	}
 	if err = o.state.Sync(ctx); err != nil {
 		return err

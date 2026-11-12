@@ -14,6 +14,14 @@ namespace uniedit {
 /** sourceNumberMargin расширяет поле номеров исходных строк Windowed до ширины номера widest;
  * поле не сужается, чтобы прокрутка к меньшим номерам не сдвигала текст. */
 void sourceNumberMargin(ScintillaEditBase *editor, quint64 widest);
+/** queueEditorAction ставит действие за накопленным вводом и удерживает
+ * следующий ввод до ответа Go.
+ * @param editor Показанный Editor приложения, не draft Scintilla.
+ * @param send Callback доставки события, повторяется только при UE_BUSY.
+ * @param barrier Удерживать следующий ввод до ответа Go; false для Close,
+ * диалог отказа которого может завершиться без обновления состояния вкладки.
+ * @return Ничего; callback и его владение живут до доставки/удаления редактора. */
+void queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier = true);
 struct BrowseDocument;
 class MainWindow;
 class ClipboardTransfer;
@@ -57,6 +65,9 @@ struct NativeDocument {
     QPointer<ScintillaEditBase> draftEditor;
     bool loading = false, programmatic = false, failedProjection = false, inputEnabled = false,
          provisionalEdit = false;
+    /** inputPermitted — право Go, отдельно от временного запрета capture до ACK;
+     * IME не отключается между двумя буквами из-за занятого edit credit. */
+    bool inputPermitted = false;
     WindowMapBinding staged;
     ue_projection stagedMode = UE_FULL;
     /** replacing — прежний вид, остающийся видимым до атомарного swap. */

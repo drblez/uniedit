@@ -239,6 +239,12 @@ func (e *Editor) Writable(expected document.Revision) error {
 
 // boundary сверяет raw offset на строгой границе codec в immutable piece.
 func (e *Editor) boundary(ctx context.Context, piece document.Piece, offset uint64) error {
+	// Provenance передаёт проверенный immutable piece. У его краёв нечего
+	// декодировать: CheckPieceBoundary тоже возвращает здесь nil. Открытие,
+	// Size и Close raw store превращали каждый край в несколько лишних RPC.
+	if ctx != nil && ctx.Err() == nil && (offset == 0 || offset == piece.Length) {
+		return nil
+	}
 	return e.Resolver().WithPiece(ctx, piece, func(store *document.ImmutableStore) error {
 		return source.CheckPieceBoundary(ctx, store, piece, offset)
 	})

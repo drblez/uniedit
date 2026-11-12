@@ -35,6 +35,20 @@ func (e *Editor) MapUTF8Range(ctx context.Context, start, end uint64) (document.
 		if err != nil {
 			return document.DocPosition{}, err
 		}
+		// Начало piece уже является строгой границей его codec. Для UTF-8
+		// достаточно проверить одну границу, без повторного открытия store для
+		// начала/конца всего остатка piece при каждом нажатии.
+		if within == 0 {
+			return position, nil
+		}
+		if piece.Encoding == document.UTF8 {
+			position.Offset = within
+			return position, e.boundary(ctx, piece, within)
+		}
+		if piece.UTF8Bytes.Known && within == piece.UTF8Bytes.Value {
+			position.Offset = piece.Length
+			return position, nil
+		}
 		last := position
 		last.Offset = piece.Length
 		mapped, err := source.MapRootUTF8Range(ctx, p, document.DocRange{Start: position, End: last}, e.Resolver(), within, within)
@@ -181,6 +195,11 @@ func (e *Editor) positionBeforeBoundary(ctx context.Context, offset uint64) (doc
 func (e *Editor) seamInside(ctx context.Context, offset uint64) (bool, error) {
 	encoding := e.Root.Format().Encoding
 	stored := e.Root.Stats().StoredBytes
+	// Край всего документа не может находиться внутри единицы. В частности,
+	// viewport=0 не требует открытия raw store после каждой вставки.
+	if offset == 0 || offset == stored {
+		return false, ctx.Err()
+	}
 	var before, after uint64
 	switch encoding {
 	case document.UTF8:

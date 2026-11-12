@@ -233,6 +233,20 @@ QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
     return item;
 }
 void MainWindow::trigger(uint64_t id, ue_handle view) {
+    // Меню и сочетания используют тот же порядок, что ввод в Editor: Save/Undo
+    // не должны обгонять буквы, ожидающие подтверждения предыдущей правки.
+    if (id != UE_ACTION_CANCEL) {
+        const auto handle = view ? view : active();
+        const auto found = views_.find(handle);
+        if (found != views_.end())
+            if (auto *editor = qobject_cast<ScintillaEditBase *>(found->second.widget.data())) {
+                const bool barrier = id == UE_ACTION_SAVE || id == UE_ACTION_SAVE_AS ||
+                    id == UE_ACTION_UNDO || id == UE_ACTION_REDO || id == UE_ACTION_CUT ||
+                    id == UE_ACTION_COPY || id == UE_ACTION_SELECT_ALL;
+                queueEditorAction(editor, [this, id, handle] { return send(id, handle); }, barrier);
+                return;
+            }
+    }
     if (id == UE_ACTION_WRAP) {
         const auto found = views_.find(active());
         actions_.at(id)->setChecked(found != views_.end() && found->second.wrap);

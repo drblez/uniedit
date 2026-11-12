@@ -32,6 +32,10 @@ func TestMain(m *testing.M) {
 	// FindNext/Ctrl+G, который завершал настоящую инициализацию приложения.
 	_ = os.Setenv("QT_STYLE_OVERRIDE", "Fusion")
 	_ = os.Setenv("QT_IM_MODULE", "compose")
+	if runtime.GOOS == "windows" && os.Getenv("UNIEDIT_QT_NATIVE") == "1" {
+		// Нативный Windows тест оставляет штатный input context платформы.
+		_ = os.Unsetenv("QT_IM_MODULE")
+	}
 	application, err = qt.NewApplication()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "не удалось создать тестовый QApplication")

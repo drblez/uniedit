@@ -24,12 +24,15 @@ EditEvents::~EditEvents() {
         channel_.releaseEdit();
 }
 bool EditEvents::ready() const {
+    return canDispatch() && !previewActive_;
+}
+bool EditEvents::canDispatch() const {
     return document_.inputEnabled && !document_.loading && !document_.failedProjection &&
            !document_.pendingSeq && !capturing_ && !producing_ &&
            (!channel_.editAvailable || channel_.editAvailable());
 }
-bool EditEvents::acquire(size_t count) {
-    if (!ready() || document_.lastNativeSeq == std::numeric_limits<uint64_t>::max())
+bool EditEvents::acquire(size_t count, bool preserve) {
+    if (!(preserve ? canDispatch() : ready()) || document_.lastNativeSeq == std::numeric_limits<uint64_t>::max())
         return false;
     if (channel_.tryAcquireEdit && !channel_.tryAcquireEdit())
         return false;
@@ -40,12 +43,14 @@ bool EditEvents::acquire(size_t count) {
     }
     editCredit_ = true;
     reserved_ = count;
-    failure_ = UE_OK;
-    hasRange_ = false;
-    insertion_.clear();
-    offset_ = 0;
-    sourceOffset_ = 0;
-    selectionSerial_ = document_.selectionSerial;
+    if (!preserve) {
+        failure_ = UE_OK;
+        hasRange_ = false;
+        insertion_.clear();
+        offset_ = 0;
+        sourceOffset_ = 0;
+        selectionSerial_ = document_.selectionSerial;
+    }
     return true;
 }
 void EditEvents::release(size_t count) noexcept {
@@ -87,14 +92,14 @@ bool EditEvents::makeMetadata() {
     qToLittleEndian<quint64>(document_.pendingSeq, bytes + 16);
     return ue_payload_create(bytes, sizeof(bytes), &metadata_) == UE_OK;
 }
-bool EditEvents::beginCapture() {
+bool EditEvents::beginCapture(uint32_t origin) {
     if (!acquire(3))
         return false;
     // Аллокация metadata до предварительной native мутации.
     document_.pendingSeq = ++document_.lastNativeSeq;
     document_.provisionalEdit = false;
     start_ = end_ = 0;
-    origin_ = 1;
+    origin_ = origin;
     if (!makeMetadata()) {
         --document_.lastNativeSeq;
         document_.pendingSeq = 0;
@@ -106,6 +111,46 @@ bool EditEvents::beginCapture() {
     }
     capturing_ = true;
     editor_->send(SCI_SETREADONLY, false);
+    return true;
+}
+bool EditEvents::beginPreview(uint32_t origin, size_t upper) {
+    if (!document_.inputPermitted || !document_.pendingSeq || !document_.provisionalEdit ||
+        document_.loading || document_.failedProjection || capturing_ || producing_ ||
+        upper > UE_MAX_PAYLOAD_BYTES - previewUpper_ || (previewActive_ && failure_ != UE_OK))
+        return false;
+    if (!previewActive_) {
+        hasRange_ = false;
+        insertion_.clear();
+        start_ = end_ = offset_ = 0;
+        origin_ = origin;
+        selectionSerial_ = document_.selectionSerial;
+        failure_ = UE_OK;
+        previewActive_ = true;
+    }
+    previewUpper_ += upper;
+    previewing_ = capturing_ = true;
+    editor_->send(SCI_SETREADONLY, false);
+    return true;
+}
+bool EditEvents::flushPreview() {
+    if (!previewActive_ || !acquire(3, true))
+        return false;
+    document_.pendingSeq = ++document_.lastNativeSeq;
+    document_.provisionalEdit = false;
+    // При отказе allocation ещё нет публикации: preview остаётся owned и
+    // повтор допуска не применяет его клавиши к Scintilla второй раз.
+    if (!makeMetadata()) {
+        --document_.lastNativeSeq;
+        document_.pendingSeq = 0;
+        release(reserved_);
+        if (editCredit_ && channel_.releaseEdit) channel_.releaseEdit();
+        editCredit_ = false;
+        return false;
+    }
+    previewActive_ = false;
+    previewUpper_ = 0;
+    capturing_ = true;
+    finishCapture();
     return true;
 }
 void EditEvents::modified(Scintilla::ModificationFlags type, Scintilla::Position position,
@@ -125,12 +170,33 @@ void EditEvents::modified(Scintilla::ModificationFlags type, Scintilla::Position
             return UE_INVALID;
         const auto pos = uint64_t(position), size = uint64_t(length);
         if (bits & SC_MOD_DELETETEXT) {
-            if (hasRange_ || !insertion_.isEmpty() ||
-                size > std::numeric_limits<uint64_t>::max() - pos)
+            if (size > std::numeric_limits<uint64_t>::max() - pos)
                 return UE_INVALID;
-            start_ = pos;
-            end_ = pos + size;
-            hasRange_ = true;
+            if (!hasRange_) {
+                start_ = pos;
+                end_ = pos + size;
+                hasRange_ = true;
+            } else {
+                // Соседние накопленные клавиши образуют одну замену исходного
+                // диапазона. Backspace может удалить вставленное, а затем
+                // расширить диапазон влево; Delete — вправо. Несвязные правки
+                // не объединяются и требуют обычной сверки с Go root.
+                const auto finish = pos + size;
+                const auto insertedEnd = start_ + uint64_t(insertion_.size());
+                if (pos > insertedEnd || finish < start_)
+                    return UE_INVALID;
+                const auto lo = std::max(pos, start_) - start_;
+                const auto hi = std::min(finish, insertedEnd) - start_;
+                if (hi > lo)
+                    insertion_.remove(qsizetype(lo), qsizetype(hi - lo));
+                if (finish > insertedEnd) {
+                    const auto extra = finish - insertedEnd;
+                    if (extra > std::numeric_limits<uint64_t>::max() - end_)
+                        return UE_INVALID;
+                    end_ += extra;
+                }
+                start_ = std::min(start_, pos);
+            }
         } else {
             if (size != uint64_t(text.size()) ||
                 size > UE_MAX_PAYLOAD_BYTES - uint64_t(insertion_.size()))
@@ -139,10 +205,10 @@ void EditEvents::modified(Scintilla::ModificationFlags type, Scintilla::Position
                 start_ = end_ = pos;
                 hasRange_ = true;
             }
-            if (pos != start_ + uint64_t(insertion_.size()))
+            if (pos < start_ || pos > start_ + uint64_t(insertion_.size()))
                 return UE_INVALID;
-            // Signal использует QByteArray::fromRawData; append делает deep copy.
-            insertion_.append(text.constData(), text.size());
+            // Signal использует QByteArray::fromRawData; insert делает deep copy.
+            insertion_.insert(qsizetype(pos - start_), text.constData(), text.size());
         }
         return UE_OK;
     });
@@ -156,7 +222,11 @@ void EditEvents::finishCapture(ue_status outcome) noexcept {
         failure_ = outcome;
     capturing_ = false;
     editor_->send(SCI_SETREADONLY, true);
-    if (!hasRange_ && failure_ == UE_OK) {
+    if (previewing_) {
+        previewing_ = false;
+        return;
+    }
+    if ((!hasRange_ || (start_ == end_ && insertion_.isEmpty())) && failure_ == UE_OK) {
         ue_payload_free(metadata_);
         metadata_ = 0;
         release(reserved_);
@@ -174,7 +244,9 @@ void EditEvents::finishCapture(ue_status outcome) noexcept {
         if (!makeMetadata())
             return UE_RESOURCE;
         auto begin = makeEvent(UE_EVENT_EDIT_BEGIN);
-        begin.arg1 = origin_;
+        // Старший бит отмечает предварительную native мутацию независимо от
+        // источника: IME тоже подтверждается без замены Scintilla Document.
+        begin.arg1 = uint64_t(origin_) | (uint64_t(1) << 32);
         begin.payload_handle = metadata_;
         metadata_ = 0;
         if (!publish(begin))
@@ -196,6 +268,7 @@ void EditEvents::finishCapture(ue_status outcome) noexcept {
         return failure_;
     });
     document_.provisionalEdit = result == UE_OK;
+    inFlightLength_ = uint64_t(editor_->send(SCI_GETLENGTH));
     insertion_.clear();
     complete(result);
 }
@@ -365,12 +438,18 @@ void EditEvents::complete(ue_status status) noexcept {
     }
 }
 void EditEvents::abortProduction() noexcept {
+    previewActive_ = previewing_ = false;
+    previewUpper_ = 0;
+    acknowledge();
+}
+void EditEvents::acknowledge() noexcept {
     timer_.stop();
     producing_ = false;
     awaitingData_ = false;
     source_.clear();
     bytes_.clear();
-    insertion_.clear();
+    if (!previewActive_)
+        insertion_.clear();
     release(reserved_);
     document_.inputEnabled = false;
     if (editCredit_ && channel_.releaseEdit)

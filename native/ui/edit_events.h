@@ -18,8 +18,21 @@ class EditEvents final : public QObject {
 /** Останавливает таймер и освобождает owned payload/кредиты; I/O не выполняет. */
     ~EditEvents() override;
 /** Резервирует события до предварительной Scintilla мутации.
+ * @param origin Источник Keyboard (1) либо IME (2), независимо от способа доставки.
  * @return true при допуске; false оставляет ввод запрещённым без нового proposal. */
-    bool beginCapture();
+    bool beginCapture(uint32_t origin = 1);
+/** Проверяет допуск bounded preview за единственной in-flight правкой.
+ * @param origin Keyboard (1) либо IME (2) первого ввода в preview.
+ * @param upper Верхняя оценка дополнительных UTF-8 bytes до native мутации.
+ * @return true, если текст можно показать, сохранив delta до следующего ACK. */
+    bool beginPreview(uint32_t origin, size_t upper);
+/** Публикует уже показанный preview после подтверждения предыдущей правки.
+ * @return true при публикации/no-op; false сохраняет delta для повтора допуска. */
+    bool flushPreview();
+/** Подтверждает прежний producer, сохраняя ещё не опубликованный preview. */
+    void acknowledge() noexcept;
+/** @return Длина проекции in-flight правки, без последующего preview. */
+    uint64_t expectedLength() const { return inFlightLength_; }
 /** Закрывает захват и отправляет Begin/Data/End.
  * @param outcome Безопасный результат native мутации; ошибка требует восстановления проекции. */
     void finishCapture(ue_status outcome = UE_OK) noexcept;
@@ -68,6 +81,11 @@ class EditEvents final : public QObject {
     /** bytes_ заменяет source_, когда вставляются байты проекции без перекодирования. */
     QByteArray bytes_;
     bool rawSource_ = false;
+    /** Preview ограничен одним дополнительным delta ≤256 КиБ. Публикация ждёт
+     * ACK, показ текста не ждёт диска. На отказе исходные callbacks переигрываются. */
+    bool previewActive_ = false, previewing_ = false;
+    size_t previewUpper_ = 0;
+    uint64_t inFlightLength_ = 0;
     qsizetype sourceOffset_ = 0;
 /** Публикует Begin общего proposal; источник данных уже назначен. */
     bool beginProposal(bool empty, uint32_t origin);
@@ -77,7 +95,9 @@ class EditEvents final : public QObject {
     void modified(Scintilla::ModificationFlags type, Scintilla::Position position,
                   Scintilla::Position length, const QByteArray &text) noexcept;
 /** Резервирует общий edit credit и необходимое число numeric событий до мутации. */
-    bool acquire(size_t count);
+    bool acquire(size_t count, bool preserve = false);
+/** Проверяет binding/очередь до нового proposal, без учёта сохранённого preview. */
+    bool canDispatch() const;
 /** Формирует numeric событие с текущим document/revision/generation/selection intent. */
     ue_event makeEvent(uint32_t kind) const;
 /** Потребляет один reserved credit, передавая ownership payload лишь успешной очереди. */

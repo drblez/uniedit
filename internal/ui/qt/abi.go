@@ -387,6 +387,9 @@ type EditFrame struct {
 	Start, End, GroupID uint64
 	// Data — owned Go bytes одной Data порции, отсутствуют у Begin/End.
 	Data []byte
+	// Provisional означает уже показанную bounded native правку: ей не нужен
+	// streaming DataDone; успешный Commit допускает ACCEPT без перепроекции.
+	Provisional bool
 }
 
 // BrowseFragmentPayload содержит только один ограниченный горизонтальный
@@ -434,9 +437,12 @@ func DecodeEditFrame(event Event) (EditFrame, error) {
 	}
 	switch event.Kind {
 	case EditBeginEvent:
-		if event.Status != OK || len(frame.Data) != 24 || event.Arg1 < 1 || event.Arg1 > 4 {
+		origin := event.Arg1 & 0xffffffff
+		if event.Status != OK || len(frame.Data) != 24 || origin < 1 || origin > 4 || event.Arg1>>32 > 1 || event.Arg1>>32 == 1 && origin > 2 {
 			return EditFrame{}, &Error{Status: Invalid}
 		}
+		frame.Provisional = event.Arg1>>32 == 1 || origin == 1
+		frame.Event.Arg1 = origin
 		frame.Start = binary.LittleEndian.Uint64(frame.Data[:8])
 		frame.End = binary.LittleEndian.Uint64(frame.Data[8:16])
 		frame.GroupID = binary.LittleEndian.Uint64(frame.Data[16:24])

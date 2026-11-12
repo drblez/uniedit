@@ -1,0 +1,227 @@
+//go:build integration
+
+package qtprobe
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"git.drblez.ru/drblez/uniedit/internal/app"
+	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
+)
+
+// typingDocument получает идентичность показанного Scintilla Document после
+// барьера GUI; замена документа при обычной букве означает полную перепроекцию.
+func typingDocument(t *testing.T, handle uint64) uint64 {
+	t.Helper()
+	if !sampleNativeDocument(handle) {
+		t.Fatal("document sample")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if p := nativeDocument(); p != 0 {
+			return p
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("GUI document barrier")
+	return 0
+}
+
+// TestDesktopTypingKeepsNativeDocument проверяет полный Qt→Go→State путь
+// обычного ввода и IME: окно текста сохраняется, результат Save точен.
+func TestDesktopTypingKeepsNativeDocument(t *testing.T) {
+	for _, ime := range []bool{false, true} {
+		t.Run(map[bool]string{false: "keyboard", true: "IME"}[ime], func(t *testing.T) {
+			base := localDesktopDir(t)
+			path := filepath.Join(base, "typing.txt")
+			if err := os.WriteFile(path, []byte("tail\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}})
+			h.wait("Opened")
+			handle := h.handle()
+			initial := typingDocument(t, handle)
+			var total, maximum time.Duration
+			changed := 0
+			want := ""
+			for i := 0; i < 20; i++ {
+				start := time.Now()
+				if ime {
+					if !commitIME(handle, "я") {
+						t.Fatal("IME")
+					}
+					want += "я"
+				} else {
+					if !typeCharacter(handle, 'x') {
+						t.Fatal("keyboard")
+					}
+					want += "x"
+				}
+				h.wait("Edited")
+				elapsed := time.Since(start)
+				total += elapsed
+				if elapsed > maximum {
+					maximum = elapsed
+				}
+				if typingDocument(t, handle) != initial {
+					changed++
+				}
+			}
+			t.Logf("key_to_ack_mean=%s max=%s document_replacements=%d", total/20, maximum, changed)
+			h.action(qt.SaveAction, "Action")
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != want+"tail\n" {
+				t.Fatalf("Save: %q, %v", got, err)
+			}
+			if changed != 0 {
+				t.Errorf("ordinary typing replaced native document %d times", changed)
+			}
+			h.stop()
+		})
+	}
+}
+
+// TestDesktopIMEBurst сохраняет все commit, доставленные пока State ещё
+// подтверждает предыдущую букву: IME и клавиатура обязаны иметь общий порядок.
+func TestDesktopIMEBurst(t *testing.T) {
+	base := localDesktopDir(t)
+	path := filepath.Join(base, "burst.txt")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}})
+	h.wait("Opened")
+	handle := h.handle()
+	text := "Непрерывный ввод"
+	for _, ch := range text {
+		if !commitIME(handle, string(ch)) {
+			t.Fatal("IME enqueue")
+		}
+	}
+	waitTypingText(t, handle, text)
+	h.action(qt.SaveAction, "Action")
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != text {
+		t.Fatalf("IME lost commits: saved=%q, err=%v", got, err)
+	}
+	h.stop()
+}
+
+// waitTypingText наблюдает текст до Save, чтобы проверка не замедляла
+// пользовательский ввод ожиданием каждого отдельного Edited.
+func waitTypingText(t *testing.T, handle uint64, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !typingMatch(handle, want) {
+			t.Fatal("text barrier")
+		}
+		time.Sleep(5 * time.Millisecond)
+		if typingField(5) == 1 {
+			return
+		}
+	}
+	t.Fatal("не появился полный введённый текст")
+}
+
+// TestDesktopContinuousTypingPaint проверяет видимую реакцию на 100 клавиш
+// с периодом 50 мс независимо от ACK, включая русские Qt/IME и Windows QPA.
+// Порог 100 мс соответствует принятому в SC-005 профилю отзывчивости GUI.
+func TestDesktopContinuousTypingPaint(t *testing.T) {
+	modes := []int{0, 1}
+	if runtime.GOOS == "windows" && os.Getenv("UNIEDIT_QT_NATIVE") == "1" {
+		modes = append(modes, 2)
+	}
+	for _, mode := range modes {
+		t.Run([]string{"keyboard", "IME", "WindowsMessages"}[mode], func(t *testing.T) {
+			base := localDesktopDir(t)
+			path := filepath.Join(base, "typing.txt")
+			h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state")})
+			h.action(qt.NewAction, "Opened")
+			handle := h.handle()
+			text := strings.Repeat("ТекстabcЯю", 10)
+			if !typingStart(handle, text, mode, 50) {
+				t.Fatal("typing driver")
+			}
+			deadline := time.Now().Add(15 * time.Second)
+			for typingField(1) < uint64(len([]rune(text))) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Logf("sent=%d painted=%d paint_p95=%s paint_max=%s stable_document=%d", typingField(0), typingField(1), time.Duration(typingField(2))*time.Microsecond, time.Duration(typingField(3))*time.Microsecond, typingField(4))
+			if typingField(1) != 100 || typingField(2) > 100000 || typingField(3) > 1000000 || typingField(4) != 1 {
+				t.Error("нарушена отзывчивость непрерывного ввода")
+			}
+			waitTypingText(t, handle, text)
+			if !triggerAction(qt.SaveAsAction) {
+				t.Fatal("Save As")
+			}
+			h.answer(1, path)
+			h.wait("Action")
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != text {
+				t.Fatal("Save потерял введённые символы", err)
+			}
+			if !navigationKey(handle, 0x01000003, 0) {
+				t.Fatal("Backspace")
+			}
+			h.action(qt.SaveAction, "Action")
+			got, err = os.ReadFile(path)
+			want := string([]rune(text)[:99])
+			if err != nil || string(got) != want {
+				t.Fatalf("Backspace/Save: %q %v", got, err)
+			}
+			h.action(qt.UndoAction, "Action")
+			h.action(qt.SaveAction, "Action")
+			got, err = os.ReadFile(path)
+			if err != nil || string(got) != text {
+				t.Fatal("Undo потерял текст", err)
+			}
+			h.stop()
+		})
+	}
+}
+
+// TestDesktopWindowedTypingKeepsPage проверяет UTF-8 wrapped Windowed: карта
+// принимает новый root, а уже показанная Document остаётся на месте.
+func TestDesktopWindowedTypingKeepsPage(t *testing.T) {
+	base := localDesktopDir(t)
+	path := filepath.Join(base, "wrapped.txt")
+	original := strings.Repeat("строка 1234\n", 30000)
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}})
+	h.wait("Opened")
+	h.action(qt.WrapAction, "WrapChanged")
+	handle := h.handle()
+	initial := typingDocument(t, handle)
+	for i := 0; i < 10; i++ {
+		if !commitIME(handle, "я") {
+			t.Fatal("IME")
+		}
+		h.wait("Edited")
+		if typingDocument(t, handle) != initial {
+			t.Fatal("Windowed typing replaced native document")
+		}
+	}
+	h.action(qt.SaveAction, "Action")
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != strings.Repeat("я", 10)+original {
+		t.Fatal("Windowed Save потерял текст", err)
+	}
+	// После ACCEPT новая WindowMap обязана правильно адресовать удаление.
+	if !navigationKey(handle, 0x01000003, 0) {
+		t.Fatal("Backspace")
+	}
+	h.action(qt.SaveAction, "Action")
+	got, err = os.ReadFile(path)
+	if err != nil || string(got) != strings.Repeat("я", 9)+original {
+		t.Fatal("Windowed карта не приняла новую ревизию", err)
+	}
+	h.stop()
+}

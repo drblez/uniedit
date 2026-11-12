@@ -27,6 +27,11 @@ type desktopEdit struct {
 	// widened отмечает диапазон, расширенный до целых недопустимых единиц: native
 	// показывает иной результат, и проекция перестраивается из root.
 	widened bool
+	// provisional отличает показанный ввод от потокового producer того же origin.
+	provisional bool
+	// nativeText/nativeStart/nativeEnd сохраняют bounded delta для карты Windowed.
+	nativeText             []byte
+	nativeStart, nativeEnd uint64
 	// retained копирует принятый ввод документа не в UTF-8 до maxRetainedInput,
 	// чтобы повторить его после перехода на UTF-8; dropped — ввод больше предела.
 	retained []byte
@@ -300,6 +305,11 @@ func (o *desktopOwner) tabState(ctx context.Context, r *desktopRecord) error {
 	if err := o.tabMetadata(ctx, r); err != nil {
 		return err
 	}
+	return o.inputState(ctx, r)
+}
+
+// inputState подтверждает право следующей правки после проверки защиты WAL.
+func (o *desktopOwner) inputState(ctx context.Context, r *desktopRecord) error {
 	readonly := r.editor == nil || r.source.Document.IsReadOnly() || r.source.Document.Snapshot().Mode == document.Browse
 	req := o.request(r, qt.SetInputCommand)
 	if !readonly && !session.ObserveProtection(r.editor.Log.Snapshot(), time.Now()).BlockInput {
@@ -477,7 +487,7 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		if err == nil {
 			err = o.validateFilterEdit(ctx, r, span)
 		}
-		edit := &desktopEdit{sequence: f.Event.Arg0, origin: f.Event.Arg1, failure: err, widened: widened}
+		edit := &desktopEdit{sequence: f.Event.Arg0, origin: f.Event.Arg1, failure: err, widened: widened, provisional: f.Provisional, nativeStart: f.Start, nativeEnd: f.End}
 		r.edit = edit
 		if err == nil {
 			// Native seq локален для пересоздаваемого view. Группу общей истории
@@ -495,6 +505,9 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		return DesktopEvent{}, document.ErrSequence
 	}
 	if f.Event.Kind == qt.EditDataEvent {
+		if edit.provisional && !r.full && len(edit.nativeText)+len(f.Data) <= 256<<10 {
+			edit.nativeText = append(edit.nativeText, f.Data...)
+		}
 		if r.editor.Root.Format().Encoding != document.UTF8 && !edit.dropped {
 			if len(edit.retained)+len(f.Data) > maxRetainedInput {
 				edit.retained, edit.dropped = nil, true
@@ -509,7 +522,7 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 				edit.failure = edit.proposal.Append(ctx, f.Data)
 			}
 		}
-		if edit.origin != uint64(document.KeyboardEdit) {
+		if !edit.provisional {
 			req := o.request(r, qt.EditDataDoneCommand)
 			req.Arg0 = edit.sequence
 			req.Arg1 = f.Event.Arg1 + uint64(len(f.Data))
@@ -526,6 +539,7 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		edit.failure = document.ErrSequence
 	}
 	before := r.editor.Document.Snapshot()
+	beforeRoot := r.editor.Root
 	// Удаление может свести части корректной единицы в соседние куски. Префикс до
 	// начала диапазона удаление не меняет, поэтому stored offset из прежнего root
 	// адресует тот же стык в новом.
@@ -545,11 +559,8 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 	committed := after.Revision > before.Revision
 	keepFull := r.full
 	if keepFull && edit.failure == nil && committed {
-		measurement, err := o.reserve(ctx, false)
-		if err != nil {
-			return DesktopEvent{}, err
-		}
-		measurement.Release()
+		// Выбор режима использует последний снимок governor. Отдельный RPC
+		// измерения после каждой буквы задерживал разрешение следующего ввода.
 		upper, err := r.editor.storedUpperUTF8()
 		if err != nil {
 			return DesktopEvent{}, err
@@ -567,7 +578,7 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 			return DesktopEvent{}, err
 		}
 	}
-	accept := edit.failure == nil && committed && keepFull && edit.origin == uint64(document.KeyboardEdit) && !edit.widened && !edit.proposal.relocated
+	accept := edit.failure == nil && committed && edit.provisional && !edit.widened && !edit.proposal.relocated
 	// Native уже разместил каретку внутри сведённой единицы, а Go такую позицию
 	// не выдаёт: вместо ACCEPT проекция перестраивается из root.
 	if accept && deletion {
@@ -577,8 +588,17 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		}
 		accept = !seam
 	}
+	var nextPage *view.ViewportPage
+	if accept && !r.full {
+		var err error
+		nextPage, err = o.rebaseEditedPage(ctx, r, beforeRoot, edit, after)
+		if err != nil {
+			return DesktopEvent{}, err
+		}
+	}
+	accept = accept && (r.full && keepFull || !r.full && nextPage != nil)
 	if accept {
-		if err := o.acceptEdit(ctx, r, edit.sequence, after); err != nil {
+		if err := o.acceptEdit(ctx, r, edit.sequence, after, nextPage); err != nil {
 			return DesktopEvent{}, err
 		}
 	} else if err := o.resolveEdit(ctx, r, edit.sequence, committed); err != nil {
@@ -593,7 +613,14 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 			edit.failure = nil
 		}
 	}
-	if err := o.tabState(ctx, r); err != nil {
+	// В Full позиции/номера строк обновляет сам Scintilla. Неизменившиеся
+	// dirty/title/режим и скрытая глобальная шкала не требуют четырёх ACK
+	// после каждой буквы; обычные действия по-прежнему обновляют все metadata.
+	update := o.tabState
+	if accept && before.Dirty == after.Dirty && !o.lineGutter {
+		update = o.inputState
+	}
+	if err := update(ctx, r); err != nil {
 		return DesktopEvent{}, errors.Join(edit.failure, err)
 	}
 	o.tryStyling(ctx, r, false)
@@ -672,8 +699,14 @@ func (o *desktopOwner) offerUTF8(ctx context.Context, r *desktopRecord, edit *de
 // acceptEdit подтверждает native правку sequence командой ACCEPT: native
 // сохраняет свою проекцию, а запись принимает ревизию, поколение окна и root
 // снимка after.
-func (o *desktopOwner) acceptEdit(ctx context.Context, r *desktopRecord, sequence uint64, after document.DocumentSnapshot) error {
-	size, err := r.editor.UTF8Length(ctx)
+func (o *desktopOwner) acceptEdit(ctx context.Context, r *desktopRecord, sequence uint64, after document.DocumentSnapshot, page *view.ViewportPage) error {
+	var size uint64
+	var err error
+	if page != nil {
+		size = page.WindowMap.Length
+	} else {
+		size, err = r.editor.UTF8Length(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -690,6 +723,7 @@ func (o *desktopOwner) acceptEdit(ctx context.Context, r *desktopRecord, sequenc
 	r.revision = req.ExpectedRevision
 	r.generation = req.WindowGeneration
 	r.root = after.RootID
+	r.page = page
 	return nil
 }
 
@@ -1187,8 +1221,10 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 	default:
 		err = ErrInvalid
 	}
-	if err == nil && job.action != qt.PasteAction {
-		err = o.tabState(ctx, r)
+	if job.action != qt.PasteAction {
+		// Даже отказ Save/Undo завершает native барьер действия: следующий ввод
+		// получает реальное состояние readonly/защиты, а не остаётся заморожен.
+		err = errors.Join(err, o.tabState(ctx, r))
 	}
 	if err == nil && (job.action == qt.SaveAction || job.action == qt.SaveAsAction) {
 		o.tryStyling(ctx, r, false)

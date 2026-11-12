@@ -868,7 +868,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 		err = errors.Join(err, Guard(0, Shutdown, owner.shutdown))
 		finished <- err
 	}()
-	ticker := time.NewTicker(8 * time.Millisecond)
+	// Poll лишь снимает bounded native события. Длинный период умножал паузу
+	// на последовательные ACK ввода; I/O и обслуживание workers остаются вне GUI.
+	ticker := time.NewTicker(2 * time.Millisecond)
 	defer ticker.Stop()
 	observe := func(event DesktopEvent) {
 		if options.Observe != nil {
@@ -1399,65 +1401,68 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					cancel()
 				}
 			}
-			if !busy && !enableOpen {
-				var job desktopJob
-				ready := true
-				switch {
-				case pendingCancel != nil:
-					job = *pendingCancel
-					pendingCancel = nil
-				case len(edits) > 0:
-					job = edits[0]
-					edits = edits[1:]
-				case pendingLine != nil:
-					job = *pendingLine
-					pendingLine = nil
-				case pendingCommand != nil:
-					job = *pendingCommand
-					pendingCommand = nil
-				case pendingBudget != nil:
-					job = desktopJob{action: desktopReproject, arg: *pendingBudget}
-					pendingBudget = nil
-				case pendingPanels != nil:
-					job = desktopJob{action: desktopPanelState, panelState: pendingPanels}
-					pendingPanels = nil
-				case time.Since(lastFollow) >= 250*time.Millisecond:
-					// Поток стрелок/прокрутки не должен вытеснять слежение бесконечно.
-					job.action = desktopFollowTick
-					lastFollow = time.Now()
-				case len(controls) > 0:
-					job = controls[0]
-					controls = controls[1:]
-				case pending != nil:
-					job = *pending
-					pending = nil
-				case initial < len(options.Startup.Paths):
-					job.path = options.Startup.Paths[initial]
-					job.browseOnly = options.Startup.Browse
-					initial++
-				case owner.indexActive.Load() && owner.searchActive.Load() == 0:
-					job.action = desktopIndexTick
-				default:
-					ready = false
+		}
+		// Завершение Begin/Data сразу допускает следующий уже принятый frame.
+		// Привязка dispatch к GUI polling добавляла полный тик к каждому шагу
+		// одной буквы, хотя ни native очередь, ни State больше не были заняты.
+		if !closing && !busy && !enableOpen {
+			var job desktopJob
+			ready := true
+			switch {
+			case pendingCancel != nil:
+				job = *pendingCancel
+				pendingCancel = nil
+			case len(edits) > 0:
+				job = edits[0]
+				edits = edits[1:]
+			case pendingLine != nil:
+				job = *pendingLine
+				pendingLine = nil
+			case pendingCommand != nil:
+				job = *pendingCommand
+				pendingCommand = nil
+			case pendingBudget != nil:
+				job = desktopJob{action: desktopReproject, arg: *pendingBudget}
+				pendingBudget = nil
+			case pendingPanels != nil:
+				job = desktopJob{action: desktopPanelState, panelState: pendingPanels}
+				pendingPanels = nil
+			case time.Since(lastFollow) >= 250*time.Millisecond:
+				// Поток стрелок/прокрутки не должен вытеснять слежение бесконечно.
+				job.action = desktopFollowTick
+				lastFollow = time.Now()
+			case len(controls) > 0:
+				job = controls[0]
+				controls = controls[1:]
+			case pending != nil:
+				job = *pending
+				pending = nil
+			case initial < len(options.Startup.Paths):
+				job.path = options.Startup.Paths[initial]
+				job.browseOnly = options.Startup.Browse
+				initial++
+			case owner.indexActive.Load() && owner.searchActive.Load() == 0:
+				job.action = desktopIndexTick
+			default:
+				ready = false
+			}
+			if ready {
+				if job.action == 0 && job.frame == nil && job.resultRequest == nil {
+					notice = "Открытие файла…"
 				}
-				if ready {
-					if job.action == 0 && job.frame == nil && job.resultRequest == nil {
-						notice = "Открытие файла…"
-					}
-					if job.path != "" {
-						job.format = explicitFormat
-					}
-					var jobStop context.Context
-					jobStop, stopOperation = desktopJobContext(appStop)
-					job.context, cancelOperation = desktopJobContext(worker.WithStop(workCtx, jobStop))
-					if job.action != desktopFollowTick && job.action != desktopIndexTick {
-						logger.Debug("задание начато", "action", job.action, "document", job.document, "edit", job.frame != nil)
-					}
-					jobs <- job
-					busy = true
-					busyFrame = job.frame != nil
-					busyAction = job.action
+				if job.path != "" {
+					job.format = explicitFormat
 				}
+				var jobStop context.Context
+				jobStop, stopOperation = desktopJobContext(appStop)
+				job.context, cancelOperation = desktopJobContext(worker.WithStop(workCtx, jobStop))
+				if job.action != desktopFollowTick && job.action != desktopIndexTick {
+					logger.Debug("задание начато", "action", job.action, "document", job.document, "edit", job.frame != nil)
+				}
+				jobs <- job
+				busy = true
+				busyFrame = job.frame != nil
+				busyAction = job.action
 			}
 		}
 	}

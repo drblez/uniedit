@@ -80,7 +80,39 @@ class Editor final : public ScintillaEditBase {
         inputRetry_.setInterval(10);
         QObject::connect(&inputRetry_, &QTimer::timeout, this, [this] { drainInput(); });
     }
-    void resolveProposal() { edits_->abortProduction(); }
+    void resolveProposal(bool accepted = false) {
+        if (accepted)
+            edits_->acknowledge();
+        else {
+            edits_->abortProduction();
+            // Resolve/перепроекция отменяет показ preview. Исходные callbacks
+            // ещё owned: после восстановления они применятся ровно один раз.
+            for (auto &input : pendingInput_)
+                input.previewed = false;
+        }
+    }
+    /** expectedLength исключает ещё не принятый Go предварительный ввод. */
+    uint64_t expectedLength() const { return edits_->expectedLength(); }
+    /** resumeInput будит очередь сразу после разрешения Go, без ожидания retry tick. */
+    void resumeInput() {
+        actionPending_ = false;
+        QTimer::singleShot(0, this, [this] { drainInput(); });
+    }
+    /** queueAction сохраняет порядок «набор → действие → следующий набор». */
+    void queueAction(std::function<ue_status()> sendAction, bool barrier = true) {
+        deferInput([this, sendAction = std::move(sendAction), barrier] {
+            if (document_->pendingSeq || document_->loading || actionPending_)
+                return false;
+            const auto status = sendAction();
+            if (status == UE_BUSY)
+                return false;
+            if (status == UE_OK && barrier) {
+                actionPending_ = true;
+                document_->inputEnabled = false;
+            }
+            return true;
+        });
+    }
     /** paste передаёт producer байты проекции из kProjectionMime, если clipboard
      * заполнен копированием uniedit с недопустимыми единицами, иначе текст. */
     bool paste() {
@@ -103,9 +135,9 @@ class Editor final : public ScintillaEditBase {
         const auto length = send(SCI_GETLENGTH), caret = send(SCI_GETCURRENTPOS),
                    anchor = send(SCI_GETANCHOR);
         if (query == Qt::ImEnabled)
-            return edits_ && edits_->ready();
+            return document_->inputPermitted && !document_->loading && !document_->failedProjection;
         if (query == Qt::ImReadOnly)
-            return !edits_ || !edits_->ready();
+            return !document_->inputPermitted;
         if (query == Qt::ImFont)
             return font();
         if (query == Qt::ImHints)
@@ -187,7 +219,10 @@ class Editor final : public ScintillaEditBase {
         else if (event->key() == Qt::Key_F2)
             action = UE_ACTION_COMMAND;
         if (action) {
-            emitAction(action);
+            if (action == UE_ACTION_COMMAND)
+                queueAction([this, action] { return emitAction(action); }, false);
+            else
+                queueAction([this, action] { return emitAction(action); });
             event->accept();
             return;
         }
@@ -196,20 +231,23 @@ class Editor final : public ScintillaEditBase {
                                 event->key() == Qt::Key_Home || event->key() == Qt::Key_End ||
                                 event->key() == Qt::Key_PageUp || event->key() == Qt::Key_PageDown;
         if (navigation) {
-            if (!selectionIntent()) {
-                event->accept();
-                return;
-            }
-            if (document_->mode == UE_WINDOWED) {
-                uint64_t options = uint32_t(event->key());
-                if (event->modifiers() & Qt::ShiftModifier)
-                    options |= uint64_t(1) << 32;
-                if (event->modifiers() & Qt::ControlModifier)
-                    options |= uint64_t(1) << 33;
-                emitNavigation(options);
-                event->accept();
-                return;
-            }
+            std::shared_ptr<QKeyEvent> key(event->clone());
+            deferInput([this, key] {
+                if (actionPending_ || !selectionIntent())
+                    return false;
+                if (document_->mode == UE_WINDOWED) {
+                    uint64_t options = uint32_t(key->key());
+                    if (key->modifiers() & Qt::ShiftModifier)
+                        options |= uint64_t(1) << 32;
+                    if (key->modifiers() & Qt::ControlModifier)
+                        options |= uint64_t(1) << 33;
+                    emitNavigation(options);
+                } else
+                    ScintillaEditBase::keyPressEvent(key.get());
+                return true;
+            });
+            event->accept();
+            return;
         }
         if (event->matches(QKeySequence::Paste)) {
             // Вставка при занятом канале правок откладывается, а не теряется.
@@ -232,30 +270,75 @@ class Editor final : public ScintillaEditBase {
         // ожидание разрешения ввода или занятый канал, ставится в очередь и
         // применяется по порядку: ввод не теряется.
         std::shared_ptr<QKeyEvent> key(event->clone());
-        deferInput([this, key] { return captureKey(key.get()); });
+        const auto upper = std::max<qsizetype>(8, key->text().size() * 6);
+        if (upper <= UE_MAX_PAYLOAD_BYTES)
+            deferCapture(1, size_t(upper), [this, key] {
+                ScintillaEditBase::keyPressEvent(key.get());
+                return UE_OK;
+            });
+        else
+            deferInput([this, key] { return captureKey(key.get()); });
         event->accept();
     }
     void inputMethodEvent(QInputMethodEvent *event) override {
         if (!event->commitString().isEmpty() || event->replacementLength()) {
-            if (edits_->ready()) {
+            const auto text = event->commitString();
+            const auto replacementStart = event->replacementStart();
+            const auto replacementLength = event->replacementLength();
+            if (!replacementStart && !replacementLength && text.isValidUtf16() && text.size() <= UE_MAX_PAYLOAD_BYTES / 6) {
+                deferCapture(2, size_t(std::max<qsizetype>(1, text.size() * 6)), [this, text] {
+                    replaceIME(text);
+                    return UE_OK;
+                });
+                event->accept();
+                return;
+            }
+            // IME commit имеет тот же порядок, что клавиши. Занятый State не
+            // разрешает терять уже завершённую композицию ОС.
+            deferInput([this, text, replacementStart, replacementLength] {
+                if (!edits_->ready())
+                    return false;
                 const auto caret = send(SCI_GETCURRENTPOS);
-                if (event->replacementStart() || event->replacementLength()) {
-                    if (!selectionIntent()) {
-                        event->ignore();
-                        return;
-                    }
+                if (replacementStart || replacementLength) {
+                    if (!selectionIntent())
+                        return false;
                     const auto start = send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(caret),
-                                            event->replacementStart());
+                                            replacementStart);
                     const auto end = send(SCI_POSITIONRELATIVECODEUNITS, uptr_t(start),
-                                          event->replacementLength());
-                    if (start < 0 || end < start) {
-                        event->ignore();
-                        return;
-                    }
+                                          replacementLength);
+                    if (start < 0 || end < start)
+                        return true;
                     send(SCI_SETSEL, uptr_t(start), end);
                 }
-                edits_->proposeText(event->commitString(), 2);
-            }
+                // Большой commit остаётся потоковым; обычная композиция
+                // показывается немедленно и проходит bounded capture как клавиша.
+                if (!text.isValidUtf16() || text.size() > UE_MAX_PAYLOAD_BYTES / 3)
+                    return edits_->proposeText(text, 2);
+                auto normalized = text;
+                normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+                normalized.replace(QChar('\r'), QChar('\n'));
+                const auto mode = send(SCI_GETEOLMODE);
+                if (mode != SC_EOL_LF)
+                    normalized.replace(QStringLiteral("\n"), mode == SC_EOL_CRLF
+                        ? QStringLiteral("\r\n") : QStringLiteral("\r"));
+                const auto bytes = normalized.toUtf8();
+                // Нормализация CRLF может увеличить commit сверх одного frame.
+                if (bytes.size() > UE_MAX_PAYLOAD_BYTES)
+                    return edits_->proposeText(text, 2);
+                if (!edits_->beginCapture(2))
+                    return false;
+                const auto status = guarded([&]() -> ue_status {
+                    const auto start = send(SCI_GETSELECTIONSTART);
+                    send(SCI_SETTARGETRANGE, uptr_t(start), send(SCI_GETSELECTIONEND));
+                    // Явная длина сохраняет U+0000 внутри IME commit.
+                    send(SCI_REPLACETARGET, uptr_t(bytes.size()),
+                         reinterpret_cast<sptr_t>(bytes.constData()));
+                    send(SCI_SETEMPTYSELECTION, uptr_t(start + bytes.size()));
+                    return UE_OK;
+                });
+                edits_->finishCapture(status);
+                return true;
+            });
         }
         // Preedit не вставляется в Scintilla/root; commit — одна Go-транзакция.
         event->accept();
@@ -341,6 +424,21 @@ class Editor final : public ScintillaEditBase {
     }
 
   private:
+    /** replaceIME вставляет завершённую композицию с EOL документа и явной
+     * длиной (U+0000 сохраняется). Caller уже открыл bounded capture. */
+    void replaceIME(QString text) {
+        text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        text.replace(QChar('\r'), QChar('\n'));
+        const auto mode = send(SCI_GETEOLMODE);
+        if (mode != SC_EOL_LF)
+            text.replace(QStringLiteral("\n"), mode == SC_EOL_CRLF
+                ? QStringLiteral("\r\n") : QStringLiteral("\r"));
+        const auto bytes = text.toUtf8();
+        const auto start = send(SCI_GETSELECTIONSTART);
+        send(SCI_SETTARGETRANGE, uptr_t(start), send(SCI_GETSELECTIONEND));
+        send(SCI_REPLACETARGET, uptr_t(bytes.size()), reinterpret_cast<sptr_t>(bytes.constData()));
+        send(SCI_SETEMPTYSELECTION, uptr_t(start + bytes.size()));
+    }
     /** captureKey применяет одно редактирующее нажатие; false — канал правок занят. */
     bool captureKey(QKeyEvent *event) {
         if (!edits_->beginCapture())
@@ -360,13 +458,51 @@ class Editor final : public ScintillaEditBase {
      * встаёт за ней. Ввод применяется, когда Go разрешит его документу; документ
      * только для чтения разрешения не получает, и ввод к нему не применяется. */
     void deferInput(std::function<bool()> attempt) {
-        pendingInput_.push_back(std::move(attempt));
+        pendingInput_.push_back({std::move(attempt), {}, 0, 0, false});
+        drainInput();
+    }
+    /** deferCapture объединяет только уже накопленный соседний ввод одного
+     * источника. Первая буква не ждёт debounce; одна правка остаётся in-flight. */
+    void deferCapture(uint32_t origin, size_t upper, std::function<ue_status()> mutate) {
+        const bool canPreview = !actionPending_ && std::all_of(pendingInput_.begin(), pendingInput_.end(),
+            [](const PendingInput &input) { return input.previewed; });
+        pendingInput_.push_back({{}, std::move(mutate), origin, upper, false});
+        if (canPreview && edits_->beginPreview(origin, upper)) {
+            const auto status = guarded(pendingInput_.back().mutate);
+            edits_->finishCapture(status);
+            pendingInput_.back().previewed = true;
+        }
         drainInput();
     }
     /** drainInput применяет отложенный ввод, пока канал правок свободен. */
     void drainInput() {
         while (!pendingInput_.empty()) {
-            if (!pendingInput_.front()()) {
+            if (pendingInput_.front().previewed && edits_->flushPreview()) {
+                do { pendingInput_.pop_front(); }
+                while (!pendingInput_.empty() && pendingInput_.front().previewed);
+                continue;
+            }
+            if (pendingInput_.front().previewed) {
+                if (!inputRetry_.isActive()) inputRetry_.start();
+                return;
+            }
+            if (pendingInput_.front().mutate && edits_->beginCapture(pendingInput_.front().origin)) {
+                const auto origin = pendingInput_.front().origin;
+                size_t bytes = 0;
+                auto status = UE_OK;
+                while (!pendingInput_.empty() && pendingInput_.front().mutate &&
+                       pendingInput_.front().origin == origin &&
+                       bytes + pendingInput_.front().upper <= UE_MAX_PAYLOAD_BYTES) {
+                    bytes += pendingInput_.front().upper;
+                    status = guarded(pendingInput_.front().mutate);
+                    pendingInput_.pop_front();
+                    if (status != UE_OK)
+                        break;
+                }
+                edits_->finishCapture(status);
+                continue;
+            }
+            if (pendingInput_.front().mutate || !pendingInput_.front().attempt()) {
                 if (!inputRetry_.isActive())
                     inputRetry_.start();
                 return;
@@ -399,20 +535,36 @@ class Editor final : public ScintillaEditBase {
         if (result != UE_OK)
             QApplication::beep();
     }
-    void emitAction(uint64_t action) noexcept {
+    ue_status emitAction(uint64_t action) noexcept {
         const auto result = guarded(
             [&]() -> ue_status { return sendEditorAction(*document_, this, sink_, action); });
         // При исчерпании кредита действие не выполняется локально.
-        if (result != UE_OK)
+        if (result != UE_OK && result != UE_BUSY)
             QApplication::beep();
+        return result;
     }
     NativeDocument *document_;
     NativeEventSink sink_;
     std::unique_ptr<EditEvents> edits_;
-    std::deque<std::function<bool()>> pendingInput_;
+    /** PendingInput содержит либо действие/streaming proposal, либо bounded
+     * native мутацию с верхней оценкой её UTF-8 payload для общего capture. */
+    struct PendingInput {
+        std::function<bool()> attempt;
+        std::function<ue_status()> mutate;
+        uint32_t origin;
+        size_t upper;
+        bool previewed;
+    };
+    std::deque<PendingInput> pendingInput_;
+    /** actionPending_ удерживает ввод между доставкой действия и ответом Go. */
+    bool actionPending_ = false;
     QTimer inputRetry_;
 };
 } // namespace
+
+void queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier) {
+    static_cast<Editor *>(editor)->queueAction(std::move(send), barrier);
+}
 
 NativeController::NativeController(NativeEventChannel channel)
     : thread_(QThread::currentThread()), channel_(std::move(channel)),
@@ -641,9 +793,9 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
             request.window_generation <= document.windowGeneration || payload.size() != 8)
             return UE_STALE_REVISION;
         const auto length = qFromLittleEndian<quint64>(payload.constData());
-        if (length != uint64_t(editor->send(SCI_GETLENGTH)))
+        if (length != static_cast<Editor *>(editor)->expectedLength())
             return UE_INVALID;
-        static_cast<Editor *>(editor)->resolveProposal();
+        static_cast<Editor *>(editor)->resolveProposal(true);
         document.windowMap = {request.arg1, request.expected_revision, request.window_generation,
                               length};
         document.projectedRevision = request.expected_revision;
@@ -757,6 +909,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         document.windowGeneration = binding.generation;
         document.loading = false;
         document.inputEnabled = request.kind == UE_CMD_FINISH_PROJECTION_STATE && request.arg0 == 1;
+        document.inputPermitted = document.inputEnabled;
+        static_cast<Editor *>(editor)->resumeInput();
         editor->send(SCI_EMPTYUNDOBUFFER);
         lineNumberMargin(editor, document.mode);
         editor->send(SCI_SETSEL, anchor, caret);
@@ -868,6 +1022,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         if (request.arg0 > 1)
             return UE_INVALID;
         document.inputEnabled = request.arg0 == 1;
+        document.inputPermitted = document.inputEnabled;
+        static_cast<Editor *>(editor)->resumeInput();
         return UE_OK;
     }
     if (request.kind == UE_CMD_SET_SELECTION) {

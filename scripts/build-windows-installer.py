@@ -17,6 +17,7 @@ import urllib.request
 
 import build as builder
 from windows_runtime import check_runtime
+from windows_typing import check_typing
 
 # Конфигурация установщика и pinned compiler находятся в checkout.
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,12 +30,12 @@ def _validate_build(build: Path, version: str) -> None:
     tests = json.loads((build / "reports/windows-ci.json").read_text(encoding="utf-8"))
     if compiled.get("status") != "PASS" or compiled.get("scope") != "application-build" or compiled.get("version") != version:
         raise ValueError("Нет подтверждённой сборки указанной версии")
-    required = {"go-test", "go-race", "go-vet"}
+    required = {"go-test", "go-race", "go-vet", "qt-typing"}
     checks = tests.get("checks", [])
     if (tests.get("status") != "PASS" or tests.get("scope") != "windows-ci" or tests.get("native_windows") is not True
             or tests.get("runtime") != "PASS" or {c.get("id") for c in checks} != required
             or any(c.get("status") != "PASS" for c in checks)):
-        raise ValueError("Для installer нужны PASS нативных Windows runtime/Go/race/vet")
+        raise ValueError("Для installer нужны PASS нативных Windows runtime/Go/race/vet и GUI ввода")
     for name in ["uniedit.exe", "uniedit-worker.exe", "Qt6Core.dll", "Qt6Core5Compat.dll", "platforms/qwindows.dll", "licenses/qt-build.json"]:
         if not (build / "bin" / name).is_file():
             raise ValueError("Отсутствует runtime installer: " + name)
@@ -87,6 +88,8 @@ def _smoke(installer: Path, build: Path, output: Path, version: str) -> None:
         try:
             if not check_runtime(target, reports / "installed-runtime", version):
                 raise ValueError("Установленный runtime не прошёл проверку")
+            if not check_typing(target, reports / "installed-typing"):
+                raise ValueError("Ввод установленного приложения не прошёл проверку")
         finally:
             uninstaller = target / "unins000.exe"
             if uninstaller.exists():
