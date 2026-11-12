@@ -53,7 +53,7 @@ Windows дополнительно доставляет WM_CHAR через Windo
 в eventFilter перед рисованием. Проверки Linux 2026-11-12:
 
 - Новый документ, headless Qt + race: 100/100 символов в каждой серии;
-  p95 1,820 мс (Qt key), 5,873 мс (IME), максимум 22,355 мс, Document неизменен.
+  p95 1,451 мс (Qt key), 1,437 мс (IME), максимум 1,780 мс, Document неизменен.
 - Настоящее окно Wayland/GTK3 на этом хосте + race: p95 4,875/1,607 мс,
   максимум 8,226 мс. Save As, Backspace, Undo, Save, естественный фокус и
   последовательность Ctrl+A/C → Right → Backspace → Ctrl+A/C — PASS.
@@ -61,9 +61,9 @@ Windows дополнительно доставляет WM_CHAR через Windo
   закрытия с Save As — PASS под race.
 - После patch модификаторов: 31 нативный Qt-набор, 233 PASS, 0 FAIL.
   Go, Go race, vet, staticcheck — PASS; Python — 37 PASS.
-  Полный Qt-прогон: 94 PASS, 8 SKIP, 0 FAIL (277,372 с).
+  Полный Qt-прогон после исправления Observe: 94 PASS, 8 SKIP, 0 FAIL (268,907 с).
   SKIP — отдельные явные performance/crash-профили, не тесты исправленного ввода.
-  В полном прогоне нового документа p95 1,518/2,558 мс, максимум 5,315 мс.
+  В полном прогоне нового документа p95 1,607/1,517 мс, максимум 2,523 мс.
 - Отмена поиска и checkpoint двух документов: 3 серии × 10 отмен — PASS под race.
 
 Нативный Windows CI `43181547817` прошёл Qt keyboard/IME/WM_CHAR (100/100,
@@ -72,8 +72,8 @@ Document неизменен), но **не прошёл** ввод установ
 и IME run `43189583175` прошёл ввод **установленного exe** через VK_PACKET и RU
 раскладку (200 символов), но выявил ошибку модификаторов Backspace. GUI gate:
 p95 завершённого paint 2,210/2,141/2,332 мс (keyboard/IME/Windows WM_CHAR),
-максимум 20,875 мс, Document неизменен. Installer не опубликован; окончательный
-gate выполняется после исправления модификаторов. Прежние метрики до Paint не
+максимум 20,875 мс, Document неизменен. На этом этапе installer не публиковался; окончательный
+gate после исправления модификаторов выполнен в run `43196690209` (ниже). Прежние метрики до Paint не
 выдаются за измерение завершённой перерисовки.
 
 Run `43193647682`: Go/race/vet PASS, keyboard paint p95 1,640 мс, но Save As
@@ -82,7 +82,11 @@ Run `43193647682`: Go/race/vet PASS, keyboard paint p95 1,640 мс, но Save As
 `очередь observer: 256/256`, затем тот же отказ. Исправлено чтение событий во время
 набора и drain; ёмкость не увеличена. Добавлена серия `observer_progress`, которая
 до исправления падала, после него прошла (100/100, Save/Backspace/Undo/Save).
-До итогового Windows PASS installer остаётся неопубликованным.
+Этот отказ harness устранён до итогового Windows PASS; installer этого отказавшего run не публиковался.
+
+Дополнительная диагностика поставочного exe из `43193647682` в Wine остановилась
+до ввода на `worker AccessDenied (operation=1 request=2)` при initialize State.
+Она не считается нативной Windows проверкой и не подтверждает ввод/Save в Wine.
 
 Для installer обязательны `qt-typing` на нативном Windows Qt и отдельный
 `scripts/windows_typing.py` **для установленного exe**: настоящий SendInput,
@@ -91,4 +95,26 @@ Undo, Ctrl+S и штатный выход. Тест запускает
 свой процесс и изолированный профиль, проверяет весь сохранённый файл.
 
 Физическая клавиатура, конкретный IME Windows и пользовательская проверка на
-машине владельца — NOT_RUN. Предварительная версия 2 пока не опубликована.
+машине владельца — NOT_RUN. [v0.1.0-preview.2](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.2) опубликован как prerelease.
+
+## Итоговый нативный Windows gate
+
+[Windows CI 43196690209](https://github.com/drblez/uniedit/actions/runs/43196690209),
+commit `836e4e6e361836dd65db5e0e1265a49ba215ea1b`: **PASS**.
+
+- Go, Go race, vet, Qt GUI typing, build/runtime, install/uninstall — PASS.
+- Новый документ: keyboard/IME/WM_CHAR по 100 символов, p95 завершённого
+  paint 2,209/2,165/2,294 мс, максимум 4,174 мс. Scintilla Document неизменен.
+- Серия `observer_progress`: 100/100, p95 2,292 мс; Save As и shutdown — PASS.
+- Установленный exe: SendInput VK_PACKET 100 символов и RU-раскладка ещё 100;
+  Ctrl+A/C → Right → Backspace → Ctrl+A/C, Undo, точные bytes Ctrl+S и
+  штатный exit — PASS. Runtime запущен без PATH SDK, профиль изолирован.
+- Физическая клавиатура, конкретный IME ОС и пользовательская приёмка — NOT_RUN.
+
+Installer SHA-256: `cd115db804efde21a19c9bf43931748b9cdccad2e58c24294722e7aeca0a8491`.
+
+[Публикация 43199239730](https://github.com/drblez/uniedit/actions/runs/43199239730):
+**PASS**. Release опубликован (prerelease, не draft); серверный digest совпадает
+с испытанным installer. Asset: `UniEdit-0.1.0-preview.2-windows-amd64-setup.exe`,
+21 977 018 байт. Повторное скачивание опубликованных assets подтвердило тот же
+SHA-256 установщика и checksum-файла. Preview.1 не изменялся.

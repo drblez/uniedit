@@ -67,3 +67,25 @@ SHA-256: `484a50717d3660894675fe6855929bc4f6354b039147783b2895f045a117e113`.
 cross-build/vet/Staticcheck Windows platform, GoDoc и Python pydoc; Python 36 PASS,
 actionlint для обоих workflows — PASS. Отчёты: `build/reports/windows-owner-*`,
 `build/windows/ci-python-tests.log`, `build/github-actions/43157510942/reports`.
+
+## Исправление ввода — v0.1.0-preview.2
+
+[Windows CI 43196690209](https://github.com/drblez/uniedit/actions/runs/43196690209),
+коммит `836e4e6e361836dd65db5e0e1265a49ba215ea1b`: **PASS**. Помимо прежних
+проверок, Qt GUI gate проверяет новый документ, keyboard/IME/WM_CHAR,
+неизменность Scintilla Document, непрерывный ввод и порядок действий.
+P95 завершённой перерисовки — до 2,294 мс, максимум 4,174 мс.
+
+Установленный exe получил 200 символов через Windows SendInput (VK_PACKET
+и RU-раскладка); Ctrl+A/C, Right, Backspace, Undo, точные bytes Ctrl+S и
+штатный exit — **PASS**. Физическая клавиатура и конкретный IME ОС — NOT_RUN.
+Подробности и устранённые регрессии: [typing.md](typing.md).
+
+[Публикация 43199239730](https://github.com/drblez/uniedit/actions/runs/43199239730):
+**PASS**. [Скачать v0.1.0-preview.2](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.2).
+Release — prerelease, не draft; preview.1 сохранён без замены assets.
+
+Installer: `UniEdit-0.1.0-preview.2-windows-amd64-setup.exe`, 21 977 018 байт.
+SHA-256: `cd115db804efde21a19c9bf43931748b9cdccad2e58c24294722e7aeca0a8491`.
+Серверный digest и hash повторно скачанного release совпадают с испытанным artifact.
+Authenticode — NOT_CONFIGURED.
