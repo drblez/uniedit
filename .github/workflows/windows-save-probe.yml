@@ -1,4 +1,4 @@
-name: Windows save profile diagnosis
+name: Windows file tests
 
 on:
   push:
@@ -23,5 +23,5 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: false
-      - name: Probe existing file owner and save checks
-        run: go test -count=1 -v -run '^TestWindowsSaveProfileProbe$' ./internal/platform
+      - name: Test Windows file operations
+        run: go test -count=1 -v ./internal/platform
