@@ -96,6 +96,10 @@ type desktopJob struct {
 	line uint64
 	// browseOnly запрашивает SourceRoot без подготовки Edit.
 	browseOnly bool
+	// follow включает живое наблюдение при явном открытии журнала редактора.
+	follow bool
+	// wrapOnOpen сохраняет настройку существующей вкладки при перечитывании.
+	wrapOnOpen bool
 	// position передаёт точную позицию внутреннего refresh без округления шкалой.
 	position             *document.DocPosition
 	style                *desktopStyleResult
@@ -129,6 +133,8 @@ type desktopResult struct {
 
 // desktopRecord связывает одну Go-модель с текущей native проекцией и pending I/O.
 type desktopRecord struct {
+	// externalSeen подавляет повтор окна для уже подтверждённой внешней версии.
+	externalSeen *externalObservation
 	// structure — optional lazy cache текущего immutable snapshot.
 	structure *desktopStructure
 
@@ -152,6 +158,8 @@ type desktopRecord struct {
 	// follow/followFile принадлежат serial desktop owner; файл закрывается при Stop.
 	follow     *source.Follow
 	followFile *worker.RemoteFile
+	// followResetRevision отделяет безопасный replay клавиш после append от rotation/truncate.
+	followResetRevision uint64
 	// autoScroll независим от разрешения Follow.
 	autoScroll   bool
 	followStatus string
@@ -243,11 +251,13 @@ type desktopOwner struct {
 	index         *OpenDocuments
 	records       map[document.DocumentID]*desktopRecord
 	// wrapped хранит визуальный режим вкладки независимо от смены её проекции.
-	wrapped    map[document.DocumentID]bool
-	state      *worker.RemoteDirectory
-	namespace  uint64
-	protection *desktopProtection
-	prompts    chan qt.Event
+	wrapped map[document.DocumentID]bool
+	// externalCursor даёт фоновым вкладкам один metadata probe за тик по кругу.
+	externalCursor document.DocumentID
+	state          *worker.RemoteDirectory
+	namespace      uint64
+	protection     *desktopProtection
+	prompts        chan qt.Event
 
 	registry       *session.Registry
 	registryFile   *worker.RemoteFile
@@ -396,6 +406,9 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 				err = o.installEditor(ctx, record)
 			}
 		}
+		if err == nil && job.follow && record.editor == nil && (record.follow == nil || !record.follow.Snapshot().Enabled) {
+			_, err = o.browseAction(ctx, record, desktopJob{action: qt.FollowAction})
+		}
 		return DesktopEvent{Kind: "Activated", DocumentID: decision.Existing, Mode: document.Browse, ReadOnly: record.source.ReadOnlyRequested}, err
 	}
 	ticket := decision.Ticket
@@ -476,10 +489,26 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 	committed = true
 	// Native уже владеет своей ограниченной копией; Go не хранит дубликат экрана.
 	record.page = &opened.Page
+	if job.wrapOnOpen {
+		if o.wrapped == nil {
+			o.wrapped = make(map[document.DocumentID]bool)
+		}
+		o.wrapped[state.ID] = true
+		req := o.request(record, qt.WrapCommand)
+		req.Arg0 = 1
+		if _, err = o.client.Call(ctx, req, nil); err != nil {
+			return event, err
+		}
+	}
 	if err = o.navigationMetadata(ctx, record); err != nil {
 		return event, err
 	}
 	if job.browseOnly {
+		if job.follow {
+			if _, err = o.browseAction(ctx, record, desktopJob{action: qt.FollowAction}); err != nil {
+				return event, err
+			}
+		}
 		if o.options.Startup.Index || o.options.IndexingPolicy != nil && o.options.IndexingPolicy.Snapshot().Allowed {
 			r := record
 			r.indexManual = o.options.Startup.Index
@@ -962,6 +991,11 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			observe(DesktopEvent{Kind: "Stopped"})
 			return failure
 		case result := <-results:
+			if result.job.action == desktopFollowTick {
+				// Долгий тик не может сразу запустить следующий и вытеснить
+				// накопленные клавиши: период отсчитывается от завершения.
+				lastFollow = time.Now()
+			}
 			if cancelOperation != nil {
 				cancelOperation()
 				cancelOperation = nil
@@ -1265,7 +1299,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 							notice = "Журнал редактора не ведётся"
 						case pending == nil:
 							explicitFormat = nil
-							pending = &desktopJob{path: filepath.Join(options.LogPath, "uniedit.log"), browseOnly: true}
+							pending = &desktopJob{path: filepath.Join(options.LogPath, "uniedit.log"), browseOnly: true, follow: true}
 						}
 					case qt.CancelAction:
 						if exports := owner.exportsPtr.Load(); exports != nil {
@@ -1387,6 +1421,10 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				case pendingPanels != nil:
 					job = desktopJob{action: desktopPanelState, panelState: pendingPanels}
 					pendingPanels = nil
+				case time.Since(lastFollow) >= 250*time.Millisecond:
+					// Поток стрелок/прокрутки не должен вытеснять слежение бесконечно.
+					job.action = desktopFollowTick
+					lastFollow = time.Now()
 				case len(controls) > 0:
 					job = controls[0]
 					controls = controls[1:]
@@ -1397,9 +1435,6 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					job.path = options.Startup.Paths[initial]
 					job.browseOnly = options.Startup.Browse
 					initial++
-				case time.Since(lastFollow) >= 250*time.Millisecond:
-					job.action = desktopFollowTick
-					lastFollow = time.Now()
 				case owner.indexActive.Load() && owner.searchActive.Load() == 0:
 					job.action = desktopIndexTick
 				default:

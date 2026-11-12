@@ -154,6 +154,11 @@ func (o *desktopOwner) captureBrowseView(r *desktopRecord, snapshot qt.ViewSnaps
 	if r.page == nil {
 		return document.ErrStale
 	}
+	if r.page.WindowMap.Length == 0 {
+		r.serial = snapshot.Serial
+		r.xOffset = snapshot.XOffset
+		return nil
+	}
 	local := func(offset uint64) (document.DocPosition, error) {
 		return r.page.Position(offset, document.Revision(r.revision), r.generation)
 	}
@@ -163,7 +168,7 @@ func (o *desktopOwner) captureBrowseView(r *desktopRecord, snapshot qt.ViewSnaps
 	}
 	state := r.source.View.Snapshot()
 	state.Viewport = viewport
-	r.xOffset = 0
+	r.xOffset = snapshot.XOffset
 	if !force && snapshot.Serial == r.serial {
 		return r.source.View.Apply(state.Revision, state)
 	}

@@ -238,6 +238,9 @@ func (o *desktopOwner) tabMetadata(ctx context.Context, r *desktopRecord) error 
 	if title == "." || title == "" {
 		title = "Без имени"
 	}
+	if r.externalSeen != nil {
+		title += " [изменён на диске]"
+	}
 	if r.pendingSave.ID != 0 {
 		title += " [сохранение требует проверки]"
 	}
@@ -363,7 +366,7 @@ func (o *desktopOwner) capture(ctx context.Context, r *desktopRecord, s *qt.View
 			if err != nil {
 				return err
 			}
-			if ack.Arg1 == 0 {
+			if ack.Payload == 0 {
 				return nil
 			}
 			snapshot, err := qt.DecodeViewSnapshot(ack)
@@ -754,7 +757,11 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 		return o.indexTick(ctx)
 	}
 	if job.action == desktopFollowTick {
-		return DesktopEvent{Kind: "FollowTick"}, o.followTick(ctx)
+		err := o.followTick(ctx)
+		if err == nil {
+			err = o.externalTick(ctx)
+		}
+		return DesktopEvent{Kind: "FollowTick"}, err
 	}
 	if job.exportFallback != nil {
 		text := "Недостаточно ресурсов для полного буфера обмена. Экспортировать те же результаты в UTF-8 файл?"
@@ -903,30 +910,63 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 	}
 	// Save не использует локальный диапазон: intent относится к актуальному root
 	// после завершения ранее принятой native proposal.
-	if job.action != qt.SaveAction && job.action != qt.SaveAsAction && (job.revision != r.revision || job.generation != r.generation) {
-		return DesktopEvent{}, document.ErrStale
+	if r.editor == nil && job.action == qt.AutoScrollAction {
+		job.revision, job.generation, job.snapshot = r.revision, r.generation, nil
 	}
-	if r.editor == nil && job.snapshot != nil {
-		snapshot := *job.snapshot
-		// Shift-click использует глобальный anchor, даже когда native показывает
-		// только его обрезанный край на resident странице. selectBrowse применит target.
-		if job.action == qt.SelectPositionAction && job.arg&(1<<63) != 0 {
-			state := r.source.View.Snapshot()
-			anchor := state.Cursor
-			if state.Selection.Active {
-				anchor = state.Selection.Range.Start
-				if anchor == state.Cursor {
-					anchor = state.Selection.Range.End
+	if job.action != qt.SaveAction && job.action != qt.SaveAsAction && (job.revision != r.revision || job.generation != r.generation) {
+		if r.editor == nil && r.follow != nil && r.follow.Snapshot().Enabled {
+			// Append сохраняет raw позиции и intent клавиши. Снимок прежней страницы
+			// не переносится в новую карту; локальные mouse offsets не переигрываются.
+			if job.revision >= max(uint64(1), r.followResetRevision) && job.revision <= r.revision {
+				switch job.action {
+				case qt.NavigateAction, qt.NextPageAction, qt.PreviousPageAction, qt.SeekAction, qt.GoToLineAction, qt.SelectAllAction, qt.CopyAction, qt.WrapAction, qt.FollowAction, qt.AutoScrollAction, qt.FindAction, qt.FindNextAction:
+					job.revision, job.generation, job.snapshot = r.revision, r.generation, nil
+				default:
+					return DesktopEvent{Kind: "Cancelled", DocumentID: r.source.Document.Snapshot().ID}, nil
+				}
+			} else {
+				return DesktopEvent{Kind: "Cancelled", DocumentID: r.source.Document.Snapshot().ID}, nil
+			}
+		} else {
+			return DesktopEvent{}, document.ErrStale
+		}
+	}
+	if r.editor == nil && r.autoScroll {
+		switch job.action {
+		case qt.NavigateAction, qt.NextPageAction, qt.PreviousPageAction, qt.SeekAction, qt.GoToLineAction, qt.SelectPositionAction, qt.SelectAllAction:
+			r.autoScroll = false
+			if err := o.browseMetadata(ctx, r); err != nil {
+				return DesktopEvent{}, err
+			}
+		}
+	}
+	if r.editor == nil {
+		if job.snapshot == nil {
+			if err := o.capture(ctx, r, nil); err != nil {
+				return DesktopEvent{}, err
+			}
+		} else {
+			snapshot := *job.snapshot
+			// Shift-click использует глобальный anchor, даже когда native показывает
+			// только его обрезанный край на resident странице. selectBrowse применит target.
+			if job.action == qt.SelectPositionAction && job.arg&(1<<63) != 0 {
+				state := r.source.View.Snapshot()
+				anchor := state.Cursor
+				if state.Selection.Active {
+					anchor = state.Selection.Range.Start
+					if anchor == state.Cursor {
+						anchor = state.Selection.Range.End
+					}
+				}
+				if _, visible := pageLocal(r.page, anchor); !visible {
+					snapshot.Serial = r.serial
 				}
 			}
-			if _, visible := pageLocal(r.page, anchor); !visible {
-				snapshot.Serial = r.serial
+			if err := o.capture(ctx, r, &snapshot); err != nil {
+				return DesktopEvent{}, err
 			}
+			r.serial = job.snapshot.Serial
 		}
-		if err := o.capture(ctx, r, &snapshot); err != nil {
-			return DesktopEvent{}, err
-		}
-		r.serial = job.snapshot.Serial
 	}
 	if job.action == qt.WrapAction {
 		err := o.toggleWrap(ctx, r)
@@ -1084,8 +1124,13 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 		}
 	case qt.SaveAction, qt.SaveAsAction:
 		err = o.saveDocument(ctx, r, job.action == qt.SaveAsAction)
+		protectSource := r.externalSeen != nil || r.saveTarget == r.editor.SourcePath
 		for errors.Is(err, ErrSaveConflict) {
-			choice, _, promptErr := o.prompt(ctx, r, 3, "Файл назначения изменился. Правки сохранены в буфере. Выберите дальнейшее действие.")
+			kind := uint64(3)
+			if protectSource {
+				kind = externalChangeDialog
+			}
+			choice, _, promptErr := o.prompt(ctx, r, kind, "Файл назначения изменился. Правки сохранены в буфере. Сохраните их под другим именем или перечитайте файл.")
 			if promptErr != nil {
 				return DesktopEvent{}, promptErr
 			}
@@ -1094,6 +1139,15 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 				break
 			}
 			if choice == 2 {
+				if r.editor.Document.Snapshot().Dirty {
+					confirmed, _, e := o.prompt(ctx, r, 9, "Перечитать файл и отбросить несохранённые изменения этой вкладки?")
+					if e != nil {
+						return DesktopEvent{}, e
+					}
+					if confirmed != 1 {
+						return DesktopEvent{Kind: "Action", DocumentID: r.source.Document.Snapshot().ID}, nil
+					}
+				}
 				return o.reloadDocument(ctx, r)
 			}
 			var next context.Context
@@ -1103,7 +1157,7 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 			}
 			if choice == 1 {
 				err = o.saveDocument(next, r, true)
-			} else if choice == 3 {
+			} else if choice == 3 && kind != externalChangeDialog {
 				version, readErr := o.currentVersion(next, r.saveTarget)
 				if readErr != nil {
 					err = readErr

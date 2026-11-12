@@ -162,7 +162,7 @@ Dialogs::Dialogs(QWidget *parent, NativeEventSink sink)
 ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
     if (dialog_ || pending_)
         return UE_BUSY;
-    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 11 || request.arg1 ||
+    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 12 || request.arg1 ||
         request.flags)
         return UE_INVALID;
     QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
@@ -186,7 +186,7 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
             else
                 complete(0);
         });
-    } else if (request.arg0 == 2 || request.arg0 == 3 || request.arg0 == 4 || request.arg0 == 9 || request.arg0 == 10) {
+    } else if (request.arg0 == 2 || request.arg0 == 3 || request.arg0 == 4 || request.arg0 == 9 || request.arg0 == 10 || request.arg0 == 12) {
         // Панель выбора ISPF (макеты 9–13) вместо QMessageBox: номер пункта равен коду ответа Go,
         // отмена (для вида 10 — «Позже») даёт 0, как прежняя кнопка по умолчанию.
         const QString cancelHint = QStringLiteral("Enter без номера, F3, F12 или Esc - отмена.");
@@ -195,6 +195,11 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
             panel = choicePanel(parent_, QStringLiteral("Несохранённые изменения"), text,
                                 {QStringLiteral("Сохранить"), QStringLiteral("Не сохранять")},
                                 QStringLiteral("Enter без номера, F3, F12 или Esc - отмена: документ остаётся открытым."),
+                                QStringLiteral("Выполнить"), QStringLiteral("Отмена"));
+        else if (request.arg0 == 12)
+            panel = choicePanel(parent_, QStringLiteral("Файл изменён вне редактора"), text,
+                                {QStringLiteral("Сохранить как…"), QStringLiteral("Перечитать файл")},
+                                QStringLiteral("F12 или Esc - оставить текущий буфер и его Undo."),
                                 QStringLiteral("Выполнить"), QStringLiteral("Отмена"));
         else if (request.arg0 == 3)
             panel = choicePanel(parent_, QStringLiteral("Файл назначения изменён"), text,

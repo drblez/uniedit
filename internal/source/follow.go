@@ -257,6 +257,27 @@ func (f *Follow) Poll(ctx context.Context, input FollowInput, emit func([]byte) 
 	return f.state, nil
 }
 
+// ObserveTail наблюдает актуальный конец живого файла для ленивого Browse.
+// ctx управляет отменой, input заимствуется на время вызова. Возвращает событие
+// append/rotation/truncate либо ошибку, сохраняя прежний вид до публикации.
+// Поток bytes не выдаётся: после обычной порции ≤64 КиБ большой backlog
+// пропускается до проверенного EOF с чтением ≤12 последних bytes. Decoder
+// сохраняет неполный scalar/CR; промежуточный текст читается viewport по запросу.
+// Поэтому скорость writer не ограничивается скоростью последовательного decode.
+func (f *Follow) ObserveTail(ctx context.Context, input FollowInput) (FollowUpdate, error) {
+	update, err := f.Poll(ctx, input, func([]byte) error { return ctx.Err() })
+	if err != nil || update.Kind != FollowAppend || update.NeedsRebind || update.Offset >= update.Current.Size {
+		return update, err
+	}
+	tail, err := NewFollowTail(ctx, input, update.Current, f.format)
+	if err != nil {
+		return f.failed(err)
+	}
+	*f = *tail
+	f.state.Kind = FollowAppend
+	return f.state, nil
+}
+
 // NewFollowTail начинает наблюдение у текущего EOF без прохода по всему файлу.
 // ctx/reader заимствуются до возврата, version/format закрепляют snapshot.
 // Читает ≤12 последних bytes для переноса незавершённого UTF-8/UTF-16/CRLF;

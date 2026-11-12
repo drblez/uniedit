@@ -71,7 +71,8 @@ const (
 	ReleaseViewCommand = C.UE_CMD_RELEASE_VIEW
 	// DisposeViewCommand — уничтожает view лишь при единственной оставшейся ссылке.
 	DisposeViewCommand = C.UE_CMD_DISPOSE_VIEW
-	// ShowViewCommand — активирует существующий готовый view во вкладке.
+	// ShowViewCommand активирует готовый вид; Arg0=0 оставляет порядок вкладок,
+	// иначе Arg0 — handle старой вкладки, перед которой ставится новая. Arg1=0.
 	ShowViewCommand = C.UE_CMD_SHOW_VIEW
 	// SetInputCommand — задаёт допуск native ввода без изменения логического root.
 	SetInputCommand = C.UE_CMD_SET_INPUT

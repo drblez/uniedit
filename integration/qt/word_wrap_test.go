@@ -37,7 +37,14 @@ func wrapState(t *testing.T, width int) [7]uint64 {
 
 // wrapNavigation ждёт завершения Browse-клавиши, пропуская progress без номера действия.
 func wrapNavigation(h *desktopHarness) app.DesktopEvent {
+	previous := h.timeout
+	defer func() { h.timeout = previous }()
+	deadline := time.Now().Add(5 * time.Second)
 	for {
+		h.timeout = time.Until(deadline)
+		if h.timeout <= 0 {
+			h.t.Fatal("нет завершения клавиши за 5 секунд")
+		}
 		event := h.wait("Browsed")
 		if event.Action == qt.NavigateAction {
 			return event

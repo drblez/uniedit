@@ -55,6 +55,17 @@ func observedSource(expected source.FileSource, metadata source.Metadata) bool {
 	return metadata.Regular && !metadata.LinksFollowed && metadata.Permissions.Readable && metadata.Volume != source.VirtualVolume && expected.Version.ObservedEqual(actual)
 }
 
+// observedBrowseSource допускает дописанный хвост при чтении принятого префикса
+// лога. Тот же размер с новым mtime, усечение, смена identity и отказ доступа
+// остаются изменением источника. Это наблюдение metadata, не CAS и не доказательство
+// неизменности произвольно переписанного префикса при одновременном росте файла.
+func observedBrowseSource(expected source.FileSource, metadata source.Metadata) bool {
+	if observedSource(expected, metadata) {
+		return true
+	}
+	return metadata.Regular && !metadata.LinksFollowed && metadata.Permissions.Readable && metadata.Volume != source.VirtualVolume && metadata.Identity == expected.Version.Identity && metadata.Size > expected.Version.Size
+}
+
 // ReadOpenedSource строит первый ограниченный экран SourceRoot Browse. До
 // автономной base/WAL нет Edit и нет обещания защищённой истории. Отдельный
 // пользовательский Edit action переводит ту же модель в защищённый root.
@@ -87,7 +98,7 @@ func readOpenedFormat(ctx context.Context, pool *worker.Pool, ticket *OpenTicket
 	if err != nil {
 		return nil, err
 	}
-	if !observedSource(expected, metadata) {
+	if !observedSource(expected, metadata) && !(ticket.browseOnly && observedBrowseSource(expected, metadata)) {
 		return nil, source.ErrStaleSource
 	}
 	var prefix [4]byte
@@ -145,7 +156,7 @@ func readOpenedFormat(ctx context.Context, pool *worker.Pool, ticket *OpenTicket
 	if err != nil {
 		return nil, err
 	}
-	if !observedSource(expected, metadata) {
+	if !observedSource(expected, metadata) && !(ticket.browseOnly && observedBrowseSource(expected, metadata)) {
 		return nil, source.ErrStaleSource
 	}
 	doc, err := document.NewDocument(document.DocumentOptions{ID: document.DocumentID(expected.ID), RootID: rootID, SourceID: expected.ID, Mode: document.Browse, Format: format, Recovery: document.NoRecovery})

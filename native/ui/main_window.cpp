@@ -28,6 +28,7 @@
 #include <QMimeData>
 #include <QSignalBlocker>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QStringDecoder>
 #include <QTabWidget>
 #include <QToolBar>
@@ -280,8 +281,7 @@ ue_status MainWindow::send(uint64_t id, ue_handle handle, uint64_t argument) noe
                 const auto status = captureEditorState(editor, event.payload_handle);
                 if (status != UE_OK)
                     return status;
-            } else if (auto *browse = dynamic_cast<BigFileView *>(tab.widget.data());
-                       browse && browse->wrappedEditor()) {
+            } else if (auto *browse = dynamic_cast<BigFileView *>(tab.widget.data())) {
                 ue_event snapshot{};
                 const auto status = browse->captureWrapped(snapshot);
                 if (status != UE_OK) return status;
@@ -510,6 +510,14 @@ void MainWindow::activateView(ue_handle handle) {
     if (found != views_.end())
         tabs_->setCurrentWidget(found->second.widget);
 }
+ue_status MainWindow::moveViewBefore(ue_handle handle, ue_handle before) {
+    const auto next = views_.find(handle), previous = views_.find(before);
+    if (next == views_.end() || previous == views_.end()) return UE_STALE_HANDLE;
+    const auto from = tabs_->indexOf(next->second.widget), to = tabs_->indexOf(previous->second.widget);
+    if (from < 0 || to < 0) return UE_STALE_HANDLE;
+    tabs_->tabBar()->moveTab(from, to);
+    return UE_OK;
+}
 ue_status MainWindow::globalActions(uint64_t capabilities) {
     if (capabilities & ~(bit(UE_ACTION_NEW) | bit(UE_ACTION_OPEN) | bit(UE_ACTION_OPEN_ENCODING) |
                          bit(UE_ACTION_PROFILE) | bit(UE_ACTION_LINE_COMMANDS) | bit(UE_ACTION_COMMAND) | bit(UE_ACTION_CANCEL) | bit(UE_ACTION_OPEN_BROWSE) | bit(UE_ACTION_FIND_FILES) | bit(UE_ACTION_EXPORT_RECOVERY) | bit(UE_ACTION_SHOW_LOG)))
@@ -679,6 +687,7 @@ ue_status MainWindow::browseState(const ue_request &request, const QByteArray &p
     const QString status = decoder(payload);
     if (decoder.hasError() || status.contains(QChar(0))) return UE_INVALID;
     tab.follow = request.arg0 & 1; tab.autoscroll = request.arg0 & 2; tab.browseStatus = status;
+    tab.widget->setProperty("uniedit-autoscroll", tab.autoscroll);
     refresh();
     return UE_OK;
 }

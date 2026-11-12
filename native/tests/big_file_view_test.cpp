@@ -9,6 +9,30 @@
 class BigFileViewTest final : public QObject {
     Q_OBJECT
   private slots:
+    /** Навигация, пришедшая во время перепубликации страницы, не теряется. */
+    void navigationRetriesAcrossPageCommit() {
+        bool busy = true;
+        int accepted = 0;
+        uniedit::BigFileView widget([&](ue_event event) {
+            if (busy) return UE_BUSY;
+            if (event.arg0 == UE_ACTION_NAVIGATE) ++accepted;
+            if (event.payload_handle) ue_payload_free(event.payload_handle);
+            return UE_OK;
+        });
+        widget.beginPage();
+        QCOMPARE(widget.appendFragment(1, 0, 0, "first\n"), UE_OK);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        widget.show();
+        widget.beginPage();
+        QTest::keyClick(&widget, Qt::Key_Down);
+        QCOMPARE(accepted, 0);
+        QCOMPARE(widget.appendFragment(1, 0, 0, "next\n"), UE_OK);
+        QCOMPARE(widget.finishPage(), UE_OK);
+        busy = false;
+        QTRY_COMPARE(accepted, 1);
+        QTest::qWait(30);
+        QCOMPARE(accepted, 1);
+    }
     void selectionUsesUTF8BoundariesAndKeepsText() {
         uniedit::BigFileView widget([](ue_event) { return UE_OK; });
         widget.beginPage();

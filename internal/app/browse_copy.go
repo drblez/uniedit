@@ -52,7 +52,7 @@ func (o *desktopOwner) selectionStream(r *desktopRecord) (view.CopyStream, bool,
 		if err != nil {
 			return err
 		}
-		if !observedSource(r.source.Source, metadata) {
+		if !observedBrowseSource(r.source.Source, metadata) {
 			return source.ErrStaleSource
 		}
 		if err = view.StreamSourceSelection(ctx, r.fileNavigator(input), state.Selection.Range, emit); err != nil {
@@ -62,7 +62,7 @@ func (o *desktopOwner) selectionStream(r *desktopRecord) (view.CopyStream, bool,
 		if err != nil {
 			return err
 		}
-		if !observedSource(r.source.Source, metadata) {
+		if !observedBrowseSource(r.source.Source, metadata) {
 			return source.ErrStaleSource
 		}
 		return nil

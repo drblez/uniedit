@@ -58,6 +58,11 @@ class MainWindow final : public QMainWindow {
     /** @param handle Handle вкладки для активации; неизвестный игнорируется.
      * Переключает текущий widget без мутации документа. */
     void activateView(ue_handle handle);
+    /** Сохраняет место вкладки при подготовке перечитанного документа.
+     * @param handle Готовая новая вкладка.
+     * @param before Существующая старая вкладка, перед которой ставится новая.
+     * @return UE_OK либо stale handle; текст/активность/содержимое не меняются. */
+    ue_status moveViewBefore(ue_handle handle, ue_handle before);
     /**
      * Заменяет widget в той же вкладке, сохраняя её заголовок и активность.
      * @param oldHandle Прежний существующий вид, удаляется из registry окна.

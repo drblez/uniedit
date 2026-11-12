@@ -147,6 +147,7 @@ func (o *desktopOwner) saveAt(ctx context.Context, r *desktopRecord, path string
 	}
 	e.SourcePath = path
 	e.Expected = version
+	r.externalSeen = nil
 	e.savedRoot = e.Root.Reference()
 	e.savedFormat = e.Document.Snapshot().Format
 	mutation, mutErr := e.Generations.BeginMutation(heads)
@@ -382,16 +383,39 @@ func (o *desktopOwner) exportSelection(ctx context.Context, r *desktopRecord) er
 // reloadDocument получает явный отказ пользователя от dirty текста. Старый root
 // остаётся зарегистрированным, пока новая версия не подготовлена; ошибка чтения
 // возвращает прежнюю вкладку и индекс, а не уничтожает единственную копию правок.
-func (o *desktopOwner) reloadDocument(ctx context.Context, r *desktopRecord) (DesktopEvent, error) {
+func (o *desktopOwner) reloadDocument(ctx context.Context, r *desktopRecord) (event DesktopEvent, failure error) {
+	if r.filter != nil {
+		if err := o.resetFilter(ctx, r); err != nil {
+			return event, err
+		}
+	}
 	id := r.source.Document.Snapshot().ID
+	if _, err := o.client.Call(ctx, o.request(r, qt.SetInputCommand), nil); err != nil {
+		return event, err
+	}
+	defer func() {
+		if failure != nil && ctx.Err() == nil && o.records[id] == r {
+			failure = errors.Join(failure, o.tabState(ctx, r))
+		}
+	}()
 	if err := o.index.Forget(id); err != nil {
 		return DesktopEvent{}, err
 	}
 	format := r.source.Document.Snapshot().Format
-	event, err := o.open(ctx, desktopJob{path: r.editor.SourcePath, format: &format})
+	event, err := o.open(ctx, desktopJob{path: r.editor.SourcePath, format: &format, wrapOnOpen: o.wrapped[id]})
 	if err != nil {
-		_ = o.index.RebindSource(id, r.source.Source)
-		return event, err
+		if next := o.records[event.DocumentID]; next != nil && next != r {
+			_, cleanupErr := o.closeDocument(ctx, desktopJob{document: uint64(event.DocumentID), view: next.handle, revision: next.revision, generation: next.generation})
+			err = errors.Join(err, cleanupErr)
+		}
+		return event, errors.Join(err, o.index.RebindSource(id, r.source.Source))
+	}
+	if next := o.records[event.DocumentID]; next != nil {
+		req := o.request(next, qt.ShowViewCommand)
+		req.Arg0 = uint64(r.handle)
+		if _, err = o.client.Call(ctx, req, nil); err != nil {
+			return event, err
+		}
 	}
 	if _, err = o.client.Call(ctx, o.request(r, qt.DisposeViewCommand), nil); err != nil {
 		return event, err

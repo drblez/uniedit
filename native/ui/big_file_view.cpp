@@ -11,6 +11,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollBar>
+#include <QWheelEvent>
 #include <QTextCharFormat>
 #include <QTextLayout>
 #include <cstring>
@@ -42,10 +43,17 @@ BigFileView::BigFileView(NativeEventSink sink) : sink_(std::move(sink)) {
                      qOverload<>(&QWidget::update));
     QObject::connect(horizontalScrollBar(), &QScrollBar::valueChanged, viewport(),
                      qOverload<>(&QWidget::update));
+    for (auto *bar : {verticalScrollBar(), horizontalScrollBar()}) {
+        connect(bar, &QScrollBar::sliderPressed, this, [this] { pauseAutoScroll(); });
+        connect(bar, &QScrollBar::actionTriggered, this, [this](int) { pauseAutoScroll(); });
+    }
 }
 int BigFileView::lineHeight() const { return std::max(1, fontMetrics().height()); }
 void BigFileView::beginPage() {
     selectionTimer_.stop();
+    // Локальная мышиная позиция принадлежит прежней карте; глобальная клавиша
+    // может быть повторена после Finish с новым binding.
+    if (pendingKind_ == UE_ACTION_SELECT_POSITION) selectionRetry_ = false;
     // Одна старая и одна новая страница: загрузка не меняет ни одного pixel
     // показанного документа. Неуспешный draft можно заменить следующим Begin.
     std::vector<Fragment>().swap(draft_);
@@ -108,7 +116,8 @@ ue_status BigFileView::finishPage() {
     loading_ = false;
     selectionTimer_.stop();
     if (pendingKind_ == UE_ACTION_SELECT_POSITION) selecting_ = false;
-    if (selecting_ && pendingKind_ == UE_ACTION_NAVIGATE) selectionTimer_.start(100);
+    if (selectionRetry_ && pendingKind_ != UE_ACTION_SELECT_POSITION) selectionTimer_.start(0);
+    else if (selecting_ && pendingKind_ == UE_ACTION_NAVIGATE) selectionTimer_.start(100);
     horizontalScrollBar()->setRange(0, 0);
     verticalScrollBar()->setValue(0);
     updateScroll();
@@ -292,28 +301,21 @@ void BigFileView::paintEvent(QPaintEvent *) {
     }
 }
 void BigFileView::action(uint64_t kind) noexcept {
-    const auto status = guarded([&]() -> ue_status {
-        ue_event event{};
-        event.kind = UE_EVENT_ACTION;
-        event.arg0 = kind;
-        event.arg1 = uint64_t(verticalScrollBar()->value());
-        return sink_(event);
-    });
-    if (status != UE_OK)
-        QApplication::beep();
+    selectionTimer_.stop();
+    selecting_ = false;
+    pendingKind_ = kind;
+    pendingSelection_ = uint64_t(verticalScrollBar()->value());
+    sendSelection();
 }
 void BigFileView::keyPressEvent(QKeyEvent *event) {
     if (event->key() >= Qt::Key_Home && event->key() <= Qt::Key_PageDown) {
-        const auto status = guarded([&]() -> ue_status {
-            ue_event action{};
-            action.kind = UE_EVENT_ACTION;
-            action.arg0 = UE_ACTION_NAVIGATE;
-            action.arg1 = uint64_t(event->key()) |
+        selectionTimer_.stop();
+        selecting_ = false;
+        pendingKind_ = UE_ACTION_NAVIGATE;
+        pendingSelection_ = uint64_t(event->key()) |
                 ((event->modifiers() & Qt::ShiftModifier) ? uint64_t(1) << 32 : 0) |
                 ((event->modifiers() & Qt::ControlModifier) ? uint64_t(1) << 33 : 0);
-            return sink_(action);
-        });
-        if (status != UE_OK) QApplication::beep();
+        sendSelection();
         event->accept();
         return;
     }
@@ -355,6 +357,26 @@ void BigFileView::keyPressEvent(QKeyEvent *event) {
 void BigFileView::closeEvent(QCloseEvent *event) {
     action(UE_ACTION_CLOSE);
     event->ignore();
+}
+void BigFileView::pauseAutoScroll() {
+    if (!property("uniedit-autoscroll").toBool()) return;
+    setProperty("uniedit-autoscroll", false);
+    selectionTimer_.stop();
+    selecting_ = false;
+    pendingKind_ = UE_ACTION_AUTOSCROLL;
+    pendingSelection_ = 2; // Явное выключение, не toggle при повторе UE_BUSY.
+    sendSelection();
+}
+void BigFileView::wheelEvent(QWheelEvent *event) {
+    pauseAutoScroll();
+    const auto delta = event->angleDelta().y();
+    if (delta < 0 && verticalScrollBar()->value() == verticalScrollBar()->maximum()) {
+        action(UE_ACTION_NEXT_PAGE); event->accept(); return;
+    }
+    if (delta > 0 && !verticalScrollBar()->value()) {
+        action(UE_ACTION_PREVIOUS_PAGE); event->accept(); return;
+    }
+    QAbstractScrollArea::wheelEvent(event);
 }
 } // namespace uniedit
 
@@ -447,7 +469,8 @@ void BigFileView::sendSelection() noexcept {
         if (status != UE_OK && event.payload_handle) ue_payload_free(event.payload_handle);
         return status;
     });
-    if(status==UE_BUSY)selectionTimer_.start(20);
+    selectionRetry_ = status == UE_BUSY;
+    if(selectionRetry_)selectionTimer_.start(20);
     else if(status==UE_OK&&selecting_&&pendingKind_==UE_ACTION_NAVIGATE)selectionTimer_.start(100);
     else if(status!=UE_OK)QApplication::beep();
 }

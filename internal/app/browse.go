@@ -101,7 +101,22 @@ func (o *desktopOwner) browseAction(ctx context.Context, r *desktopRecord, job d
 		r.indexStatus = "Индекс: подготовка"
 		o.indexActive.Store(true)
 	case qt.AutoScrollAction:
-		r.autoScroll = !r.autoScroll
+		switch job.arg {
+		case 0:
+			r.autoScroll = !r.autoScroll
+		case 1:
+			r.autoScroll = true
+		case 2:
+			r.autoScroll = false
+		default:
+			return event, document.ErrInvalid
+		}
+		if r.autoScroll {
+			if err := o.browseEnd(ctx, r); err != nil {
+				r.autoScroll = false
+				return event, err
+			}
+		}
 	case qt.PrepareEditAction:
 		if err := o.stopIndex(ctx, r); err != nil {
 			return event, err
@@ -137,11 +152,13 @@ func (o *desktopOwner) browseAction(ctx context.Context, r *desktopRecord, job d
 		if err != nil {
 			return event, err
 		}
-		if !observedSource(r.source.Source, metadata) {
-			_ = o.stopFollow(ctx, r)
-			return event, source.ErrStaleSource
+		if observedBrowseSource(r.source.Source, metadata) {
+			r.follow, err = source.NewFollowTail(ctx, file, r.source.Source.Version, r.source.Document.Snapshot().Format)
+		} else {
+			// Даже после rotation/truncate Follow должен включаться. Первый Poll
+			// обнаружит новое поколение до чтения bytes и выполнит штатный rebind.
+			r.follow, err = source.NewFollow(r.source.Source.Version, r.source.Document.Snapshot().Format)
 		}
-		r.follow, err = source.NewFollowTail(ctx, file, r.source.Source.Version, r.source.Document.Snapshot().Format)
 		if err != nil {
 			_ = o.stopFollow(ctx, r)
 			return event, err
@@ -162,6 +179,9 @@ func uint64Preamble(format document.Format) uint64 {
 // publishFollowVersion привязывает новый immutable SourceRoot; append сохраняет
 // raw позиции, truncate/replace сбрасывает их, не смешивая поколения источника.
 func (o *desktopOwner) publishFollowVersion(ctx context.Context, r *desktopRecord, state source.FollowUpdate, reset bool) error {
+	if err := o.capture(ctx, r, nil); err != nil {
+		return err
+	}
 	id, err := o.index.AllocateID()
 	if err != nil {
 		return err
@@ -172,8 +192,13 @@ func (o *desktopOwner) publishFollowVersion(ctx context.Context, r *desktopRecor
 		return err
 	}
 	next := r.source.Document.Snapshot()
+	if reset {
+		r.followResetRevision = uint64(next.Revision)
+	}
 	v := r.source.View.Snapshot()
-	visible := state.Current.Size - uint64Preamble(next.Format) - uint64(state.PendingBytes)
+	// ObserveTail проверяет завершённость у EOF без прохода всего backlog.
+	// Неполный scalar остаётся за видимой границей до его дописывания.
+	visible := min(state.Offset, state.Current.Size) - uint64Preamble(next.Format) - uint64(state.PendingBytes)
 	rebind := func(p document.DocPosition) document.DocPosition {
 		p.RootID = nextRoot
 		p.Offset = min(p.Offset, visible)
@@ -190,6 +215,9 @@ func (o *desktopOwner) publishFollowVersion(ctx context.Context, r *desktopRecor
 	} else if v.Selection.Active {
 		v.Selection.Range.Start = rebind(v.Selection.Range.Start)
 		v.Selection.Range.End = rebind(v.Selection.Range.End)
+	}
+	if r.autoScroll && !v.Selection.Active {
+		v.Cursor = document.DocPosition{RootID: nextRoot, PieceID: 1, Offset: visible}
 	}
 	if err = r.source.View.Apply(old.Revision, v); err != nil {
 		return err
@@ -214,14 +242,56 @@ func (o *desktopOwner) publishFollowVersion(ctx context.Context, r *desktopRecor
 	return o.tabMetadata(ctx, r)
 }
 
-// followTick читает максимум одну 64 КиБ порцию на документ после foreground jobs.
+// browseEnd немедленно показывает принятый EOF при включении автопрокрутки;
+// запись/Follow не требуются для самого перехода. Descriptor принадлежит helper
+// только когда он открыт здесь, а логический view откатывается до публикации.
+func (o *desktopOwner) browseEnd(ctx context.Context, r *desktopRecord) (failure error) {
+	file := r.followFile
+	if file == nil {
+		var err error
+		file, err = o.pool.OpenSource(ctx, worker.ViewportRole, r.source.Source.CanonicalPath, []worker.ResourceKey{{Generation: 1}})
+		if file != nil {
+			defer func() { failure = errors.Join(failure, o.closeSource(ctx, file)) }()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	previous := r.source.View.Snapshot()
+	size := r.source.Source.Version.Size - uint64Preamble(r.source.Document.Snapshot().Format)
+	if r.source.ReadableBytes.Known {
+		size = r.source.ReadableBytes.Value
+	}
+	end := document.DocPosition{RootID: r.root, PieceID: 1, Offset: size}
+	next := previous
+	next.Viewport = end
+	if !next.Selection.Active {
+		next.Cursor = end
+	}
+	if err := r.source.View.Apply(next.Revision, next); err != nil {
+		return err
+	}
+	published := false
+	defer func() {
+		if failure != nil && !published {
+			_ = r.source.View.Apply(previous.Revision, previous)
+		}
+	}()
+	if err := o.browsePage(ctx, r, file, desktopJob{view: r.handle, action: qt.SeekAction, position: &end}); err != nil {
+		return err
+	}
+	published = true
+	return nil
+}
+
+// followTick читает ≤64 КиБ и ≤12 bytes хвоста на документ, без полного backlog.
 // ReadFailed/Missing оставляют прежний показанный кадр и явный статус.
 func (o *desktopOwner) followTick(ctx context.Context) error {
 	for _, r := range o.records {
 		if r.follow == nil || !r.follow.Snapshot().Enabled || r.followFile == nil {
 			continue
 		}
-		update, err := r.follow.Poll(ctx, remoteFollow{r.followFile, o.pool, r.source.Source.CanonicalPath}, func([]byte) error { return ctx.Err() })
+		update, err := r.follow.ObserveTail(ctx, remoteFollow{r.followFile, o.pool, r.source.Source.CanonicalPath})
 		r.followStatus = followStatusText(update.Kind)
 		if err != nil {
 			r.followStatus = "Ошибка наблюдения; показан прежний кадр"

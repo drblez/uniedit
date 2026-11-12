@@ -15,8 +15,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Нативные тесты готовы к запуску на Windows; на Linux они только компилируются.
-// Host контракт partial outcomes отдельно проверяется windows_publication_test.
+// windowsSaveGate учитывает native handles и моделирует отказы до/после syscall.
+// Нативные тесты выполняются на Windows CI, на Linux доступны cross-build/модели.
 type windowsSaveGate struct {
 	next          uint64
 	live          map[uint64]bool
@@ -135,6 +135,8 @@ func TestWindowsSaveRealReplacementKeepsDACLAndIndependentBackup(t *testing.T) {
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
+	originalOwner := windowsTestOwner(t, path)
+	originalDACL := windowsTestDACL(t, path)
 	gate := &windowsSaveGate{}
 	expected := windowsExpected(t, gate, path, original)
 	b, recorder := windowsTestSave(t, path, 1, gate)
@@ -158,6 +160,12 @@ func TestWindowsSaveRealReplacementKeepsDACLAndIndependentBackup(t *testing.T) {
 	}
 	if err = b.RecordStage(ctx, SaveDurable); err != nil {
 		t.Fatal(err)
+	}
+	if !windowsTestOwner(t, path).Equals(originalOwner) {
+		t.Fatal("владелец исходного файла изменён при сохранении")
+	}
+	if windowsTestDACL(t, path) != originalDACL {
+		t.Fatal("права доступа исходного файла изменены при сохранении")
 	}
 	for name, want := range map[string][]byte{path: newText, filepath.Join(base, b.evidence.Backup): original, filepath.Join(base, b.evidence.ReplacementBackup): original} {
 		got, err := os.ReadFile(name)
@@ -184,6 +192,7 @@ func TestWindowsSaveIgnoresAlternateDataStreams(t *testing.T) {
 	if err := os.WriteFile(path+":uniedit-original", []byte("поток исходного"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	originalOwner := windowsTestOwner(t, path)
 	gate := &windowsSaveGate{}
 	expected := windowsExpected(t, gate, path, original)
 	b, _ := windowsTestSave(t, path, 11, gate)
@@ -207,6 +216,9 @@ func TestWindowsSaveIgnoresAlternateDataStreams(t *testing.T) {
 	}
 	if err = b.SyncPublication(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if !windowsTestOwner(t, path).Equals(originalOwner) {
+		t.Fatal("владелец файла с ADS изменён при сохранении")
 	}
 	for name, want := range map[string][]byte{path: newText, path + ":uniedit-original": []byte("поток исходного")} {
 		got, err := os.ReadFile(name)

@@ -1,0 +1,89 @@
+"""Проверяет gate установщика и неизменяемость опубликованных release assets."""
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+# CLI-файлы содержат дефис; импортируем без запуска их main.
+SCRIPTS = Path(__file__).parents[1]
+sys.path.insert(0, str(SCRIPTS))
+
+
+def _module(name: str):
+    """Загружает CLI-модуль для проверки его gate без запуска Windows-инструментов."""
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+INSTALLER = _module("build-windows-installer")
+PUBLISH = _module("publish-windows-release")
+
+
+class InstallerGateTests(unittest.TestCase):
+    """Проверяет, что упаковка требует native PASS всех трёх Go-проверок."""
+
+    def test_failed_or_missing_native_check_blocks_installer(self):
+        """Неполные/проваленные результаты и чужая версия не допускаются к ISCC."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "reports").mkdir()
+            version = "0.1.0-preview.1"
+            compiled = {"status": "PASS", "scope": "application-build", "version": version}
+            tests = {"status": "PASS", "scope": "windows-ci", "native_windows": True, "runtime": "PASS",
+                     "checks": [{"id": name, "status": "PASS"} for name in ["go-test", "go-race", "go-vet"]]}
+            for name in ["uniedit.exe", "uniedit-worker.exe", "Qt6Core.dll", "Qt6Core5Compat.dll", "platforms/qwindows.dll", "licenses/qt-build.json"]:
+                file = root / "bin" / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"explicit unit fixture")
+            (root / "reports/build.json").write_text(json.dumps(compiled))
+            report = root / "reports/windows-ci.json"
+            report.write_text(json.dumps(tests))
+            INSTALLER._validate_build(root, version)
+            for mutation in [dict(status="FAIL"), dict(native_windows=False), dict(checks=tests["checks"][:2])]:
+                report.write_text(json.dumps({**tests, **mutation}))
+                with self.assertRaises(ValueError):
+                    INSTALLER._validate_build(root, version)
+            report.write_text(json.dumps(tests))
+            with self.assertRaises(ValueError):
+                INSTALLER._validate_build(root, "0.1.1")
+
+    def test_semver_cannot_inject_linker_or_filename_options(self):
+        """Linker/ISCC получают только числовую версию и безопасный prerelease suffix."""
+        for value in ["0.1.0-preview.1", "1.2.3"]:
+            self.assertEqual(INSTALLER.builder.validate_version(value), value)
+        for value in ["v1.2.3", "1.2", "01.2.3", "1.2.3 -X other=value", "65536.0.0", "1.2.3/../x"]:
+            with self.assertRaises(ValueError):
+                INSTALLER.builder.validate_version(value)
+
+
+class ReleaseGateTests(unittest.TestCase):
+    """Проверяет соответствие asset digest и запрет перезаписи готового выпуска."""
+
+    def test_published_asset_mismatch_does_not_upload(self):
+        """Отличающиеся опубликованные байты запрещают вызов gh release upload."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            version = "0.1.0-preview.1"
+            file = root / ("UniEdit-" + version + "-windows-amd64-setup.exe")
+            file.write_bytes(b"explicit installer unit fixture")
+            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+            file.with_suffix(".exe.sha256").write_text(digest + "  " + file.name + "\n")
+            (root / "installer.json").write_text(json.dumps({"status": "PASS", "scope": "windows-installer", "install_uninstall": "PASS",
+                "version": version, "installer": file.name, "commit": "abc", "sha256": digest}))
+            published = {"draft": False, "assets": [{"name": file.name, "digest": "sha256:other"}]}
+            with patch.object(sys, "argv", ["publish", "--repo", "owner/repo", "--tag", "v" + version, "--directory", str(root)]), \
+                 patch.object(PUBLISH, "_api", side_effect=[{"sha": "abc"}, {}, published]), \
+                 patch.object(PUBLISH.subprocess, "run") as upload:
+                self.assertEqual(PUBLISH.main(), 1)
+                upload.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

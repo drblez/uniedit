@@ -111,7 +111,7 @@ func (o *desktopOwner) findNextQuery(ctx context.Context, c *desktopSearches, r 
 		if snapshot.path == "" {
 			input, err = OpenSearchRoot(ctx, c.pool, c.path, snapshot.root, scratch)
 		} else {
-			input, err = OpenSearchFile(ctx, c.pool, search.SearchTarget{Path: snapshot.path, Version: request.Versions[0]}, snapshot.root.Version.RootID, &snapshot.format, scratch)
+			input, err = openSearchFile(ctx, c.pool, search.SearchTarget{Path: snapshot.path, Version: request.Versions[0]}, snapshot.root.Version.RootID, &snapshot.format, scratch, snapshot.prefix)
 		}
 		if input != nil {
 			defer func() {
@@ -199,6 +199,9 @@ func (o *desktopOwner) browseSearchHit(ctx context.Context, r *desktopRecord, in
 	}
 	start := found.Match.Range.Start
 	size := r.source.Source.Version.Size - uint64(len(preamble))
+	if r.source.ReadableBytes.Known {
+		size = min(size, r.source.ReadableBytes.Value)
+	}
 	if start.RootID != state.RootID || start.PieceID != 1 || start.Offset > size {
 		return document.ErrStale
 	}
@@ -212,7 +215,7 @@ func (o *desktopOwner) browseSearchHit(ctx context.Context, r *desktopRecord, in
 	if err != nil {
 		return err
 	}
-	if !observedSource(r.source.Source, metadata) {
+	if !observedBrowseSource(r.source.Source, metadata) {
 		return source.ErrStaleSource
 	}
 	command := o.request(r, qt.BeginPageCommand)

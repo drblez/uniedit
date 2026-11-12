@@ -23,7 +23,7 @@ class BigFileView final : public QAbstractScrollArea {
     ue_status setWrapEnabled(bool enabled);
     /** @return Заимствованная GUI-проекция при переносе, nullptr без переноса. */
     ScintillaEditBase *wrappedEditor() const;
-    /** Возвращает снимок wrapped byte positions, Arg1=1; без переноса Arg1=0.
+    /** Возвращает снимок byte positions; Arg1=1 с переносом, 0 без него.
      * @param reply Получает owned payload стандартного ViewSnapshot.
      * @return UE_OK либо ошибка создания payload. */
     ue_status captureWrapped(ue_event &reply) const;
@@ -107,6 +107,9 @@ class BigFileView final : public QAbstractScrollArea {
     void mouseReleaseEvent(QMouseEvent *event) override;
     /** Запрашивает закрытие через Go coordinator. @param event Заимствованное Qt событие GUI-потока. */
     void closeEvent(QCloseEvent *event) override;
+    /** Приостанавливает автопрокрутку при ручном колесе и проходит границы страниц.
+     * @param event Заимствованное Qt wheel событие GUI-потока. */
+    void wheelEvent(QWheelEvent *event) override;
     /** Перехватывает глобальные действия readonly проекции, не выполняя I/O.
      * @param watched Заимствованный child/viewport.
      * @param event Событие GUI-потока.
@@ -143,6 +146,8 @@ class BigFileView final : public QAbstractScrollArea {
     QTimer selectionTimer_;
     uint64_t pendingSelection_ = 0, pendingKind_ = UE_ACTION_SELECT_POSITION;
     bool selecting_ = false;
+    /** selectionRetry_ удерживает один глобальный intent после UE_BUSY между страницами. */
+    bool selectionRetry_ = false;
     /** wrapEditor_ показывает лишь resident страницу; её история отключена. */
     QPointer<ScintillaEditBase> wrapEditor_;
     /** wrap_/wrapUpdating_ отделяют пользовательские перемещения от публикации Go. */
@@ -173,6 +178,8 @@ class BigFileView final : public QAbstractScrollArea {
     uint64_t hitPosition(const QPoint &point) const;
     /** Доставляет последний mouse/Shift offset; UE_BUSY удерживает один retry. */
     void sendSelection() noexcept;
+    /** Передаёт идемпотентную паузу auto-scroll при ручном исследовании. */
+    void pauseAutoScroll();
 /** lineHeight возвращает положительную высоту локальной строки в pixels. */
     int lineHeight() const;
 /** updateScroll пересчитывает только локальные Qt scroll ranges bounded страницы. */

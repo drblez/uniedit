@@ -379,9 +379,11 @@ func (o *desktopOwner) resetFilterMoves(ctx context.Context, r *desktopRecord, r
 	}
 	currentEditor := r.editor
 	currentColumns := r.columns
+	currentExternal := r.externalSeen
 	*r = *f.original
 	r.editor = currentEditor
 	r.columns = currentColumns
+	r.externalSeen = currentExternal
 	r.filter = nil
 	state := r.source.Document.Snapshot()
 	if r.editor != nil {

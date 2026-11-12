@@ -25,14 +25,17 @@ import (
 // Handle каталога назначения без SHARE_DELETE удерживает путь для ReplaceFileW:
 // NTFS не переименовывает предков каталога, в котором открыт handle.
 type WindowsSaveBackend struct {
-	gate                                                         IOGate
-	parent                                                       *StateDir
-	recorder                                                     SaveRecorder
-	evidence                                                     SaveEvidence
-	owned                                                        []*nativeFile
-	temp                                                         *windowsSaveTemp
-	original, publishedFile                                      *nativeFile
-	originalInfo                                                 windows.ByHandleFileInformation
+	gate                    IOGate
+	parent                  *StateDir
+	recorder                SaveRecorder
+	evidence                SaveEvidence
+	owned                   []*nativeFile
+	temp                    *windowsSaveTemp
+	original, publishedFile *nativeFile
+	originalInfo            windows.ByHandleFileInformation
+	// originalOwner — копия SID из того же снимка, что MetadataSHA256.
+	// Удерживается до публикации; чужой/групповой SID сам по себе не запрещает Save.
+	originalOwner                                                *windows.SID
 	physical                                                     string
 	replace                                                      *windows.LazyProc
 	ready, closed, checked, armed, attempted, published, durable bool
@@ -221,8 +224,8 @@ func (b *WindowsSaveBackend) absent(ctx context.Context, name string) error {
 	return ErrInvalid
 }
 
-// metadata проверяет владельца и считает hash сохраняемых metadata (атрибуты,
-// время создания). Дескриптор безопасности в hash не входит: после ReplaceFileW
+// metadata возвращает hash сохраняемых metadata и независимую копию owner SID.
+// В hash входят owner, атрибуты и время создания. DACL/группа в hash не входят: после ReplaceFileW
 // и restoreDACL группа файла и флаг автонаследования DACL могут отличаться от
 // исходных при тех же записях доступа, и по решению владельца продукта такое
 // расхождение не считается ошибкой публикации. Именованные потоки данных (ADS) не проверяются и
@@ -230,19 +233,27 @@ func (b *WindowsSaveBackend) absent(ctx context.Context, name string) error {
 // поэтому по решению владельца продукта потоки игнорируются. ReplaceFileW
 // переносит в опубликованный файл именованные потоки замещаемого файла, которых
 // нет у замещающего; одноимённый поток замещающего файла остаётся без изменений.
-func (b *WindowsSaveBackend) metadata(ctx context.Context, file *nativeFile, info windows.ByHandleFileInformation) ([32]byte, error) {
+func (b *WindowsSaveBackend) metadata(ctx context.Context, file *nativeFile, info windows.ByHandleFileInformation) ([32]byte, *windows.SID, error) {
 	var sd *windows.SECURITY_DESCRIPTOR
 	err := b.call(ctx, PermissionsCall, file, func() error {
 		var err error
-		sd, err = windows.GetSecurityInfo(file.handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+		sd, err = windows.GetSecurityInfo(file.handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 		return err
 	})
 	if err != nil {
-		return [32]byte{}, err
+		return [32]byte{}, nil, err
 	}
 	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || !owner.Equals(b.parent.user.User.Sid) {
-		return [32]byte{}, ErrSaveAsRequired
+	if err != nil || owner == nil || !owner.IsValid() {
+		return [32]byte{}, nil, ErrPermissions
+	}
+	owner, err = owner.Copy()
+	if err != nil {
+		return [32]byte{}, nil, safeError(err)
+	}
+	ownerName := owner.String()
+	if ownerName == "" {
+		return [32]byte{}, nil, ErrPermissions
 	}
 	digest := sha256.New()
 	var fixed [12]byte
@@ -250,9 +261,10 @@ func (b *WindowsSaveBackend) metadata(ctx context.Context, file *nativeFile, inf
 	binary.LittleEndian.PutUint32(fixed[4:8], info.CreationTime.LowDateTime)
 	binary.LittleEndian.PutUint32(fixed[8:12], info.CreationTime.HighDateTime)
 	_, _ = digest.Write(fixed[:])
+	_, _ = digest.Write([]byte(ownerName))
 	var result [32]byte
 	copy(result[:], digest.Sum(nil))
-	return result, nil
+	return result, owner, nil
 }
 
 // hash читает полный файл ограниченными порциями и повторно сверяет наблюдаемую версию handle.
@@ -306,7 +318,7 @@ func (b *WindowsSaveBackend) CreateTemp(ctx context.Context) (SaveTemp, error) {
 	if err = verifyPrivate(ctx, b.gate, file, b.parent.user.User.Sid); err != nil {
 		return nil, safeError(err)
 	}
-	meta, err := b.metadata(ctx, file, info)
+	meta, _, err := b.metadata(ctx, file, info)
 	if err != nil {
 		return nil, err
 	}
@@ -486,11 +498,12 @@ func (b *WindowsSaveBackend) CheckDestination(ctx context.Context, options SaveO
 		if hash != options.Expected.FullHash {
 			return ErrSaveConflict
 		}
-		meta, err := b.metadata(ctx, original, info)
+		meta, owner, err := b.metadata(ctx, original, info)
 		if err != nil {
 			return err
 		}
 		b.originalInfo = info
+		b.originalOwner = owner
 		b.evidence.MetadataSHA256 = meta
 	} else if err = b.absent(ctx, filepath.Base(b.evidence.Destination)); err != nil {
 		return err
@@ -516,7 +529,7 @@ func (b *WindowsSaveBackend) checkOriginal(ctx context.Context) error {
 	if hash != expected.FullHash {
 		return ErrSaveConflict
 	}
-	meta, err := b.metadata(ctx, b.original, info)
+	meta, _, err := b.metadata(ctx, b.original, info)
 	if err != nil {
 		return err
 	}
@@ -538,6 +551,11 @@ func (b *WindowsSaveBackend) backup(ctx context.Context) error {
 		return err
 	}
 	b.evidence.BackupIdentity = windowsSaveIdentity(info)
+	// Проверка назначения owner выполняется до копирования байтов: при отказе
+	// даже частично изменённый owner пустого probe не раскрывает private данные.
+	if err = b.preflightOwner(ctx, backup); err != nil {
+		return err
+	}
 	sourceFile := &StateFile{gate: b.gate, file: b.original, ready: true}
 	target := &StateFile{gate: b.gate, file: backup, ready: true, writable: true}
 	digest := sha256.New()
@@ -583,6 +601,45 @@ func (b *WindowsSaveBackend) backup(ctx context.Context) error {
 		return ErrSaveConflict
 	}
 	return target.Close(ctx)
+}
+
+// setOwner назначает owner имени через один разрешённый Windows security call.
+// Права проверяет ОС; привилегии процесса не включаются и DACL не расширяется.
+func (b *WindowsSaveBackend) setOwner(ctx context.Context, file *nativeFile, name string, owner *windows.SID) error {
+	return b.call(ctx, PermissionsCall, file, func() error {
+		return windows.SetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, owner, nil, nil, nil)
+	})
+}
+
+// preflightOwner проверяет перенос owner на пустом backup и возвращает ему
+// private owner до первой записи. Ошибка запрещает публикацию исходного файла.
+func (b *WindowsSaveBackend) preflightOwner(ctx context.Context, file *nativeFile) error {
+	user := b.parent.user.User.Sid
+	if b.originalOwner == nil {
+		return ErrInvalid
+	}
+	if b.originalOwner.Equals(user) {
+		return nil
+	}
+	path, err := b.abs(b.evidence.Backup)
+	if err != nil {
+		return err
+	}
+	name := windows.UTF16PtrToString(path)
+	assignError := b.setOwner(ctx, file, name, b.originalOwner)
+	// Gate может сообщить ошибку после выполненного syscall. Поэтому попытка
+	// возврата private owner обязательна и при ошибке назначения; данных ещё нет.
+	restoreError := b.setOwner(ctx, file, name, user)
+	if restoreError != nil {
+		return restoreError
+	}
+	if assignError != nil {
+		if errors.Is(assignError, windows.ERROR_INVALID_OWNER) || errors.Is(assignError, windows.ERROR_PRIVILEGE_NOT_HELD) || errors.Is(assignError, windows.ERROR_ACCESS_DENIED) || errors.Is(assignError, ErrPermissions) {
+			return ErrSaveAsRequired
+		}
+		return assignError
+	}
+	return safeError(verifyPrivate(ctx, b.gate, file, user))
 }
 
 // ArmPublication готовит сохранение b с options под ctx: проверяет
@@ -705,14 +762,18 @@ func (b *WindowsSaveBackend) Publish(ctx context.Context, options SaveOptions) (
 		if err := b.absent(ctx, b.evidence.ReplacementBackup); err != nil {
 			return SaveNotPublished, err
 		}
-		// DACL назначения запоминается до публикации: после ReplaceFileW его
-		// нужно применить заново относительно каталога назначения (см. restoreDACL).
+		// Owner/DACL запоминаются до публикации. Owner сверяется со снимком,
+		// а DACL затем восстанавливается относительно каталога назначения.
 		if err := b.call(ctx, PermissionsCall, b.original, func() error {
 			var err error
-			security, err = windows.GetSecurityInfo(b.original.handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+			security, err = windows.GetSecurityInfo(b.original.handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 			return err
 		}); err != nil {
 			return SaveNotPublished, err
+		}
+		owner, _, err := security.Owner()
+		if err != nil || owner == nil || !owner.Equals(b.originalOwner) {
+			return SaveNotPublished, ErrSaveConflict
 		}
 		if err := b.original.close(ctx, b.gate); err != nil {
 			return SaveNotPublished, safeError(err)
@@ -784,7 +845,9 @@ func (b *WindowsSaveBackend) Publish(ctx context.Context, options SaveOptions) (
 	return publication, safeError(err)
 }
 
-// restoreDACL заново применяет к опубликованному имени DACL прежнего файла.
+// restoreDACL восстанавливает owner и DACL прежнего файла после публикации.
+// Owner назначается раньше DACL: private DACL candidate ещё предоставляет
+// процессу WRITE_OWNER, а исходный DACL может не предоставлять этого права.
 // ReplaceFileW переносит DACL замещаемого файла на candidate, пока тот лежит
 // в private каталоге транзакции, поэтому унаследованные ACE вычисляются от
 // этого каталога: файл с наследуемым DACL получает единственную ACE владельца.
@@ -804,6 +867,11 @@ func (b *WindowsSaveBackend) restoreDACL(ctx context.Context, destination *uint1
 		info = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
 	}
 	name := windows.UTF16PtrToString(destination)
+	if b.originalOwner != nil && !b.originalOwner.Equals(b.parent.user.User.Sid) {
+		if err := b.setOwner(ctx, b.parent.current, name, b.originalOwner); err != nil {
+			return err
+		}
+	}
 	return b.gate.Do(ctx, IOCall{Kind: PermissionsCall, Handle: b.parent.current.token}, func() error {
 		return windows.SetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil)
 	})
@@ -836,7 +904,7 @@ func (b *WindowsSaveBackend) VerifyPublished(ctx context.Context) error {
 	if hash != b.evidence.TempSHA256 {
 		return ErrSaveConflict
 	}
-	metadata, err := b.metadata(ctx, file, info)
+	metadata, _, err := b.metadata(ctx, file, info)
 	if err != nil {
 		return err
 	}

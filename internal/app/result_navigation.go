@@ -154,7 +154,7 @@ func (o *desktopOwner) navigateResult(ctx context.Context, request qt.ResultsReq
 		// SourceRoot открытой вкладки имеет собственный root ID, не ID набора.
 		target.Version.RootID = r.source.Document.Snapshot().RootID
 		target.Version.DocumentID = r.source.Document.Snapshot().ID
-		input, openErr := OpenSearchFile(ctx, o.pool, target, target.Version.RootID, &destination.source.Format, nil)
+		input, openErr := openSearchFile(ctx, o.pool, target, target.Version.RootID, &destination.source.Format, nil, true)
 		if input != nil {
 			defer func() {
 				cleanup, cancel := worker.Detached(ctx)
@@ -208,7 +208,13 @@ func (o *desktopOwner) resultRecord(ctx context.Context, destination resultDesti
 	if err != nil {
 		return nil, document.DocRange{}, errors.Join(source.ErrStaleSource, err)
 	}
-	if !observedSource(source.FileSource{Version: *version.Source}, metadata) {
+	// Raw offsets результата остаются допустимы после append того же поколения
+	// открытого Browse. Для каталога и Edit строгая проверка не ослабляется.
+	observed := observedSource
+	if candidate := o.records[version.DocumentID]; candidate != nil && candidate.editor == nil && candidate.source.Source.Version.Generation == version.Source.Generation && uint64(version.Revision) >= candidate.followResetRevision {
+		observed = observedBrowseSource
+	}
+	if !observed(source.FileSource{Version: *version.Source}, metadata) {
 		return nil, document.DocRange{}, source.ErrStaleSource
 	}
 	var r *desktopRecord
@@ -225,7 +231,7 @@ func (o *desktopOwner) resultRecord(ctx context.Context, destination resultDesti
 		}
 		r = o.records[event.DocumentID]
 	}
-	if r == nil || r.source.Document.Snapshot().Dirty || !observedSource(r.source.Source, metadata) {
+	if r == nil || r.source.Document.Snapshot().Dirty || !observed(r.source.Source, metadata) {
 		return nil, document.DocRange{}, document.ErrStale
 	}
 	format := r.source.Document.Snapshot().Format
@@ -255,7 +261,7 @@ func (o *desktopOwner) resultRecord(ctx context.Context, destination resultDesti
 	}
 	// Повторный stat того же пути замечает замену во время открытия/отображения.
 	metadata, err = (worker.RemoteInspector{Pool: o.pool, Role: worker.ViewportRole, Resources: []worker.ResourceKey{{Generation: version.Source.Generation}}}).Inspect(ctx, destination.source.Target.Path)
-	if err != nil || !observedSource(source.FileSource{Version: *version.Source}, metadata) {
+	if err != nil || !observed(source.FileSource{Version: *version.Source}, metadata) {
 		return nil, span, errors.Join(source.ErrStaleSource, err)
 	}
 	return r, span, nil

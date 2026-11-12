@@ -18,8 +18,10 @@ import (
 )
 
 // desktopSearchSnapshot не содержит указателя на изменяемый desktopRecord.
-// pin защищает protected root; path/format адресуют неизменённый Browse SourceRoot.
+// pin защищает protected root; path/format адресуют принятый префикс Browse SourceRoot.
 type desktopSearchSnapshot struct {
+	// prefix разрешает рост после принятого EOF открытого лога, не замену/усечение.
+	prefix bool
 	root   SearchRootBinding
 	path   string
 	format document.Format
@@ -473,7 +475,7 @@ func (c *desktopSearches) run(set *desktopSearchSet) (failure error) {
 		}
 		if snapshot.path != "" {
 			target.Path = snapshot.path
-			return OpenSearchFile(ctx, c.pool, target, target.Version.RootID, &snapshot.format, files[8])
+			return openSearchFile(ctx, c.pool, target, target.Version.RootID, &snapshot.format, files[8], snapshot.prefix)
 		}
 		return OpenSearchRoot(ctx, c.pool, c.path, snapshot.root, files[8])
 	}}

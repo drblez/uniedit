@@ -211,8 +211,14 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
             const auto synced = record->controller->syncShell(event.view_handle);
             if (synced != UE_OK)
                 return synced;
-            if (request.kind == UE_CMD_SHOW_VIEW)
+            if (request.kind == UE_CMD_SHOW_VIEW) {
+                if (request.arg1) return UE_INVALID;
+                if (request.arg0 && record->shell) {
+                    const auto moved = static_cast<uniedit::MainWindow *>(record->shell.data())->moveViewBefore(event.view_handle, request.arg0);
+                    if (moved != UE_OK) return moved;
+                }
                 record->controller->activateTab(event.view_handle);
+            }
         }
         return result;
     });

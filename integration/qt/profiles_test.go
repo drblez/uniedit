@@ -149,6 +149,10 @@ func TestDerivedResultsDoNotRescanSource(t *testing.T) {
 	if err := os.WriteFile(path, []byte("replaced on disk\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Буфер остаётся прежним после явного отказа от перечитывания внешней версии.
+	h.wait("ExternalChanged")
+	h.answer(0, "")
+	h.wait("ExternalChangeResolved")
 	if !resultAction(parent.ResultSetID, 0, 0, 4) {
 		t.Fatal("filter")
 	}

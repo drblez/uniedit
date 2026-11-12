@@ -49,6 +49,12 @@ func (s *SearchInput) Close(ctx context.Context) error {
 // scratch хранит одну длинную строку. Возвращает input либо ошибку версии/I/O/
 // формата; ненулевой input нужно Close даже вместе с ошибкой открытия.
 func OpenSearchFile(ctx context.Context, pool *worker.Pool, target search.SearchTarget, rootID document.RootID, explicit *document.Format, scratch search.LineScratch) (*SearchInput, error) {
+	return openSearchFile(ctx, pool, target, rootID, explicit, scratch, false)
+}
+
+// openSearchFile допускает append только для явно принятого префикса открытой
+// Browse-вкладки. Каталог и прочие public callers сохраняют строгую версию.
+func openSearchFile(ctx context.Context, pool *worker.Pool, target search.SearchTarget, rootID document.RootID, explicit *document.Format, scratch search.LineScratch, allowAppend bool) (*SearchInput, error) {
 	if ctx == nil || pool == nil || target.Version.Source == nil || target.Version.Source.Validate() != nil || !filepath.IsAbs(target.Path) || rootID == 0 || explicit != nil && explicit.Validate() != nil {
 		return nil, search.ErrInvalid
 	}
@@ -63,12 +69,16 @@ func OpenSearchFile(ctx context.Context, pool *worker.Pool, target search.Search
 		return input, err
 	}
 	expected := source.FileSource{Version: version}
+	observed := observedSource
+	if allowAppend {
+		observed = observedBrowseSource
+	}
 	verify := func(ctx context.Context) error {
 		metadata, err := file.SourceMetadata(ctx)
 		if err != nil {
 			return err
 		}
-		if !observedSource(expected, metadata) {
+		if !observed(expected, metadata) {
 			return source.ErrStaleSource
 		}
 		// Проверка того же открытого объекта не замечает replace по пути. Отдельный
@@ -77,7 +87,7 @@ func OpenSearchFile(ctx context.Context, pool *worker.Pool, target search.Search
 		if err != nil {
 			return errors.Join(source.ErrStaleSource, err)
 		}
-		if !observedSource(expected, metadata) {
+		if !observed(expected, metadata) {
 			return source.ErrStaleSource
 		}
 		return nil

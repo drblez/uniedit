@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -125,6 +126,20 @@ def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, syste
             raise ValueError("macOS требует согласованный Qt/Clang kit")
     elif not spec.startswith("linux-g++") or "linux" not in cxx_target:
         raise ValueError("Linux требует согласованный Qt/GCC kit")
+
+
+def validate_version(value: str) -> str:
+    """Проверяет версию приложения для linker, установщика и имени release asset.
+
+    Args:
+        value: SemVer без префикса v, с необязательным prerelease суффиксом.
+    Returns:
+        Исходная строка; неверный формат или числа вне Windows WORD дают ValueError.
+    """
+    match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", value)
+    if not match or any(int(n) > 65535 for n in match.groups()):
+        raise ValueError("Нужна версия major.minor.patch[-prerelease] с числами до 65535")
+    return value
 
 
 def shell_environment(values: dict[str, str], kind: str) -> str:
@@ -260,8 +275,10 @@ def main() -> int:
     parser.add_argument("--emit-env", choices=["sh", "powershell"], default="powershell" if os.name == "nt" else "sh")
     parser.add_argument("--native-only", action="store_true")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--version", default=(ROOT / "VERSION").read_text(encoding="utf-8").strip())
     args = parser.parse_args()
     try:
+        validate_version(args.version)
         if not 1 <= args.jobs <= 4:
             raise ValueError("Число работников сборки должно быть от 1 до 4")
         if os.environ.get("GOEXPERIMENT"):
@@ -327,11 +344,16 @@ def main() -> int:
             for binary in ["uniedit", "uniedit-worker"]:
                 suffix = ".exe" if os.name == "nt" else ""
                 # Внешние .a/.pc не участвуют в Go cache key: принудительно обновляем cgo.
-                link_flags = []
+                linker = []
+                if binary == "uniedit":
+                    linker += ["-X", "main.version=" + args.version]
+                    if os.name == "nt":
+                        linker += ["-H=windowsgui"]
                 if sys.platform.startswith("linux"):
                     # Worker исключает LD_LIBRARY_PATH из окружения. RPATH относительно
                     # собственного ELF сохраняет bundled C++ runtime без передачи env/секретов.
-                    link_flags = ["-ldflags", "-extldflags=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../qt/lib"]
+                    linker += ["-extldflags=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../qt/lib"]
+                link_flags = ["-ldflags", " ".join(linker)] if linker else []
                 run([go, "build", "-a", "-trimpath", *link_flags, "-o", str(output / "bin" / (binary + suffix)), "./cmd/" + binary], cwd=ROOT, env=environment)
             if os.name == "nt":
                 # Без DLL Qt, плагинов и runtime MinGW рядом exe не запускается вне env.ps1
@@ -344,6 +366,7 @@ def main() -> int:
                 compat = next(lib for lib in sdk["libraries"] if lib["module"] == "Core5Compat")
                 shutil.copy2(sdk_path(ROOT, compat["path"]), output / "bin/Qt6Core5Compat.dll")
         report = {"schema": 1, "status": "PASS", "scope": "native-components" if args.native_only else "application-build",
+                  "version": args.version,
                   "go": go_version, "qt": version, "compiler": run([cxx, "--version"], capture=True).splitlines()[0],
                   "target": cxx_target, "manifest_sha256": digest(ROOT / "third_party/manifest.json"),
                   "artifacts": {p.name: digest(p) for p in sorted((output / "lib").glob("*.a"))}}

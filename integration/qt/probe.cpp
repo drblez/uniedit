@@ -50,7 +50,7 @@ ScintillaEditBase *findView(uint64_t handle) {
 } // namespace
 namespace {
 // wrapSample публикует согласованный результат GUI-пробы по token после полей.
-std::atomic<uint64_t> wrapSample[7]{};
+std::atomic<uint64_t> wrapSample[8]{};
 }
 /** Снимает параметры активной проекции после необязательного resize.
  * @param token Номер завершения, публикуемый последним.
@@ -71,14 +71,15 @@ extern "C" int ue_probe_wrap_sample(uint64_t token, int width) {
             wrapSample[4] = editor ? editor->send(SCI_WRAPCOUNT, 0) : 0;
             wrapSample[5] = editor ? editor->send(SCI_GETLINECOUNT) : 0;
             wrapSample[6] = editor ? editor->send(SCI_GETMARGINWIDTHN, 0) : 0;
+            wrapSample[7] = widget->property("uniedit-autoscroll").toBool();
             wrapSample[0] = token;
             return;
         }
     }, Qt::QueuedConnection);
 }
-/** @param field Индекс поля 0..6. @return Копия поля без доступа к QObject. */
+/** @param field Индекс поля 0..7; 7 содержит auto-scroll. @return Копия поля без доступа к QObject. */
 extern "C" uint64_t ue_probe_wrap_field(int field) {
-    return field >= 0 && field < 7 ? wrapSample[field].load() : 0;
+    return field >= 0 && field < 8 ? wrapSample[field].load() : 0;
 }
 extern "C" int ue_probe_watch_start() {
     if (!QCoreApplication::instance())

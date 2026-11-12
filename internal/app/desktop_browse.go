@@ -20,7 +20,7 @@ func (o *desktopOwner) browsePage(ctx context.Context, r *desktopRecord, input *
 	if err != nil {
 		return err
 	}
-	if !observedSource(r.source.Source, metadata) {
+	if !observedBrowseSource(r.source.Source, metadata) {
 		return source.ErrStaleSource
 	}
 	// Native знает visual rows, Go — глобальные raw позиции. На границе страницы
@@ -118,7 +118,7 @@ func (o *desktopOwner) browsePage(ctx context.Context, r *desktopRecord, input *
 	if err != nil {
 		return err
 	}
-	if !observedSource(r.source.Source, metadata) {
+	if !observedBrowseSource(r.source.Source, metadata) {
 		return source.ErrStaleSource
 	}
 	if err = ctx.Err(); err != nil {

@@ -21,6 +21,11 @@ def _windows(path: Path) -> str:
 
 def _environment() -> tuple[dict[str, str], list[Path]]:
     """Готовит окружение отдельного prefix и каталоги согласованного Windows kit."""
+    # GOROOT/test содержит compiler fixtures с намеренно неверными Go-пакетами.
+    # Граница модуля исключает SDK из go test ./... основного checkout.
+    sdk = BASE / "tools/go"
+    if sdk.is_dir() and not (sdk / "go.mod").exists():
+        (sdk / "go.mod").write_text("module uniedit.local/windows-go-sdk\n\ngo 1.27.3\n", encoding="utf-8")
     directories = [BASE / "qt-compat/bin", BASE / "qt/6.12.0/mingw_64/bin",
                    BASE / "tools/Tools/mingw1510_64/bin", BASE / "tools/go/bin",
                    BASE / "tools/python", BASE / "tools/cmake-4.4.5-windows-x86_64/bin",
@@ -81,7 +86,8 @@ def main() -> int:
                 parser.error("после -- требуется команда")
             executable = next((p / command[0] for p in directories if (p / command[0]).is_file()), None)
             program = _windows(executable) if executable else command[0]
-            arguments = [_windows(Path(a)) if Path(a).is_absolute() else a for a in command[1:]]
+            # /VERYSILENT и /DName=value — Windows switches, а не Linux paths.
+            arguments = [_windows(Path(a)) if Path(a).is_absolute() and Path(a).exists() else a for a in command[1:]]
             result = subprocess.run([str(wine), program, *arguments], cwd=ROOT, env=env)
             if result.returncode:
                 return result.returncode

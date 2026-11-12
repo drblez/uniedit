@@ -9,6 +9,7 @@
 #include <QWheelEvent>
 #include <QScrollBar>
 #include <QScopedValueRollback>
+#include <QtEndian>
 #include <algorithm>
 
 namespace uniedit {
@@ -30,6 +31,10 @@ void BigFileView::createWrappedEditor() {
     editor->setContextMenuPolicy(Qt::NoContextMenu);
     editor->installEventFilter(this);
     editor->viewport()->installEventFilter(this);
+    for (auto *bar : {editor->verticalScrollBar(), editor->horizontalScrollBar()}) {
+        connect(bar, &QScrollBar::sliderPressed, this, [this] { if (wrap_ && !wrapUpdating_) pauseAutoScroll(); });
+        connect(bar, &QScrollBar::actionTriggered, this, [this](int) { if (wrap_ && !wrapUpdating_) pauseAutoScroll(); });
+    }
     connect(editor, &ScintillaEditBase::updateUi, this, [this](Scintilla::Update) {
         if (!wrap_ || wrapUpdating_) return;
         updateWrappedMargin();
@@ -194,8 +199,13 @@ ue_status BigFileView::setWrapEnabled(bool enabled) {
 }
 ue_status BigFileView::captureWrapped(ue_event &reply) const {
     reply.arg1 = wrap_;
-    if (!wrap_) return UE_OK;
     reply.arg0 = wrapSerial_;
+    if (!wrap_) {
+        uint8_t bytes[32]{};
+        const uint64_t values[] = {selectionAnchor_, selectionCaret_, fragmentViewportOffset(), uint64_t(horizontalScrollBar()->value())};
+        for (int i = 0; i < 4; ++i) qToLittleEndian<quint64>(values[i], bytes + i * 8);
+        return ue_payload_create(bytes, sizeof(bytes), &reply.payload_handle);
+    }
     return captureEditorState(wrapEditor_, reply.payload_handle);
 }
 ue_status BigFileView::navigateWrapped(uint32_t key, uint64_t modifiers, ue_event &reply) {
@@ -229,6 +239,7 @@ bool BigFileView::eventFilter(QObject *watched, QEvent *event) {
         return false;
     }
     if (event->type() == QEvent::Wheel) {
+        pauseAutoScroll();
         const auto delta = static_cast<QWheelEvent *>(event)->angleDelta().y();
         const auto *scroll = wrapEditor_->verticalScrollBar();
         if (delta < 0 && scroll->value() == scroll->maximum()) {

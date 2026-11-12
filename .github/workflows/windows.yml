@@ -69,14 +69,36 @@ jobs:
       - name: Prepare patched Qt and MinGW SDK
         run: python scripts/setup-windows.py --output build/ci/windows --github-env
 
+      - name: Set application version
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          "UNIEDIT_BUILD_VERSION=$version" >> $env:GITHUB_ENV
+
       - name: Build both applications and deploy DLLs
         id: build
-        run: python scripts/build.py --output build/ci/windows/product --mode release --jobs 2 --emit-env powershell
+        run: python scripts/build.py --output build/ci/windows/product --mode release --jobs 2 --emit-env powershell --version "$env:UNIEDIT_BUILD_VERSION"
 
       - name: Runtime, native Windows file tests, Go race and vet
         run: |
           . ./build/ci/windows/product/env.ps1
           python scripts/test-windows-ci.py --build build/ci/windows/product
+
+      - name: Build installer and test install/uninstall
+        id: installer
+        run: python scripts/build-windows-installer.py --build build/ci/windows/product --output build/ci/windows/installer --version "$env:UNIEDIT_BUILD_VERSION"
+
+      - name: Upload tested Windows installer
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uniedit-windows-installer-${{ github.sha }}
+          path: |
+            build/ci/windows/installer/*.exe
+            build/ci/windows/installer/*.sha256
+            build/ci/windows/installer/installer.json
+            build/ci/windows/installer/RELEASE-NOTES.md
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Windows build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -96,5 +118,7 @@ jobs:
             build/ci/windows/reports/
             build/ci/windows/product/reports/
             build/ci/windows/qt-build.json
+            build/ci/windows/installer/installer.json
+            build/ci/windows/installer/reports/
           if-no-files-found: warn
           retention-days: 7

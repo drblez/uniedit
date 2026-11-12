@@ -199,7 +199,7 @@ typedef enum ue_action {
     UE_ACTION_BUILD_INDEX = 31, /**< Явное построение необязательного индекса. */
     UE_ACTION_OPEN_BROWSE = 27, /**< Открыть SourceRoot без подготовки Edit. */
     UE_ACTION_FOLLOW = 28, /**< Независимое включение/выключение наблюдения. */
-    UE_ACTION_AUTOSCROLL = 29, /**< Отдельная автопрокрутка наблюдаемого файла. */
+    UE_ACTION_AUTOSCROLL = 29, /**< Автопрокрутка: arg1=0 toggle, 1 on, 2 pause при ручном исследовании. */
     UE_ACTION_PREPARE_EDIT = 30, /**< Явная подготовка защищённого Edit из Browse. */
     UE_ACTION_GOTO_LINE = 25, /**< Переход к исходной строке uint64. */
     UE_ACTION_SEEK = 26, /**< arg1 — нормализованный offset 0..1000000. */

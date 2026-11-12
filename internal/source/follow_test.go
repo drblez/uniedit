@@ -12,6 +12,31 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 )
 
+// TestObserveTailSkipsLargeBacklogWithoutLosingCarry проверяет metadata/readonly
+// чтение последнего неполного scalar; t контролирует объём I/O независимо от часов.
+func TestObserveTailSkipsLargeBacklogWithoutLosingCarry(t *testing.T) {
+	input := newFollowInput()
+	input.append([]byte("first\n"))
+	f, err := NewFollowTail(t.Context(), input, followVersion(input.descriptor, 1), document.Format{Encoding: document.UTF8, InsertionEOL: document.LF})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.append(append(bytes.Repeat([]byte("x"), 4<<20), 0xf0, 0x9f))
+	before := input.reads
+	update, err := f.ObserveTail(t.Context(), input)
+	if err != nil || update.Kind != FollowAppend || update.Offset != input.descriptor.Size || update.PendingBytes != 2 {
+		t.Fatal(update, err)
+	}
+	if input.maxRead > 64<<10 || input.reads-before > 2 {
+		t.Fatal("backlog scanned", input.reads-before, input.maxRead)
+	}
+	input.append([]byte{0x99, 0x82, '\n'})
+	update, err = f.ObserveTail(t.Context(), input)
+	if err != nil || update.PendingBytes != 0 || update.Offset != input.descriptor.Size {
+		t.Fatal(update, err)
+	}
+}
+
 // followMemoryInput моделирует открытый descriptor и независимо меняющееся имя.
 // clock задаёт mtime; ошибки/short read вводятся без реального ожидания ОС.
 type followMemoryInput struct {

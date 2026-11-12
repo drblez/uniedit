@@ -9,47 +9,15 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import struct
 import subprocess
 import sys
 
 import build as builder
 import package as packager
+from windows_runtime import check_runtime
 
 # Checkout и результат CI разделены, чтобы проверки не затрагивали файлы пользователя.
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _runtime(binary: Path, reports: Path) -> bool:
-    """Проверяет bundled Qt и Hello трёх worker-ролей без PATH установленного SDK."""
-    env = os.environ.copy()
-    system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-    env["PATH"] = os.pathsep.join(str(p) for p in [binary, system / "System32", system])
-    env["QT_QPA_PLATFORM"] = "windows"
-    for key in ["QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "WINEPATH"]:
-        env.pop(key, None)
-    results = []
-    commands = [[str(binary / "uniedit.exe"), "--check-runtime"]]
-    commands += [[str(binary / "uniedit-worker.exe"), "--role", role] for role in ["Bulk", "Viewport", "State"]]
-    for command in commands:
-        result = subprocess.run(command, input=b"", capture_output=True, env=env, timeout=120)
-        item = {"command": command, "exit_code": result.returncode,
-                "stderr": result.stderr.decode("utf-8", errors="replace"), "status": "FAIL"}
-        valid = result.returncode == 0
-        if len(command) == 3:
-            data = result.stdout
-            if len(data) < 20 or data[:4] != b"UEIP":
-                valid = False
-            else:
-                header_size, payload_size = struct.unpack_from("<II", data, 8)
-                header = json.loads(data[20:20 + header_size])
-                item["hello"] = header
-                valid = valid and len(data) == 20 + header_size + payload_size
-                valid = valid and header.get("kind") == "Hello" and header.get("role") == command[-1]
-        item["status"] = "PASS" if valid else "FAIL"
-        results.append(item)
-    (reports / "runtime.json").write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return all(r["status"] == "PASS" for r in results)
 
 
 def _checks(build: Path, reports: Path) -> list[dict]:
@@ -104,7 +72,7 @@ def main() -> int:
         if platform.system() != "Windows":
             raise ValueError("Нужен Windows runner")
         sdk = builder.validate_sdk(ROOT)
-        runtime = _runtime(build / "bin", reports)
+        runtime = check_runtime(build / "bin", reports)
         report["runtime"] = "PASS" if runtime else "FAIL"
         report["checks"] = _checks(build, reports)
         target = build / "bin/licenses"

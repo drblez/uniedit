@@ -100,8 +100,16 @@ func (o *desktopOwner) captureSearch(ctx context.Context, query nativeSearchQuer
 			snapshot = desktopSearchSnapshot{pin: pin, root: SearchRootBinding{DisplayName: e.SourcePath, Version: version, Metadata: platform.ObjectName{Kind: platform.RootObject, ID: uint64(id), Generation: e.Generation}, Root: e.Root.Reference(), Catalogue: e.Catalogue.Reference(), Pages: e.Pages.Stats().Pages}}
 		} else {
 			copySource := record.source.Source.Version
+			if record.source.ReadableBytes.Known {
+				size := record.source.ReadableBytes.Value + uint64Preamble(state.Format)
+				if size < copySource.Size {
+					copySource.Size = size
+					copySource.HasFullHash = false
+					copySource.FullHash = [32]byte{}
+				}
+			}
 			version.Source = &copySource
-			snapshot = desktopSearchSnapshot{path: record.source.Source.CanonicalPath, format: state.Format, root: SearchRootBinding{Version: version}}
+			snapshot = desktopSearchSnapshot{path: record.source.Source.CanonicalPath, format: state.Format, root: SearchRootBinding{Version: version}, prefix: true}
 		}
 		request.Versions = append(request.Versions, version)
 		snapshots[id] = snapshot
