@@ -258,6 +258,8 @@ type desktopOwner struct {
 	namespace      uint64
 	protection     *desktopProtection
 	prompts        chan qt.Event
+	// uiStop отменяет ожидание диалога при закрытии, не прерывая принятый State I/O.
+	uiStop context.Context
 
 	registry       *session.Registry
 	registryFile   *worker.RemoteFile
@@ -579,7 +581,21 @@ func (o *desktopOwner) shutdown() error {
 	}
 	ctx := worker.WithStop(o.stop, o.stop)
 	ctx = worker.WithOperationID(ctx, math.MaxUint64-1)
-	_, failure := o.client.Call(ctx, qt.Request{Kind: qt.CancelOpenCommand}, nil)
+	_, failure := o.client.Call(ctx, qt.Request{Kind: qt.CancelDialogCommand}, nil)
+	// Ответ отменённой панели мог прийти уже после прекращения prompt ожидания.
+drainPrompts:
+	for {
+		select {
+		case event := <-o.prompts:
+			if event.Payload != 0 {
+				failure = errors.Join(failure, qt.FreePayload(event.Payload))
+			}
+		default:
+			break drainPrompts
+		}
+	}
+	_, openError := o.client.Call(ctx, qt.Request{Kind: qt.CancelOpenCommand}, nil)
+	failure = errors.Join(failure, openError)
 	if o.protection != nil {
 		o.protection.stop()
 		select {
@@ -787,7 +803,11 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			logger.Info("завершение")
 		}
 	}()
-	workCtx, cancel := context.WithCancel(ctx)
+	// Обычное закрытие прекращает допуск заданий и дожидается уже принятого.
+	// Отмена родителя посреди State RPC оставляла неизвестный Close/Sync и
+	// запрещала checkpoint при shutdown. Явный Stop по-прежнему действует
+	// через appStop и отдельный контекст текущей операции.
+	workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	// Завершающие шаги (worker.Detached), ожидание ACK и drain закрытия не имеют
 	// срока по часам. Их прерывает остановка задания пользователем (Esc во время
@@ -796,7 +816,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	defer stopApp()
 	workCtx = worker.WithStop(workCtx, appStop)
 	client := qt.NewClient(native, appStop.Done())
-	owner := &desktopOwner{options: options, client: client, governor: governor, index: NewOpenDocuments(), records: map[document.DocumentID]*desktopRecord{}, prompts: make(chan qt.Event, 1), browse: make(chan desktopJob, 1), progress: make(chan DesktopEvent, 1)}
+	owner := &desktopOwner{options: options, client: client, governor: governor, index: NewOpenDocuments(), records: map[document.DocumentID]*desktopRecord{}, prompts: make(chan qt.Event, 1), uiStop: ctx, browse: make(chan desktopJob, 1), progress: make(chan DesktopEvent, 1)}
 	owner.running = workCtx
 	owner.stop = appStop
 	owner.log = logger
@@ -926,6 +946,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	controlRequests := map[uint64]uint32{}
 	lastProtection := time.Now()
 	for {
+		dispatchTick := false
 		select {
 		case progress := <-owner.progress:
 			observe(progress)
@@ -986,7 +1007,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			}
 		case <-contextDone:
 			closing = true
-			cancel()
+			if !busy {
+				cancel()
+			}
 			contextDone = nil
 		case err := <-stopped:
 			failure = errors.Join(failure, err)
@@ -1010,6 +1033,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				pool = owner.pool
 			}
 			busy = false
+			if closing {
+				cancel()
+			}
 			if result.job.token != 0 {
 				token = result.job.token
 			}
@@ -1051,6 +1077,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				observe(result.event)
 			}
 		case <-ticker.C:
+			dispatchTick = true
 			if time.Since(lastWorkerLog) >= 250*time.Millisecond {
 				workerStates = desktopLogWorkers(logger, pool, workerStates)
 				lastWorkerLog = time.Now()
@@ -1405,7 +1432,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 		// Завершение Begin/Data сразу допускает следующий уже принятый frame.
 		// Привязка dispatch к GUI polling добавляла полный тик к каждому шагу
 		// одной буквы, хотя ни native очередь, ни State больше не были заняты.
-		if !closing && !busy && !enableOpen {
+		if !closing && !busy && !enableOpen && (dispatchTick || len(edits) > 0) {
 			var job desktopJob
 			ready := true
 			switch {

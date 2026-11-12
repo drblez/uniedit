@@ -140,8 +140,11 @@ def main() -> int:
         checksum = builder.digest(installer)
         installer.with_suffix(".exe.sha256").write_text(checksum + "  " + installer.name + "\n", encoding="utf-8")
         notes = (f"UniEdit {args.version} — предварительный выпуск для Windows x64.\n\n"
+                 "Исправлены задержка набора, потеря быстрых IME commit и пересоздание текстового окна.\n"
+                 "Символы показываются до дискового ACK; Save и Undo сохраняют порядок ввода.\n\n"
                  "Установка для текущего пользователя, оба exe, Qt/MinGW runtime, ярлыки и удаление.\n"
-                 "Нативные Windows build/runtime/Go/race/vet и install/uninstall: PASS.\n"
+                 "Нативные Windows build/runtime/Go/race/vet/GUI typing и install/input/uninstall: PASS.\n"
+                 "Проверены новый буфер, русские клавиши/IME/WM_CHAR и SendInput установленного exe.\n"
                  "Владелец файла, DACL и дополнительные потоки ADS проверены тестами сохранения.\n\n"
                  "Ограничения: установщик не подписан Authenticode; полная пользовательская/IME "
                  "приёмка и нативная macOS-приёмка не выполнены. Два отдельных Go-профиля "
@@ -149,7 +152,7 @@ def main() -> int:
                  f"SHA-256: `{checksum}`\n")
         (output / "RELEASE-NOTES.md").write_text(notes, encoding="utf-8")
         report.update(status="PASS", installer=installer.name, sha256=checksum,
-                      iscc_sha256=builder.digest(compiler), signature="NOT_CONFIGURED", install_uninstall="PASS",
+                      iscc_sha256=builder.digest(compiler), signature="NOT_CONFIGURED", install_uninstall="PASS", installed_input="PASS",
                       commit=os.environ.get("GITHUB_SHA", ""))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         report["reason"] = str(exc)

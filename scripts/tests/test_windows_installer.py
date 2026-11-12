@@ -27,7 +27,7 @@ PUBLISH = _module("publish-windows-release")
 
 
 class InstallerGateTests(unittest.TestCase):
-    """Проверяет, что упаковка требует native PASS всех трёх Go-проверок."""
+    """Проверяет, что упаковка требует native PASS Go/race/vet и GUI ввода."""
 
     def test_failed_or_missing_native_check_blocks_installer(self):
         """Неполные/проваленные результаты и чужая версия не допускаются к ISCC."""
@@ -75,7 +75,7 @@ class ReleaseGateTests(unittest.TestCase):
             file.write_bytes(b"explicit installer unit fixture")
             digest = hashlib.sha256(file.read_bytes()).hexdigest()
             file.with_suffix(".exe.sha256").write_text(digest + "  " + file.name + "\n")
-            (root / "installer.json").write_text(json.dumps({"status": "PASS", "scope": "windows-installer", "install_uninstall": "PASS",
+            (root / "installer.json").write_text(json.dumps({"status": "PASS", "scope": "windows-installer", "install_uninstall": "PASS", "installed_input": "PASS",
                 "version": version, "installer": file.name, "commit": "abc", "sha256": digest}))
             published = {"draft": False, "assets": [{"name": file.name, "digest": "sha256:other"}]}
             with patch.object(sys, "argv", ["publish", "--repo", "owner/repo", "--tag", "v" + version, "--directory", str(root)]), \

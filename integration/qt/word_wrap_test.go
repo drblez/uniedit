@@ -152,7 +152,7 @@ func TestWordWrapPerTabAndWindowed(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		t.Fatal("tab pending")
+		t.Fatalf("tab pending: callback_started=%v", uiProbeFinished() == token|(uint64(1)<<63))
 	}
 	switchTab(0)
 	event := h.action(qt.WrapAction, "WrapChanged")

@@ -35,6 +35,20 @@ func TestDesktopRestoresDirtyRootAndHistoryWithoutOverwritingExternalFile(t *tes
 			for {
 				select {
 				case e := <-events:
+					if e.Kind == "ExternalChanged" {
+						// Как в Notepad++: внешнее изменение при восстановлении
+						// требует ответа. Cancel сохраняет dirty root и Undo.
+						end := time.Now().Add(3 * time.Second)
+						for time.Now().Before(end) {
+							if !answerDialog(0, "") {
+								t.Fatal("external dialog probe")
+							}
+							time.Sleep(10 * time.Millisecond)
+							if dialogAnswered() {
+								break
+							}
+						}
+					}
 					if e.Kind == "Failed" {
 						t.Fatal("desktop failure", e)
 					}

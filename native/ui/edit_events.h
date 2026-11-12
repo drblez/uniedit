@@ -86,6 +86,9 @@ class EditEvents final : public QObject {
     bool previewActive_ = false, previewing_ = false;
     size_t previewUpper_ = 0;
     uint64_t inFlightLength_ = 0;
+    /** afterAck_ разрешает показ preview между ACCEPT и завершающим SetInput:
+     * задержка Go/GC в этом промежутке не должна останавливать набор. */
+    bool afterAck_ = false;
     qsizetype sourceOffset_ = 0;
 /** Публикует Begin общего proposal; источник данных уже назначен. */
     bool beginProposal(bool empty, uint32_t origin);

@@ -97,6 +97,7 @@ bool EditEvents::beginCapture(uint32_t origin) {
         return false;
     // Аллокация metadata до предварительной native мутации.
     document_.pendingSeq = ++document_.lastNativeSeq;
+    afterAck_ = false;
     document_.provisionalEdit = false;
     start_ = end_ = 0;
     origin_ = origin;
@@ -114,7 +115,8 @@ bool EditEvents::beginCapture(uint32_t origin) {
     return true;
 }
 bool EditEvents::beginPreview(uint32_t origin, size_t upper) {
-    if (!document_.inputPermitted || !document_.pendingSeq || !document_.provisionalEdit ||
+    const bool allowed = document_.pendingSeq ? document_.provisionalEdit : afterAck_;
+    if (!document_.inputPermitted || !allowed ||
         document_.loading || document_.failedProjection || capturing_ || producing_ ||
         upper > UE_MAX_PAYLOAD_BYTES - previewUpper_ || (previewActive_ && failure_ != UE_OK))
         return false;
@@ -136,6 +138,7 @@ bool EditEvents::flushPreview() {
     if (!previewActive_ || !acquire(3, true))
         return false;
     document_.pendingSeq = ++document_.lastNativeSeq;
+    afterAck_ = false;
     document_.provisionalEdit = false;
     // При отказе allocation ещё нет публикации: preview остаётся owned и
     // повтор допуска не применяет его клавиши к Scintilla второй раз.
@@ -441,8 +444,10 @@ void EditEvents::abortProduction() noexcept {
     previewActive_ = previewing_ = false;
     previewUpper_ = 0;
     acknowledge();
+    afterAck_ = false;
 }
 void EditEvents::acknowledge() noexcept {
+    afterAck_ = true;
     timer_.stop();
     producing_ = false;
     awaitingData_ = false;

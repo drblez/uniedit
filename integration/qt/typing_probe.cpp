@@ -10,6 +10,7 @@
 #include <chrono>
 #include <deque>
 #include <vector>
+#include <cstdio>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -17,6 +18,7 @@
 namespace {
 /** Результаты синтетического ввода; текст и драйвер остаются на GUI-потоке. */
 std::atomic<uint64_t> sent{0}, visible{0}, p95{0}, maximum{0}, stable{0}, matched{0};
+std::atomic<uint64_t> dialogShown{0};
 QPointer<QObject> driver;
 /** stamp использует monotonic clock, независимо от перевода системных часов. */
 uint64_t stamp() {
@@ -128,6 +130,20 @@ extern "C" uint64_t ue_typing_field(int field) {
     case 3: return maximum.load(); case 4: return stable.load(); default: return matched.load();
     }
 }
+
+/** Снимает видимость Save As на GUI-потоке, не отвечая на панель. */
+extern "C" int ue_typing_dialog() {
+    dialogShown.store(0);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
+        bool found = false;
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == QStringLiteral("uniedit-save-dialog") && widget->isVisible())
+                found = true;
+        dialogShown.store(found ? 1 : 2);
+    }, Qt::QueuedConnection);
+}
+/** Возвращает последнюю atomic видимость Save As: 0 pending, 1 shown, 2 absent. */
+extern "C" uint64_t ue_typing_dialog_state() { return dialogShown.load(); }
 /** Проверяет небольшой oracle текста после GUI барьера, без clipboard/Go actions. */
 extern "C" int ue_typing_match(uint64_t handle, const char *text) {
     const auto expected = QByteArray(text);
@@ -140,4 +156,32 @@ extern "C" int ue_typing_match(uint64_t handle, const char *text) {
             matched.store(QByteArray(data, qsizetype(length)) == expected ? 1 : 2);
         }
     }, Qt::QueuedConnection);
+}
+
+#ifdef Q_OS_WIN
+/** Печатает только module/RVA, без памяти документа; исключение не поглощает. */
+LONG CALLBACK nativeException(EXCEPTION_POINTERS *info) {
+    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
+        return EXCEPTION_CONTINUE_SEARCH;
+    void *frames[32]{};
+    const auto count = CaptureStackBackTrace(0, 32, frames, nullptr);
+    for (unsigned i = 0; i < count; ++i) {
+        HMODULE module = nullptr;
+        wchar_t path[512]{};
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(frames[i]), &module)) {
+            GetModuleFileNameW(module, path, 512);
+            std::fprintf(stderr, "NATIVE_FRAME %ls+0x%llx\n", path,
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(frames[i]) - reinterpret_cast<uintptr_t>(module)));
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+/** Включает исключительную диагностику только тестового Windows процесса. */
+extern "C" void ue_typing_diagnostics() {
+#ifdef Q_OS_WIN
+    AddVectoredExceptionHandler(1, nativeException);
+#endif
 }

@@ -3,10 +3,12 @@ package app
 import (
 	"bytes"
 	"context"
+	"time"
 	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/view"
+	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
 // rebaseEditedPage готовит карту уже показанной UTF-8 правки Windowed без
@@ -19,6 +21,21 @@ func (o *desktopOwner) rebaseEditedPage(ctx context.Context, r *desktopRecord, b
 		return nil, nil
 	}
 	old := r.page
+	upper, err := r.editor.storedUpperUTF8()
+	if err != nil {
+		return nil, err
+	}
+	// После большого удаления документ может снова помещаться в Full.
+	// Снимок governor уже получен при проекции: новый memory RPC здесь не нужен.
+	if !o.wrapped[after.ID] || upper <= 256<<10 {
+		peak, err := projectionPeak(upper, r.editor.Root.Stats().LineBreaks, true)
+		if err == nil {
+			if lease, reserveErr := o.governor.Reserve(ctx, worker.ViewportRole, worker.Editing, peak, time.Now()); reserveErr == nil {
+				lease.Release()
+				return nil, nil
+			}
+		}
+	}
 	span, err := old.Range(0, old.WindowMap.Length, document.Revision(r.revision), r.generation)
 	if err != nil {
 		return nil, nil
@@ -38,7 +55,11 @@ func (o *desktopOwner) rebaseEditedPage(ctx context.Context, r *desktopRecord, b
 		return nil, nil
 	}
 	length := uint64(len(text)) - (edit.nativeEnd - edit.nativeStart) + uint64(len(edit.nativeText))
-	if length > 256<<10 {
+	limit := uint64(256 << 10)
+	if o.wrapped[after.ID] {
+		limit = 64 << 10
+	}
+	if length > limit {
 		return nil, nil
 	}
 	next := make([]byte, 0, length)

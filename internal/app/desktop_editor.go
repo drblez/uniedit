@@ -480,9 +480,11 @@ func (o *desktopOwner) editFrame(ctx context.Context, job desktopJob) (DesktopEv
 		}
 		logical := r.editor.View.Snapshot()
 		if logical.Selection.Active && r.serial == f.Event.RequestID {
+			// Ctrl+A в Windowed может охватывать больше видимой страницы.
+			// Такой Commit требует сверки всей проекции и выбора Full/Windowed.
+			widened = span != logical.Selection.Range
 			span = logical.Selection.Range
 			err = nil
-			widened = false
 		}
 		if err == nil {
 			err = o.validateFilterEdit(ctx, r, span)

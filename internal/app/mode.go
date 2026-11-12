@@ -118,7 +118,14 @@ func (o *desktopOwner) projectMode(ctx context.Context, r *desktopRecord, forceW
 	if fullMode {
 		length, err = e.UTF8Length(ctx)
 	} else {
-		req := view.ViewportRequest{DocumentID: state.ID, RootID: state.RootID, Revision: state.Revision, WindowGeneration: r.generation + 1, Start: v.Viewport, PageBytes: 256 << 10, FragmentBytes: view.MaxFragmentBytes}
+		pageBytes := uint32(256 << 10)
+		if o.wrapped[state.ID] {
+			// Wrap раскладывает всю resident строку. Экран с меньшим overscan
+			// ограничивает стоимость layout длинного лога при наборе/смене вкладки;
+			// размер логического файла и диапазоны действий не ограничиваются.
+			pageBytes = 64 << 10
+		}
+		req := view.ViewportRequest{DocumentID: state.ID, RootID: state.RootID, Revision: state.Revision, WindowGeneration: r.generation + 1, Start: v.Viewport, PageBytes: pageBytes, FragmentBytes: view.MaxFragmentBytes}
 		p, readErr := view.ReadRootAround(ctx, e.Root, e.Resolver(), req, req.Start, 16<<10)
 		if readErr != nil {
 			return readErr

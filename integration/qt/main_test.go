@@ -14,8 +14,12 @@ import (
 
 var application *qt.Application
 
+// init закрепляет исходный OS-поток до generated testing.MainStart. Lock в
+// TestMain был поздним: testing мог уже перенести goroutine с initial thread,
+// тогда Windows Qt DLL и QApplication получали разные main thread identity.
+func init() { runtime.LockOSThread() }
+
 func TestMain(m *testing.M) {
-	runtime.LockOSThread()
 	profile, err := os.MkdirTemp("", "uniedit-qt-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "не удалось создать тестовый профиль")
@@ -33,9 +37,13 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("QT_STYLE_OVERRIDE", "Fusion")
 	_ = os.Setenv("QT_IM_MODULE", "compose")
 	if runtime.GOOS == "windows" && os.Getenv("UNIEDIT_QT_NATIVE") == "1" {
-		// Нативный Windows тест оставляет штатный input context платформы.
+		// Нативный Windows тест использует настройки поставочного exe: generic
+		// platform theme и принудительный Fusion относятся только к headless.
 		_ = os.Unsetenv("QT_IM_MODULE")
+		_ = os.Unsetenv("QT_STYLE_OVERRIDE")
+		_ = os.Unsetenv("QT_QPA_PLATFORMTHEME")
 	}
+	typingDiagnostics()
 	application, err = qt.NewApplication()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "не удалось создать тестовый QApplication")

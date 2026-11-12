@@ -26,7 +26,7 @@ def _checks(build: Path, reports: Path) -> list[dict]:
                 ("go-race", ["go", "test", "-count=1", "-race", "-json", "-timeout=20m", "./..."]),
                 ("go-vet", ["go", "vet", "./..."]),
                 ("qt-typing", ["go", "test", "-tags", "integration", "-count=1", "-json", "-timeout=5m",
-                               "-run", "^TestDesktop(TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|WindowedTypingKeepsPage)$", "./integration/qt"])]
+                               "-run", "^TestDesktop(TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt)$", "./integration/qt"])]
     env = os.environ.copy()
     env.update(UNIEDIT_TEST_WORKER=str(build / "bin/uniedit-worker.exe"),
                UNIEDIT_TEST_LOCAL_DIR=str(build), QT_QPA_PLATFORM="offscreen",
@@ -38,7 +38,8 @@ def _checks(build: Path, reports: Path) -> list[dict]:
         command_env = env.copy()
         if name == "qt-typing":
             command_env.update(QT_QPA_PLATFORM="windows", UNIEDIT_QT_NATIVE="1")
-            command_env.pop("QT_IM_MODULE", None)
+            for key in ["QT_IM_MODULE", "QT_STYLE_OVERRIDE", "QT_QPA_PLATFORMTHEME"]:
+                command_env.pop(key, None)
         with log.open("wb") as stream:
             result = subprocess.run(command, cwd=ROOT, env=command_env, stdout=stream, stderr=subprocess.STDOUT)
         item = {"id": name, "status": "PASS" if result.returncode == 0 else "FAIL",

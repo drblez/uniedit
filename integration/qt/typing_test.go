@@ -129,6 +129,25 @@ func waitTypingText(t *testing.T, handle uint64, want string) {
 	t.Fatal("не появился полный введённый текст")
 }
 
+// startTypingNew ожидает доступность реального New после инициализации сеанса.
+func startTypingNew(t *testing.T, base string) *desktopHarness {
+	t.Helper()
+	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state")})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !sampleActionReady(qt.NewAction) {
+			t.Fatal("New readiness")
+		}
+		time.Sleep(20 * time.Millisecond)
+		if actionIsReady() {
+			h.action(qt.NewAction, "Opened")
+			return h
+		}
+	}
+	t.Fatal("New не стал доступен")
+	return nil
+}
+
 // TestDesktopContinuousTypingPaint проверяет видимую реакцию на 100 клавиш
 // с периодом 50 мс независимо от ACK, включая русские Qt/IME и Windows QPA.
 // Порог 100 мс соответствует принятому в SC-005 профилю отзывчивости GUI.
@@ -141,8 +160,7 @@ func TestDesktopContinuousTypingPaint(t *testing.T) {
 		t.Run([]string{"keyboard", "IME", "WindowsMessages"}[mode], func(t *testing.T) {
 			base := localDesktopDir(t)
 			path := filepath.Join(base, "typing.txt")
-			h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state")})
-			h.action(qt.NewAction, "Opened")
+			h := startTypingNew(t, base)
 			handle := h.handle()
 			text := strings.Repeat("ТекстabcЯю", 10)
 			if !typingStart(handle, text, mode, 50) {
@@ -184,6 +202,39 @@ func TestDesktopContinuousTypingPaint(t *testing.T) {
 			h.stop()
 		})
 	}
+}
+
+// TestDesktopShutdownDuringSaveAsPrompt завершает ожидание UI, сохраняя dirty
+// root через graceful State drain; следующий запуск восстанавливает введённое.
+func TestDesktopShutdownDuringSaveAsPrompt(t *testing.T) {
+	base := localDesktopDir(t)
+	h := startTypingNew(t, base)
+	if !commitIME(h.handle(), "н") {
+		t.Fatal("IME")
+	}
+	h.wait("Edited")
+	if !triggerAction(qt.SaveAsAction) {
+		t.Fatal("Save As")
+	}
+	shown := false
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
+		if !typingDialog() {
+			t.Fatal("dialog sample")
+		}
+		time.Sleep(10 * time.Millisecond)
+		if typingDialogState() == 1 {
+			shown = true
+			break
+		}
+	}
+	if !shown {
+		t.Fatal("Save As не появился")
+	}
+	h.stop()
+	restored := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state")})
+	restored.wait("Restored")
+	restored.clipboard("н")
+	restored.stop()
 }
 
 // TestDesktopWindowedTypingKeepsPage проверяет UTF-8 wrapped Windowed: карта

@@ -16,6 +16,13 @@ import (
 // prompt не удерживает GUI поток и WAL coordinator. Result привязан к ACK ID;
 // owned текст освобождается при любом исходе проверки correlation/binding.
 func (o *desktopOwner) prompt(ctx context.Context, r *desktopRecord, kind uint64, text string) (uint64, string, error) {
+	var uiDone <-chan struct{}
+	if o.uiStop != nil {
+		if o.uiStop.Err() != nil {
+			return 0, "", context.Canceled
+		}
+		uiDone = o.uiStop.Done()
+	}
 	req := qt.Request{Kind: qt.DialogCommand, Arg0: kind}
 	if r != nil {
 		req = o.request(r, qt.DialogCommand)
@@ -26,6 +33,8 @@ func (o *desktopOwner) prompt(ctx context.Context, r *desktopRecord, kind uint64
 		return 0, "", err
 	}
 	select {
+	case <-uiDone:
+		return 0, "", context.Canceled
 	case <-ctx.Done():
 		return 0, "", ctx.Err()
 	case event := <-o.prompts:

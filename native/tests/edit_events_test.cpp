@@ -220,11 +220,14 @@ class EditEventsTest final : public QObject {
         QByteArray length(8, 0);
         qToLittleEndian<quint64>(5, length.data());
         QCOMPARE(call(UE_CMD_ACCEPT_EDIT, 1, 22, 0, length).status, uint32_t(UE_OK));
+        // Между ACCEPT и SetInput Go ещё обновляет метаданные; набор не ждёт.
+        QTest::keyClicks(widget, "D");
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(8));
         QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
         const auto events = collect();
         checkBegin(events.front(), 2, 3, 3, 1);
-        QCOMPARE(events[1].payload, QByteArray("AC"));
-        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(7));
+        QCOMPARE(events[1].payload, QByteArray("ACD"));
+        QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(8));
         QCOMPARE(widget->send(SCI_GETDOCPOINTER), identity);
     }
     void confirmedLocalEditAdoptsGoRevisionWithoutReloadingFullBuffer() {

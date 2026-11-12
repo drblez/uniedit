@@ -184,6 +184,7 @@ uniedit::MainWindow *mainShell() {
  * @return Ненулевой результат принятия callback в Qt очередь, не подтверждение paint. */
 extern "C" int ue_probe_tab_scroll(uint64_t token,int tab,int delta) {
     return QMetaObject::invokeMethod(QCoreApplication::instance(),[=]{
+        uiProbeFinished.store(token | (uint64_t(1) << 63));
         if(auto *shell=mainShell())if(auto *tabs=shell->findChild<QTabWidget *>(QStringLiteral("document-tabs"))){
             if(tab<0||tab>=tabs->count())return;
             tabs->setCurrentIndex(tab);
