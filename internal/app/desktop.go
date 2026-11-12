@@ -1341,7 +1341,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						}
 						if busy && busyAction == 0 && !busyFrame && owner.preparing.Load() != 0 {
 							owner.cancelPreparing.Store(true)
-						} else if cancelOperation != nil && !busyFrame && busyAction != qt.PasteAction {
+						} else if cancelOperation != nil && !busyFrame && busyAction != qt.PasteAction && busyAction != desktopFollowTick {
+							// Esc поиска не отменяет независимую короткую проверку файла:
+							// её Viewport owner иначе остаётся fenced до recovery поиска.
 							cancelOperation()
 						}
 						// Долгую операцию Esc останавливает целиком, включая правку и

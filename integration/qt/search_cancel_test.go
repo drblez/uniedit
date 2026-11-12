@@ -39,7 +39,16 @@ func TestSearchCancelRetainsStateOwnerAndCheckpoints(t *testing.T) {
 	if err = file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	options := app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state")}
+	options := app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), LogPath: filepath.Join(base, "logs")}
+	// Сохраняем причину фоновой ошибки в отчёте до удаления изолированного профиля.
+	t.Cleanup(func() {
+		if t.Failed() {
+			data, err := os.ReadFile(filepath.Join(options.LogPath, "uniedit.log"))
+			if err == nil {
+				t.Logf("desktop log:\n%s", data)
+			}
+		}
+	})
 	for i, name := range []string{"one.txt", "two.txt"} {
 		path := filepath.Join(base, name)
 		if err := os.WriteFile(path, []byte(strings.Repeat(name+"\n", 100+i)), 0600); err != nil {

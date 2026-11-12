@@ -74,7 +74,8 @@ const (
 	// ShowViewCommand активирует готовый вид; Arg0=0 оставляет порядок вкладок,
 	// иначе Arg0 — handle старой вкладки, перед которой ставится новая. Arg1=0.
 	ShowViewCommand = C.UE_CMD_SHOW_VIEW
-	// SetInputCommand — задаёт допуск native ввода без изменения логического root.
+	// SetInputCommand задаёт допуск native ввода без изменения логического root,
+	// завершает барьер действия и обновляет разрешение платформенного IME.
 	SetInputCommand = C.UE_CMD_SET_INPUT
 	// ResolveEditCommand — заканчивает отклонённое native proposal и требует восстановления проекции.
 	ResolveEditCommand = C.UE_CMD_RESOLVE_EDIT

@@ -57,8 +57,26 @@ func (o *desktopOwner) checkExternal(ctx context.Context, r *desktopRecord) (fai
 	if r == nil || r.editor == nil || r.pendingProjection || r.editor.SourcePath == "" || r.heldSave != nil || r.pendingSave.ID != 0 {
 		return nil
 	}
+	// Cancel поиска может завершить общий readonly Viewport owner. Снимок ctx
+	// остаётся валиден и после снятия active: не принимаем старый ответ за
+	// ошибку исходного файла, а повторяем проверку следующим периодическим тиком.
+	var searchRun context.Context
+	if searches := o.searchesPtr.Load(); searches != nil {
+		searches.mu.Lock()
+		if searches.active != nil {
+			searchRun = searches.active.runCtx
+		}
+		searches.mu.Unlock()
+	}
+	if searchRun != nil && searchRun.Err() != nil {
+		return nil
+	}
 	inspector := worker.RemoteInspector{Pool: o.pool, Role: worker.ViewportRole, Resources: []worker.ResourceKey{{Generation: 1}}}
 	metadata, err := inspector.Inspect(ctx, r.editor.SourcePath)
+	if searchRun != nil && searchRun.Err() != nil &&
+		(errors.Is(err, worker.ErrQueueClosed) || errors.Is(err, worker.ErrResourceBlocked)) {
+		return nil
+	}
 	observation := externalObservation{path: r.editor.SourcePath, metadata: metadata}
 	if err != nil {
 		var remote *worker.RemoteError
