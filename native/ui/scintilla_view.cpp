@@ -928,6 +928,8 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         scrollEditorViewport(editor, viewport, xOffset);
         document.programmatic = false;
         delete document.draftEditor.data();
+        if (editor->hasFocus())
+            QGuiApplication::inputMethod()->update(Qt::ImEnabled | Qt::ImReadOnly);
         reply.arg0 = document.lastNativeSeq;
         return UE_OK;
     }
