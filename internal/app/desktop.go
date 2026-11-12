@@ -260,6 +260,8 @@ type desktopOwner struct {
 	prompts        chan qt.Event
 	// uiStop отменяет ожидание диалога при закрытии, не прерывая принятый State I/O.
 	uiStop context.Context
+	// holdInput переносит разрешение клавиатуры к самому концу действия Editor.
+	holdInput bool
 
 	registry       *session.Registry
 	registryFile   *worker.RemoteFile
@@ -844,7 +846,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 							if job.frame != nil {
 								result.event, err = owner.editFrame(jobCtx, job)
 							} else if job.action != 0 || job.resultRequest != nil || job.exportFallback != nil {
-								result.event, err = owner.action(jobCtx, job)
+								result.event, err = owner.actionAndInput(jobCtx, job)
 							} else {
 								result.event, err = owner.open(jobCtx, job)
 							}

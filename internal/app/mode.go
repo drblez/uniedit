@@ -231,7 +231,7 @@ func (o *desktopOwner) projectMode(ctx context.Context, r *desktopRecord, forceW
 		return stateErr
 	}
 	finish := o.request(r, qt.FinishProjectionStateCommand)
-	if !e.Document.IsReadOnly() && !session.ObserveProtection(e.Log.Snapshot(), time.Now()).BlockInput {
+	if !o.holdInput && !e.Document.IsReadOnly() && !session.ObserveProtection(e.Log.Snapshot(), time.Now()).BlockInput {
 		finish.Arg0 = 1
 	}
 	if _, err = o.client.Call(ctx, finish, positions[:]); err != nil {

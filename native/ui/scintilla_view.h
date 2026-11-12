@@ -16,12 +16,13 @@ namespace uniedit {
 void sourceNumberMargin(ScintillaEditBase *editor, quint64 widest);
 /** queueEditorAction ставит действие за накопленным вводом и удерживает
  * следующий ввод до ответа Go.
- * @param editor Показанный Editor приложения, не draft Scintilla.
+ * @param editor Показанный Scintilla виджет; draft и сторонний Base не допускаются.
  * @param send Callback доставки события, повторяется только при UE_BUSY.
  * @param barrier Удерживать следующий ввод до ответа Go; false для Close,
  * диалог отказа которого может завершиться без обновления состояния вкладки.
- * @return Ничего; callback и его владение живут до доставки/удаления редактора. */
-void queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier = true);
+ * @return true для owned Editor с поставленным callback; false для другого
+ * Scintilla виджета, caller доставляет действие обычным путём. */
+bool queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier = true);
 struct BrowseDocument;
 class MainWindow;
 class ClipboardTransfer;

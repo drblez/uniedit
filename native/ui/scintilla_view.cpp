@@ -14,6 +14,7 @@
 #include <QContextMenuEvent>
 #include <QDropEvent>
 #include <QInputMethodEvent>
+#include <QInputMethod>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMimeData>
@@ -94,14 +95,20 @@ class Editor final : public ScintillaEditBase {
     /** expectedLength исключает ещё не принятый Go предварительный ввод. */
     uint64_t expectedLength() const { return edits_->expectedLength(); }
     /** resumeInput будит очередь сразу после разрешения Go, без ожидания retry tick. */
-    void resumeInput() {
-        actionPending_ = false;
+    void resumeInput(bool completed = true) {
+        if (completed)
+            actionPending_ = false;
         QTimer::singleShot(0, this, [this] { drainInput(); });
     }
     /** queueAction сохраняет порядок «набор → действие → следующий набор». */
     void queueAction(std::function<ue_status()> sendAction, bool barrier = true) {
         deferInput([this, sendAction = std::move(sendAction), barrier] {
             if (document_->pendingSeq || document_->loading || actionPending_)
+                return false;
+            // После ACCEPT Go ещё завершает предыдущую правку. Следующее
+            // действие допускает только её SetInput, иначе его собственный
+            // барьер снимался запоздалым ответом предыдущего задания.
+            if (!document_->inputEnabled && document_->inputPermitted)
                 return false;
             const auto status = sendAction();
             if (status == UE_BUSY)
@@ -562,8 +569,12 @@ class Editor final : public ScintillaEditBase {
 };
 } // namespace
 
-void queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier) {
-    static_cast<Editor *>(editor)->queueAction(std::move(send), barrier);
+bool queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier) {
+    if (auto *owned = dynamic_cast<Editor *>(editor)) {
+        owned->queueAction(std::move(send), barrier);
+        return true;
+    }
+    return false;
 }
 
 NativeController::NativeController(NativeEventChannel channel)
@@ -910,7 +921,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         document.loading = false;
         document.inputEnabled = request.kind == UE_CMD_FINISH_PROJECTION_STATE && request.arg0 == 1;
         document.inputPermitted = document.inputEnabled;
-        static_cast<Editor *>(editor)->resumeInput();
+        static_cast<Editor *>(editor)->resumeInput(document.inputEnabled);
         editor->send(SCI_EMPTYUNDOBUFFER);
         lineNumberMargin(editor, document.mode);
         editor->send(SCI_SETSEL, anchor, caret);
@@ -1021,8 +1032,13 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     if (request.kind == UE_CMD_SET_INPUT) {
         if (request.arg0 > 1)
             return UE_INVALID;
+        const bool permissionChanged = document.inputPermitted != (request.arg0 == 1);
         document.inputEnabled = request.arg0 == 1;
         document.inputPermitted = document.inputEnabled;
+        // Windows input context кэширует ImEnabled; разрешение после загрузки
+        // должно обновляться без искусственного focus-out/focus-in.
+        if (permissionChanged && editor->hasFocus())
+            QGuiApplication::inputMethod()->update(Qt::ImEnabled | Qt::ImReadOnly);
         static_cast<Editor *>(editor)->resumeInput();
         return UE_OK;
     }

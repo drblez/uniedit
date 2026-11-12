@@ -51,6 +51,10 @@ func TestDesktopSearchScopesUseDirtyBuffersAndDiskIndependently(t *testing.T) {
 		t.Helper()
 		deadline := time.NewTimer(25 * time.Second)
 		defer deadline.Stop()
+		// Этот сценарий намеренно меняет открытые файлы. Как пользователь
+		// Notepad++, отклоняем внешнее уведомление и сохраняем dirty buffer.
+		notifications := time.NewTicker(20 * time.Millisecond)
+		defer notifications.Stop()
 		for {
 			for index, e := range pending {
 				if e.Kind == kind && (action == 0 || e.Action == action) {
@@ -59,6 +63,10 @@ func TestDesktopSearchScopesUseDirtyBuffersAndDiskIndependently(t *testing.T) {
 				}
 			}
 			select {
+			case <-notifications.C:
+				if !cancelExternalDialog() {
+					t.Fatal("external dialog probe")
+				}
 			case e := <-events:
 				if e.Kind == "Failed" && kind != "Failed" {
 					t.Fatal("action failure", e)
@@ -222,11 +230,11 @@ func TestDesktopSearchScopesUseDirtyBuffersAndDiskIndependently(t *testing.T) {
 		t.Helper()
 		answered := false
 		for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
-			if !answerDialog(choice, "") {
+			if !answerStaleDialog(choice) {
 				t.Fatal("stale dialog")
 			}
 			time.Sleep(25 * time.Millisecond)
-			if dialogAnswered() {
+			if staleDialogAnswered() {
 				answered = true
 				break
 			}

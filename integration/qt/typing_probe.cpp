@@ -19,6 +19,7 @@ namespace {
 /** Результаты синтетического ввода; текст и драйвер остаются на GUI-потоке. */
 std::atomic<uint64_t> sent{0}, visible{0}, p95{0}, maximum{0}, stable{0}, matched{0};
 std::atomic<uint64_t> dialogShown{0};
+std::atomic<uint64_t> naturalFocus{0};
 QPointer<QObject> driver;
 /** stamp использует monotonic clock, независимо от перевода системных часов. */
 uint64_t stamp() {
@@ -44,20 +45,23 @@ class TypingDriver final : public QObject {
     std::deque<uint64_t> waiting_, painted_;
     std::vector<uint64_t> delays_;
     bool eventFilter(QObject *, QEvent *event) override {
-        if (event->type() == QEvent::Paint) {
-            const auto now = stamp();
-            while (!painted_.empty()) {
-                delays_.push_back(now - painted_.front());
-                painted_.pop_front();
-            }
-            visible.store(delays_.size());
-            if (!delays_.empty()) {
+        if (event->type() == QEvent::Paint && !painted_.empty()) {
+            auto frame = std::move(painted_);
+            painted_.clear();
+            // eventFilter вызывается ДО paintEvent. Отложенный callback
+            // измеряет уже завершившийся paint, включая работу layout/шрифта.
+            QTimer::singleShot(0, this, [this, frame = std::move(frame)] {
+                const auto now = stamp();
+                for (const auto input : frame)
+                    delays_.push_back(now - input);
                 auto sorted = delays_;
                 std::sort(sorted.begin(), sorted.end());
                 p95.store(sorted[(sorted.size() * 95 + 99) / 100 - 1]);
                 maximum.store(sorted.back());
-            }
-            stable.store(view_->send(SCI_GETDOCPOINTER) == document_);
+                stable.store(view_->send(SCI_GETDOCPOINTER) == document_);
+                // Публикуем count последним, когда согласованы все метрики.
+                visible.store(delays_.size());
+            });
         }
         return false;
     }
@@ -71,7 +75,8 @@ class TypingDriver final : public QObject {
         : QObject(view), view_(view), characters_(text.toUcs4()), mode_(mode),
           document_(view->send(SCI_GETDOCPOINTER)) {
         view_->viewport()->installEventFilter(this);
-        view_->setFocus();
+        // Фокус должен устанавливать само приложение при New/Open/смене вкладки.
+        naturalFocus.store(view_->window()->focusWidget() == view_);
         QObject::connect(view_, &ScintillaEditBase::modified, this,
             [this](Scintilla::ModificationFlags type, Scintilla::Position,
                    Scintilla::Position, Scintilla::Position, const QByteArray &bytes,
@@ -98,7 +103,6 @@ class TypingDriver final : public QObject {
                 // WM_CHAR проходит Windows QPA и native focus routing.
                 // Это не проверка физической клавиатуры или конкретного IME ОС.
                 view_->window()->activateWindow();
-                view_->setFocus();
                 for (const auto unit : text)
                     PostMessageW(HWND(view_->window()->winId()), WM_CHAR, unit.unicode(), 1);
 #endif
@@ -116,7 +120,7 @@ class TypingDriver final : public QObject {
 /** Ставит тестовый paced driver на GUI-поток; возвращает только приём enqueue. */
 extern "C" int ue_typing_start(uint64_t handle, const char *text, int mode, int interval) {
     const auto value = QString::fromUtf8(text);
-    sent = 0; visible = 0; p95 = 0; maximum = 0; stable = 0;
+    sent = 0; visible = 0; p95 = 0; maximum = 0; stable = 0; naturalFocus = 0;
     return QMetaObject::invokeMethod(QCoreApplication::instance(), [=] {
         delete driver.data();
         if (auto *view = find(handle))
@@ -127,7 +131,8 @@ extern "C" int ue_typing_start(uint64_t handle, const char *text, int mode, int 
 extern "C" uint64_t ue_typing_field(int field) {
     switch (field) {
     case 0: return sent.load(); case 1: return visible.load(); case 2: return p95.load();
-    case 3: return maximum.load(); case 4: return stable.load(); default: return matched.load();
+    case 3: return maximum.load(); case 4: return stable.load();
+    case 6: return naturalFocus.load(); default: return matched.load();
     }
 }
 

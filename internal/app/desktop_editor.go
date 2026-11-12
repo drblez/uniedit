@@ -310,6 +310,9 @@ func (o *desktopOwner) tabState(ctx context.Context, r *desktopRecord) error {
 
 // inputState подтверждает право следующей правки после проверки защиты WAL.
 func (o *desktopOwner) inputState(ctx context.Context, r *desktopRecord) error {
+	if o.holdInput {
+		return nil
+	}
 	readonly := r.editor == nil || r.source.Document.IsReadOnly() || r.source.Document.Snapshot().Mode == document.Browse
 	req := o.request(r, qt.SetInputCommand)
 	if !readonly && !session.ObserveProtection(r.editor.Log.Snapshot(), time.Now()).BlockInput {
@@ -742,6 +745,31 @@ func (o *desktopOwner) resolveEdit(ctx context.Context, r *desktopRecord, sequen
 		return err
 	}
 	return o.project(ctx, r)
+}
+
+// actionAndInput возвращает допуск после всего действия, включая ранний отказ
+// или Cancel диалога. Промежуточная проекция Undo/Wrap не допускает следующую
+// букву до окончательного согласования состояния и отображённых координат.
+func (o *desktopOwner) actionAndInput(ctx context.Context, job desktopJob) (event DesktopEvent, failure error) {
+	r := o.records[document.DocumentID(job.document)]
+	barrier := false
+	switch job.action {
+	case qt.SaveAction, qt.SaveAsAction, qt.UndoAction, qt.RedoAction, qt.CutAction, qt.CopyAction, qt.SelectAllAction, qt.WrapAction:
+		barrier = r != nil && r.editor != nil
+	}
+	if !barrier {
+		return o.action(ctx, job)
+	}
+	o.holdInput = true
+	defer func() { o.holdInput = false }()
+	event, failure = o.action(ctx, job)
+	o.holdInput = false
+	if o.records[document.DocumentID(job.document)] == r && r.handle != 0 {
+		finish, cancel := worker.Detached(ctx)
+		defer cancel()
+		failure = errors.Join(failure, o.inputState(finish, r))
+	}
+	return event, failure
 }
 
 // action выполняет действия целого root, а native служит только проекцией.

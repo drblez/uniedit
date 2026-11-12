@@ -171,6 +171,9 @@ func TestDesktopContinuousTypingPaint(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			t.Logf("sent=%d painted=%d paint_p95=%s paint_max=%s stable_document=%d", typingField(0), typingField(1), time.Duration(typingField(2))*time.Microsecond, time.Duration(typingField(3))*time.Microsecond, typingField(4))
+			if typingField(6) != 1 {
+				t.Fatal("новый документ не получил фокус клавиатуры без помощи теста")
+			}
 			if typingField(1) != 100 || typingField(2) > 100000 || typingField(3) > 1000000 || typingField(4) != 1 {
 				t.Error("нарушена отзывчивость непрерывного ввода")
 			}
@@ -235,6 +238,39 @@ func TestDesktopShutdownDuringSaveAsPrompt(t *testing.T) {
 	restored.wait("Restored")
 	restored.clipboard("н")
 	restored.stop()
+}
+
+// TestDesktopQueuedActionsPreserveInputOrder проверяет быстрые SelectAll/ввод,
+// затем Undo/SelectAll/ввод/Save без ожиданий между пользовательскими действиями.
+// t проверяет итог всего файла, а не только отдельные подтверждения обработчиков.
+func TestDesktopQueuedActionsPreserveInputOrder(t *testing.T) {
+	base := localDesktopDir(t)
+	path := filepath.Join(base, "queued.txt")
+	if err := os.WriteFile(path, []byte("base"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}})
+	h.wait("Opened")
+	handle := h.handle()
+	for i, text := range []string{"замена", "второй"} {
+		if i > 0 && !triggerAction(qt.UndoAction) {
+			t.Fatal("Undo")
+		}
+		if !triggerAction(qt.SelectAllAction) || !commitIME(handle, text) || !triggerAction(qt.SaveAction) {
+			t.Fatal("queued actions")
+		}
+		for {
+			e := h.wait("Action")
+			if e.Action == qt.SaveAction {
+				break
+			}
+		}
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != text {
+			t.Fatalf("нарушен порядок действий: %q != %q, %v", got, text, err)
+		}
+	}
+	h.stop()
 }
 
 // TestDesktopWindowedTypingKeepsPage проверяет UTF-8 wrapped Windowed: карта

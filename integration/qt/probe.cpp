@@ -367,6 +367,50 @@ extern "C" int ue_probe_answer_dialog(uint64_t choice, const char *text) {
         Qt::QueuedConnection);
 }
 extern "C" int ue_probe_dialog_answered() { return dialogAnswered.load(); }
+
+namespace {
+/** Отдельный ответ stale-панели не смешивается с фоновым уведомлением о файле. */
+std::atomic<bool> staleAnswered{false};
+/** Ищет текст собственной панели подтверждения, без произвольного доступа к desktop. */
+QString promptText(QDialog *panel) {
+    if (auto *text = panel->findChild<QPlainTextEdit *>(QStringLiteral("ispf-text")))
+        return text->toPlainText();
+    return {};
+}
+/** Отменяет только известное уведомление об умышленно изменённом файле fixture. */
+bool cancelExternalPanel() {
+    for (auto *widget : QApplication::topLevelWidgets())
+        if (auto *panel = qobject_cast<QDialog *>(widget); panel && panel->isVisible() &&
+            promptText(panel).startsWith(QStringLiteral("Файл изменён другим процессом."))) {
+            panel->findChild<QPushButton *>(QStringLiteral("key-f12"))->click();
+            return true;
+        }
+    return false;
+}
+}
+/** Ставит F12 только внешнему уведомлению тестового файла, не stale-панели. */
+extern "C" int ue_probe_cancel_external() {
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [] { cancelExternalPanel(); }, Qt::QueuedConnection);
+}
+/** Отвечает только панели результата; фоновое уведомление сначала отменяется.
+ * @param choice 0=Cancel, 1=повторить поиск.
+ * @return Приём GUI callback; фактический ответ публикуется отдельно. */
+extern "C" int ue_probe_stale_answer(uint64_t choice) {
+    staleAnswered.store(false);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [choice] {
+        if (cancelExternalPanel()) return;
+        for (auto *widget : QApplication::topLevelWidgets())
+            if (auto *panel = qobject_cast<QDialog *>(widget); panel && panel->isVisible() &&
+                promptText(panel).startsWith(QStringLiteral("Источник результата изменился"))) {
+                const auto name = choice ? QStringLiteral("choice-%1").arg(choice) : QStringLiteral("key-f12");
+                panel->findChild<QPushButton *>(name)->click();
+                staleAnswered.store(!panel->isVisible());
+                return;
+            }
+    }, Qt::QueuedConnection);
+}
+/** @return Закрылся ли именно stale-диалог после последнего запроса. */
+extern "C" int ue_probe_stale_answered() { return staleAnswered.load(); }
 extern "C" int ue_probe_position(uint64_t handle, uint64_t anchor, uint64_t caret, uint64_t line,
                                  uint64_t xOffset) {
     return QMetaObject::invokeMethod(

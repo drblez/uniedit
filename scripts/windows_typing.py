@@ -14,7 +14,7 @@ import tempfile
 import time
 
 
-class WindowsInput:
+class _WindowsInput:
     """Управляет только окном запущенного тестом процесса на Windows runner."""
 
     def __init__(self, pid: int):
@@ -60,7 +60,17 @@ class WindowsInput:
         self.kernel.GlobalLock.restype = ctypes.c_void_p
         self.kernel.GlobalUnlock.argtypes = [w.HANDLE]
         self.user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        self.user.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        self.user.SendMessageW.restype = w.LPARAM
+        self.user.LoadKeyboardLayoutW.argtypes = [w.LPCWSTR, w.UINT]
+        self.user.LoadKeyboardLayoutW.restype = w.HANDLE
+        self.user.GetKeyboardLayout.argtypes = [w.DWORD]
+        self.user.GetKeyboardLayout.restype = w.HANDLE
+        self.user.VkKeyScanExW.argtypes = [w.WCHAR, w.HANDLE]
+        self.user.VkKeyScanExW.restype = w.SHORT
         self.window = 0
+        self.prior_layout = None
+        self.clipboard_length = None
 
     def find(self) -> int:
         """Возвращает видимое главное HWND данного pid либо 0 до его создания."""
@@ -111,6 +121,37 @@ class WindowsInput:
             self.key(scan=unit, flags=4)
             self.key(scan=unit, flags=6)
 
+    def russian_layout(self) -> int:
+        """Включает RU только у своего окна и подтверждает layout его GUI thread."""
+        thread = self.user.GetWindowThreadProcessId(self.window, None)
+        self.prior_layout = self.user.GetKeyboardLayout(thread)
+        layout = self.user.LoadKeyboardLayoutW("00000419", 0x80)
+        if not layout:
+            raise OSError("Windows не загрузила русскую раскладку")
+        self.user.SendMessageW(self.window, 0x50, 0, layout)
+        if (self.user.GetKeyboardLayout(thread) or 0) & 0xFFFF != 0x0419:
+            raise ValueError("Раскладка окна не переключилась на русский язык")
+        return layout
+
+    def layout_character(self, value: str, layout: int) -> None:
+        """Доставляет реальную virtual key и Shift по VkKeyScanExW данного HKL."""
+        key = self.user.VkKeyScanExW(value, layout)
+        if key < 0 or (key >> 8) & 6:
+            raise ValueError("Контрольный символ не представлен обычной клавишей RU")
+        shift = bool((key >> 8) & 1)
+        if shift:
+            self.key(0x10)
+        try:
+            self.press(key & 0xFF)
+        finally:
+            if shift:
+                self.key(0x10, flags=2)
+
+    def restore_layout(self) -> None:
+        """Возвращает прежнюю раскладку своего окна после проверки."""
+        if self.prior_layout:
+            self.user.SendMessageW(self.window, 0x50, 0, self.prior_layout)
+
     def copied(self, expected: str, timeout: float = 5) -> bool:
         """Проверяет настоящий Ctrl+A/C и CF_UNICODETEXT, не читая модель Go."""
         deadline = time.monotonic() + timeout
@@ -131,7 +172,9 @@ class WindowsInput:
                     address = self.kernel.GlobalLock(handle) if handle else None
                     if address:
                         try:
-                            if ctypes.wstring_at(address) == expected:
+                            actual = ctypes.wstring_at(address)
+                            self.clipboard_length = len(actual)
+                            if actual == expected:
                                 return True
                         finally:
                             self.kernel.GlobalUnlock(handle)
@@ -163,7 +206,7 @@ def check_typing(binary: Path, reports: Path) -> bool:
         штатного выхода. Физическая клавиатура и конкретный IME ОС не проверяются.
     """
     reports.mkdir(parents=True, exist_ok=True)
-    report = {"status": "FAIL", "scope": "installed-windows-input", "delivery": "SendInput/VK_PACKET",
+    report = {"status": "FAIL", "scope": "installed-windows-input", "delivery": "SendInput/VK_PACKET+RU virtual keys",
               "physical_keyboard": "NOT_RUN", "os_ime": "NOT_RUN"}
     process = None
     driver = None
@@ -182,7 +225,7 @@ def check_typing(binary: Path, reports: Path) -> bool:
                 env.pop(key, None)
             process = subprocess.Popen([str(binary / "uniedit.exe"), str(path)], cwd=base, env=env)
             cleanup.callback(_cleanup_process, process, base, reports)
-            driver = WindowsInput(process.pid)
+            driver = _WindowsInput(process.pid)
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline and process.poll() is None:
                 driver.window = driver.find()
@@ -201,6 +244,15 @@ def check_typing(binary: Path, reports: Path) -> bool:
                 driver.text(character)
             if not driver.copied(value):
                 raise ValueError("Непрерывный ввод потерял/изменил символы")
+            driver.press(8)
+            layout = driver.russian_layout()
+            value = "ТекстёЯюаб" * 10
+            started = time.monotonic()
+            for index, character in enumerate(value):
+                time.sleep(max(0, started + index * .05 - time.monotonic()))
+                driver.layout_character(character, layout)
+            if not driver.copied(value):
+                raise ValueError("Ввод/Ctrl+A/C в русской раскладке изменил текст")
             driver.press(0x27)  # Снять Ctrl+A и поставить caret в конец.
             driver.press(8)
             if not driver.copied(value[:-1]):
@@ -216,13 +268,17 @@ def check_typing(binary: Path, reports: Path) -> bool:
                 time.sleep(.02)
             else:
                 raise ValueError("Ctrl+S не сохранил весь введённый текст")
+            driver.restore_layout()
             driver.user.PostMessageW(driver.window, 0x10, 0, 0)
             if process.wait(timeout=20) != 0:
                 raise ValueError("Поставочный редактор завершился с ошибкой")
-            report.update(status="PASS", characters=100, interval_ms=50,
+            report.update(status="PASS", characters=200, interval_ms=50, russian_layout="00000419/PASS",
                           clipboard="PASS", backspace="PASS", undo="PASS", save="PASS", exit="PASS")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         report["reason"] = str(exc)
+        if driver is not None:
+            report["clipboard_length"] = driver.clipboard_length
+            report["foreground_owned"] = driver.user.GetForegroundWindow() == driver.window
     finally:
         if process is not None and process.poll() is None:
             subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=20)

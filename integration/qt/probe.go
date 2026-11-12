@@ -34,6 +34,9 @@ int ue_probe_clipboard_matched(void);
 int ue_probe_set_clipboard(const char *text);
 int ue_probe_answer_dialog(uint64_t choice,const char *text);
 int ue_probe_dialog_answered(void);
+int ue_probe_cancel_external(void);
+int ue_probe_stale_answer(uint64_t choice);
+int ue_probe_stale_answered(void);
 int ue_probe_position(uint64_t view,uint64_t anchor,uint64_t caret,uint64_t line,uint64_t xOffset);
 int ue_probe_find_dialog(const char *pattern,const char *replacement,int matchCase,int word);
 int ue_probe_search_dialog(const char *pattern,int scope,int all,int regexp,const char *directory);
@@ -158,6 +161,15 @@ func answerDialog(choice uint64, text string) bool {
 	return C.ue_probe_answer_dialog(C.uint64_t(choice), owned) != 0
 }
 func dialogAnswered() bool { return C.ue_probe_dialog_answered() != 0 }
+
+// cancelExternalDialog отклоняет только уведомление изменённого fixture-файла.
+func cancelExternalDialog() bool { return C.ue_probe_cancel_external() != 0 }
+
+// answerStaleDialog выбирает ответ панели результата, учитывая внешнее уведомление.
+func answerStaleDialog(choice uint64) bool { return C.ue_probe_stale_answer(C.uint64_t(choice)) != 0 }
+
+// staleDialogAnswered не принимает ответ другой панели за результат stale-панели.
+func staleDialogAnswered() bool { return C.ue_probe_stale_answered() != 0 }
 
 // positionView имитирует выбор/scroll тестового пользователя на Qt thread.
 func positionView(handle, anchor, caret, line, xOffset uint64) bool {

@@ -387,8 +387,9 @@ type EditFrame struct {
 	Start, End, GroupID uint64
 	// Data — owned Go bytes одной Data порции, отсутствуют у Begin/End.
 	Data []byte
-	// Provisional (ABI 1.19) означает уже показанную bounded native правку: ей не нужен
-	// streaming DataDone; успешный Commit допускает ACCEPT без перепроекции.
+	// Provisional (ABI 1.19) означает уже показанную bounded native правку.
+	// Ей не нужен streaming DataDone; успешный Commit допускает ACCEPT без
+	// перепроекции, а следующий preview сохраняется до собственного подтверждения.
 	Provisional bool
 }
 

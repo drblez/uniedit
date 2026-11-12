@@ -286,10 +286,13 @@ class ProjectionTest final : public QObject {
         QCOMPARE(event.window_generation, generation_);
         QCOMPARE(widget->send(SCI_GETSELECTIONSTART), sptr_t(1));
         QCOMPARE(widget->send(SCI_GETSELECTIONEND), sptr_t(3));
+        // Эмулируем завершение Go action: следующий shortcut ждёт SetInput.
+        QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
         for (auto key : {Qt::Key_Z, Qt::Key_S, Qt::Key_F2}) {
             QTest::keyClick(widget, key, key == Qt::Key_F2 ? Qt::NoModifier : Qt::ControlModifier);
             QCOMPARE(ue_poll_event(app_, &event), UE_OK);
             QCOMPARE(event.kind, uint32_t(UE_EVENT_ACTION));
+            QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
         }
         QCOMPARE(widget->send(SCI_GETLENGTH), sptr_t(6));
     }

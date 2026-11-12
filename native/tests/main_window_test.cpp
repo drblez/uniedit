@@ -212,6 +212,15 @@ class MainWindowTest final : public QObject {
         QCOMPARE(event.arg0, uint64_t(UE_ACTION_SAVE));
         QCOMPARE(event.document_id, uint64_t(33));
         QCOMPARE(event.revision, uint64_t(1));
+        if (event.payload_handle) QCOMPARE(ue_payload_free(event.payload_handle), UE_OK);
+        // Fake Go завершает Save и возвращает допуск, прежде чем Open сможет
+        // пройти общий барьер действий настоящего Editor.
+        auto input = request;
+        input.kind = UE_CMD_SET_INPUT;
+        input.arg0 = 1;
+        input.arg1 = 0;
+        QVERIFY(h.call(input, event));
+        QCOMPARE(event.status, uint32_t(UE_OK));
         ue_request global{};
         global.kind = UE_CMD_GLOBAL_ACTIONS;
         global.arg0 = (1ULL << UE_ACTION_NEW) | (1ULL << UE_ACTION_OPEN);

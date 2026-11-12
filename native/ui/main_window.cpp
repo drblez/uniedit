@@ -81,7 +81,11 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     layout->addWidget(tabs_, 1);
     layout->addWidget(navigation_);
     setCentralWidget(center);
-    connect(tabs_, &QTabWidget::currentChanged, this, [this] { refresh(); });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this] {
+        refresh();
+        if (auto *view = tabs_->currentWidget())
+            view->setFocus(Qt::OtherFocusReason);
+    });
     connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
         auto *widget = tabs_->widget(index);
         if (widget)
@@ -242,9 +246,9 @@ void MainWindow::trigger(uint64_t id, ue_handle view) {
             if (auto *editor = qobject_cast<ScintillaEditBase *>(found->second.widget.data())) {
                 const bool barrier = id == UE_ACTION_SAVE || id == UE_ACTION_SAVE_AS ||
                     id == UE_ACTION_UNDO || id == UE_ACTION_REDO || id == UE_ACTION_CUT ||
-                    id == UE_ACTION_COPY || id == UE_ACTION_SELECT_ALL;
-                queueEditorAction(editor, [this, id, handle] { return send(id, handle); }, barrier);
-                return;
+                    id == UE_ACTION_COPY || id == UE_ACTION_SELECT_ALL || id == UE_ACTION_WRAP;
+                if (queueEditorAction(editor, [this, id, handle] { return send(id, handle); }, barrier))
+                    return;
             }
     }
     if (id == UE_ACTION_WRAP) {
@@ -480,6 +484,9 @@ ue_status MainWindow::replaceView(ue_handle oldHandle, ue_handle handle, uint64_
         return UE_STALE_HANDLE;
     auto *current = tabs_->currentWidget();
     const bool active = current == tab.widget;
+    const auto *focus = QApplication::focusWidget();
+    const bool transferFocus = active && (!focus || focus == tab.widget ||
+                                          tab.widget->isAncestorOf(focus));
     tab.widget = widget;
     tab.revision = revision;
     tab.generation = generation;
@@ -510,6 +517,9 @@ ue_status MainWindow::replaceView(ue_handle oldHandle, ue_handle handle, uint64_
     }
     views_.erase(oldHandle);
     refresh();
+    // Замена Browse на Editor не должна оставлять клавиатуру у удалённого вида.
+    if (transferFocus)
+        widget->setFocus(Qt::OtherFocusReason);
     return UE_OK;
 }
 void MainWindow::bindView(ue_handle handle, uint64_t revision, uint64_t generation) {
@@ -521,8 +531,10 @@ void MainWindow::bindView(ue_handle handle, uint64_t revision, uint64_t generati
 }
 void MainWindow::activateView(ue_handle handle) {
     const auto found = views_.find(handle);
-    if (found != views_.end())
+    if (found != views_.end()) {
         tabs_->setCurrentWidget(found->second.widget);
+        found->second.widget->setFocus(Qt::OtherFocusReason);
+    }
 }
 ue_status MainWindow::moveViewBefore(ue_handle handle, ue_handle before) {
     const auto next = views_.find(handle), previous = views_.find(before);
