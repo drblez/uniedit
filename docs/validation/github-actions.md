@@ -112,3 +112,18 @@ WindowsSaveBackend; Qt и production-код не изменялись.
 проверки ReplaceFileW, сохранности DACL или поддержки ADS: отказ возникает раньше.
 Контрольный запуск не означает, что два исходных теста или весь CI уже исправлены.
 Подробный лог: `build/windows/github-save-probe.log`.
+
+## Исправление и installer/release
+
+[Windows CI 43157510942](https://github.com/drblez/uniedit/actions/runs/43157510942)
+для `5a8e1ca`: **PASS**, Go/race — 392 PASS, 0 FAIL, 2 SKIP каждый, runtime/vet — PASS.
+Оба отказавших теста исправлены с сохранением исходного владельца; inherited и
+protected DACL, ADS, смена owner и ошибки до/после публикации проверены нативно.
+
+Добавлена нативная проверка installer install/runtime/uninstall, тоже PASS.
+Артефакт `uniedit-windows-installer-<commit>` содержит setup exe, SHA-256,
+installer.json и release notes. Workflow `release.yml` использует successful
+run точного SHA тега, сверяет digest и публикует готовый draft.
+Предварительный выпуск
+[v0.1.0-preview.1](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.1)
+опубликован; [подробности проверки установщика](windows-installer.md).

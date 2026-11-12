@@ -51,6 +51,9 @@ build/bin/uniedit --browse -- журнал.log
 Для автоматической сборки и проверки на Windows настроен
 [GitHub Actions](docs/validation/github-actions.md); готовые `.exe` и DLL
 доступны в артефактах запуска.
+Windows-установщик и SHA-256 публикуются в
+[GitHub Releases](https://github.com/drblez/uniedit/releases) после проверки
+установки и удаления. [Порядок сборки и выпуска](docs/validation/windows-installer.md).
 `--index` явно запрашивает необязательный индекс; обычное открытие его не требует.
 
 ## Проверки и поставка

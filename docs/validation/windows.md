@@ -9,6 +9,11 @@
 теста сохранения отказали с ErrSaveAsRequired. Полная GUI/IME приёмка остаётся
 **NOT_RUN**. Отдельный пользовательский стенд не требуется.
 
+После исправления owner профиль проверен повторно:
+[CI 43157510942](https://github.com/drblez/uniedit/actions/runs/43157510942) — PASS,
+Go/race по 392 PASS, 0 FAIL, 2 SKIP. Сборка, runtime, vet и установка/удаление
+installer — PASS. [Preview release](windows-installer.md) опубликован.
+
 ## Проверенные контракты
 
 `python3 -m unittest discover -s scripts/tests -v`: 28 PASS

@@ -41,3 +41,26 @@ assets не заменяются; несовпадение требует нов
 
 Локальная проверка компилятора Inno в Wine подтверждает синтаксис/формирование
 setup exe; фактический install/uninstall и публикация подтверждаются отдельным CI.
+
+## Подтверждённый выпуск 2026-11-12
+
+[Windows CI 43157510942](https://github.com/drblez/uniedit/actions/runs/43157510942),
+коммит `5a8e1ca89fc1cb7b4701dfb5fe0cb428fed9855e`: **PASS**.
+SDK/build/runtime/vet, обычные и race Go-тесты, компиляция Inno,
+установка в путь с пробелами и кириллицей, совпадение файлов, версия/worker IPC
+и удаление с сохранением личного файла прошли. Go: 392 PASS, 0 FAIL, 2 SKIP
+в каждом профиле. Два прежних отказа сохранения и новые owner/DACL регрессии прошли.
+
+[Публикация 43159281510](https://github.com/drblez/uniedit/actions/runs/43159281510):
+**PASS**, проверены серверные digest обоих assets.
+[UniEdit v0.1.0-preview.1](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.1)
+опубликован как prerelease, не draft.
+
+Installer: `UniEdit-0.1.0-preview.1-windows-amd64-setup.exe`, 21 963 312 байт.
+SHA-256: `484a50717d3660894675fe6855929bc4f6354b039147783b2895f045a117e113`.
+Цифровая подпись: NOT_CONFIGURED.
+
+На текущем Linux-хосте дополнительно прошли Go test/race/vet/Staticcheck,
+cross-build/vet/Staticcheck Windows platform, GoDoc и Python pydoc; Python 36 PASS,
+actionlint для обоих workflows — PASS. Отчёты: `build/reports/windows-owner-*`,
+`build/windows/ci-python-tests.log`, `build/github-actions/43157510942/reports`.
