@@ -14,6 +14,13 @@ namespace uniedit {
 /** sourceNumberMargin расширяет поле номеров исходных строк Windowed до ширины номера widest;
  * поле не сужается, чтобы прокрутка к меньшим номерам не сдвигала текст. */
 void sourceNumberMargin(ScintillaEditBase *editor, quint64 widest);
+/** setEditorNumberPrefixColumns резервирует место для строковых команд в той же
+ * колонке, что номера; ACK и overlay используют одну политику ширины.
+ * @param editor Показанный Scintilla Editor; заимствуется на GUI-потоке.
+ * @param columns Минимальное число знаков, ограничивается диапазоном 0..64;
+ * ноль возвращает естественную ширину номеров.
+ * @return Ничего; обновляет ширину сразу, до следующего Paint. */
+void setEditorNumberPrefixColumns(ScintillaEditBase *editor, int columns);
 /** queueEditorAction ставит действие за накопленным вводом и удерживает
  * следующий ввод до ответа Go.
  * @param editor Показанный Scintilla виджет; draft и сторонний Base не допускаются.

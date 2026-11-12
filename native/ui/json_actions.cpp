@@ -26,13 +26,16 @@ void MainWindow::jsonActions(QMenu *structure) {
 }
 void SearchDialog::jsonMode(bool keys) {
   filterMode(false);
+  setPatternCaption(keys?QStringLiteral("Текст в ключах JSON:"):QStringLiteral("Текст в значениях JSON:"));
+  setProperty("uniedit-memory-key",keys?"json-keys-search":"json-values-search");
   sensitive_->setChecked(true);
   sensitive_->setEnabled(false);
+  sensitive_->setProperty("uniedit-transient",true);
   // Строка «Параметры» скрыта целиком: регистр в структурном поиске всегда
   // учитывается, остальные флажки скрыл фильтр (макет 7).
   hideRow(sensitive_);
   setTitle(keys ? QStringLiteral("Поиск в ключах JSON")
                 : QStringLiteral("Поиск в значениях JSON"));
-  all_->setText(QStringLiteral("Enter=Найти"));
+  all_->setText(executeShortcutName()+QStringLiteral("=Найти"));
 }
 } // namespace uniedit

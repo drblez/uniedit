@@ -191,8 +191,8 @@ class FilePanelTests final : public QObject {
         QCOMPARE(name->text(), QStringLiteral("новый.txt"));
         QCOMPARE(edit(panel, "file-directory")->text(), native(dir.path()));
         QCOMPARE(keys(panel), (QStringList{QStringLiteral("Enter=Сохранить"), QStringLiteral("F6=Создать каталог"),
-                                           QStringLiteral("Backspace=Вверх"), QStringLiteral("F7=Пред.стр."),
-                                           QStringLiteral("F8=След.стр."), QStringLiteral("F3=Выход"), QStringLiteral("F12=Отмена")}));
+                                           QStringLiteral("Backspace=Вверх (в списке)"), QStringLiteral("F7=Предыдущая страница"),
+                                           QStringLiteral("F8=Следующая страница"), QStringLiteral("F3=Выход"), QStringLiteral("F12=Отмена")}));
         auto *view = list(panel);
         QTRY_VERIFY(row(panel, QStringLiteral("a.txt")).isValid());
         QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->visualRect(row(panel, QStringLiteral("a.txt"))).center());
@@ -307,8 +307,8 @@ class FilePanelTests final : public QObject {
             QVERIFY(!edit(panel, "file-mask"));
             QCOMPARE(panel.findChild<QCheckBox *>(QStringLiteral("file-hidden"))->text(), QStringLiteral("Показывать скрытые каталоги"));
             QCOMPARE(keys(panel), (QStringList{QStringLiteral("Enter=Войти"), QStringLiteral("F6=Выбрать"),
-                                               QStringLiteral("Backspace=Вверх"), QStringLiteral("F7=Пред.стр."),
-                                               QStringLiteral("F8=След.стр."), QStringLiteral("F3=Выход"), QStringLiteral("F12=Отмена")}));
+                                               QStringLiteral("Backspace=Вверх (в списке)"), QStringLiteral("F7=Предыдущая страница"),
+                                               QStringLiteral("F8=Следующая страница"), QStringLiteral("F3=Выход"), QStringLiteral("F12=Отмена")}));
             auto *view = list(panel);
             view->setCurrentIndex(row(panel, QStringLiteral("sub")));
             enter(view);

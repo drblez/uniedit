@@ -112,7 +112,11 @@ func (o *desktopOwner) applyProfile(ctx context.Context, p session.Profile, pers
 			return err
 		}
 	}
-	if _, err = o.client.Call(ctx, qt.Request{Kind: qt.ProfileCommand, Arg0: 1}, data); err != nil {
+	request := qt.Request{Kind: qt.ProfileCommand, Arg0: 1}
+	if !persist {
+		request.Arg1 = 1
+	}
+	if _, err = o.client.Call(ctx, request, data); err != nil {
 		return err
 	}
 	o.profile = p
@@ -140,6 +144,12 @@ func (o *desktopOwner) savePanelState(ctx context.Context, data []byte) error {
 	}
 	p := o.profile
 	p.Schema, p.Dialogs = 2, dialogs
+	return o.saveAppliedProfile(ctx, p)
+}
+
+// saveAppliedProfile сохраняет уже применённые настройки без повторной раскладки
+// окна. При повреждённом журнале обновляет только память, сохраняя файл для проверки.
+func (o *desktopOwner) saveAppliedProfile(ctx context.Context, p session.Profile) error {
 	if err := ValidateProfile(p); err != nil {
 		return err
 	}
@@ -171,9 +181,13 @@ func (o *desktopOwner) profileAction(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Панель профиля не передаёт запомненные значения панелей: они сохраняются
-	// из текущего профиля, иначе применение профиля стирало бы их.
-	p.Schema, p.Dialogs = 2, o.profile.Dialogs
+	// Старая схема панели не передавала Dialogs. Новая передаёт свежий native
+	// снимок, включая размер только что подтверждённой панели; queued PanelState
+	// ещё не обязан прийти Go actor и не должен теряться при apply.
+	if p.Schema == 1 {
+		p.Dialogs = o.profile.Dialogs
+	}
+	p.Schema = 2
 	if err = o.applyProfile(ctx, p, true); err != nil {
 		if errors.Is(err, ErrShortcutConflict) || qt.IsStatus(err, qt.Invalid) {
 			return fmt.Errorf("%w: прежняя конфигурация сохранена", ErrShortcutConflict)

@@ -34,9 +34,8 @@ LineGutterFrame MainWindow::lineFrame() const {
     frame.height = std::max(1, int(editor->send(SCI_TEXTHEIGHT, 0)));
     // Метки вида CC, DD или I10 должны помещаться: поле номеров не уже шести знаков.
     // Функция вызывается только при видимом поле строковых команд.
-    const auto prefix = int(editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "999999"));
-    if (editor->send(SCI_GETMARGINWIDTHN, 0) < prefix)
-      editor->send(SCI_SETMARGINWIDTHN, 0, prefix);
+    if (!browse)
+      setEditorNumberPrefixColumns(editor, 6);
     frame.column = column(editor->viewport(), int(editor->send(SCI_GETMARGINWIDTHN, 0)));
     frame.font = editor->font();
     const auto count = editor->viewport()->height() / frame.height + 1;
@@ -82,8 +81,12 @@ LineGutterFrame MainWindow::lineFrame() const {
 }
 ue_status MainWindow::lineCommands(const ue_request &request,
                                    const QByteArray &payload, ue_event &reply) {
-  if (request.kind != UE_CMD_LINE_ROWS)
-    return gutter_->execute(request, payload, reply);
+  if (request.kind != UE_CMD_LINE_ROWS) {
+    const auto status = gutter_->execute(request, payload, reply);
+    if (status == UE_OK && (request.kind == UE_CMD_LINE_TOGGLE || request.kind == UE_CMD_LINE_CLEAR))
+      refresh();
+    return status;
+  }
   if (request.arg0 > 1 || request.arg1 > 1 || payload.size() % 16)
     return UE_INVALID;
   const auto found = views_.find(request.view_handle);

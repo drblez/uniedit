@@ -43,19 +43,24 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
     : IspfPanel(parent, QStringLiteral("Поиск")), replace_(replace) {
     setModal(true);
     setObjectName(QStringLiteral("full-search-dialog"));
+    setProperty("uniedit-memory-key",replace ? "replace-search" : directory ? "files-search" : "full-search-dialog");
     const int gap = 3 * fontMetrics().horizontalAdvance(QLatin1Char('M'));
     auto *grid = body();
     pattern_ = query(this, "search-pattern");
-    grid->addWidget(prompt(this, QStringLiteral("Текст или выражение (Enter - новая строка, Ctrl+Enter - выполнить):"), pattern_), 0, 0, 1, 2);
+    grid->addWidget(prompt(this, QStringLiteral("Текст или регулярное выражение:"), pattern_), 0, 0, 1, 2);
     grid->addWidget(pattern_, 1, 0, 1, 2);
     if (replace_) {
         replacement_ = query(this, "search-replacement");
         grid->addWidget(prompt(this, QStringLiteral("Замена ($1, ${name}, $$ в regexp):"), replacement_), 2, 0, 1, 2);
         grid->addWidget(replacement_, 3, 0, 1, 2);
     }
+    auto *hint = new QLabel(QStringLiteral("Enter в многострочных полях — новая строка. %1 — выполнить.").arg(executeShortcutName()),this);
+    hint->setObjectName(QStringLiteral("search-key-hint"));
+    hint->setTextFormat(Qt::PlainText);hint->setWordWrap(true);
+    grid->addWidget(hint,grid->rowCount(),0,1,2);
     scope_ = new QComboBox(this); scope_->setObjectName(QStringLiteral("search-scope"));
-    // Область не запоминается: Ctrl+F открывает поиск в текущем буфере, «Найти в файлах» — в каталоге.
-    scope_->setProperty("uniedit-transient", true);
+    // Для обычного поиска и поиска в файлах память раздельная; выбранная область
+    // сохраняется внутри своего режима, а фиксированные области исключаются ниже.
     if (current) scope_->addItem(QStringLiteral("Текущий документ — буфер"), 1);
     if (opened) scope_->addItem(QStringLiteral("Открытые документы — буферы"), 2);
     scope_->addItem(QStringLiteral("Каталог — файлы на диске"), 3);
@@ -71,6 +76,7 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
         // Панель ISPF (макет 3) вместо QFileDialog, который не воспроизводит оформление 3270;
         // после accept панель Directory возвращает ровно один существующий локальный каталог.
         auto *picker = new FilePanel(this, FilePanel::Mode::Directory, QStringLiteral("Область поиска"), directory_->text());
+        picker->setObjectName(QStringLiteral("search-directory-picker"));
         picker->setAttribute(Qt::WA_DeleteOnClose);
         QObject::connect(picker, &QDialog::accepted, this, [this, picker] { directory_->setText(picker->selected().front()); });
         picker->open();
@@ -113,7 +119,7 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
     row = grid->rowCount();
     grid->addWidget(prompt(this, QStringLiteral("Срок regexp . ."), seconds_), row, 0);
     grid->addLayout(budget, row, 1);
-    all_ = key(Qt::Key_Return, QStringLiteral("Найти всё"), "search-all", [this] { submit(false); });
+    all_ = key((Qt::CTRL | Qt::Key_Return).toCombined(), QStringLiteral("Найти всё"), "search-all", [this] { submit(false); });
     next_ = key(Qt::Key_F5, QStringLiteral("Найти далее в текущем"), "search-next", [this] { submit(true); });
     next_->setEnabled(current);
     list_ = key(Qt::Key_F4, QStringLiteral("Список"), "key-f4", {});
@@ -121,7 +127,7 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
     key(Qt::Key_F12, QStringLiteral("Отмена"), "key-f12", [this] { reject(); });
     if (replace_) {
         setTitle(QStringLiteral("Заменить всё в текущем документе"));
-        all_->setText(QStringLiteral("Enter=Заменить всё в текущем документе"));
+        all_->setText(executeShortcutName()+QStringLiteral("=Заменить всё в текущем документе"));
         fixScope();
     }
     QObject::connect(scope_, &QComboBox::currentIndexChanged, this, [this] { scopeChanged(); });
@@ -129,6 +135,7 @@ SearchDialog::SearchDialog(bool current, bool opened, bool directory, QWidget *p
 }
 void SearchDialog::fixScope() {
     fixed_ = true;
+    scope_->setProperty("uniedit-transient",true);
     scope_->setCurrentIndex(scope_->findData(1)); scope_->setEnabled(false);
     // QShortcut F5 нажимает и скрытую кнопку, поэтому вместе с видимостью снимается доступность.
     next_->setEnabled(false); next_->hide(); list_->hide();
@@ -149,6 +156,9 @@ void SearchDialog::hideRow(QWidget *widget) {
 void SearchDialog::setPattern(const QString &text) {
     pattern_->setPlainText(text);
     pattern_->selectAll();
+}
+void SearchDialog::setPatternCaption(const QString &text) {
+    for(auto *label:findChildren<QLabel *>())if(label->buddy()==pattern_)label->setText(text);
 }
 void SearchDialog::prepareHandler(std::function<ue_status(uint64_t)> handler) { prepare_ = std::move(handler); }
 uint64_t SearchDialog::patternUpperBytes() const { return uint64_t(std::max(0, pattern_->document()->characterCount() - 1)) * 4; }

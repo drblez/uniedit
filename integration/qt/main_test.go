@@ -43,6 +43,11 @@ func TestMain(m *testing.M) {
 		_ = os.Unsetenv("QT_STYLE_OVERRIDE")
 		_ = os.Unsetenv("QT_QPA_PLATFORMTHEME")
 	}
+	// Явный профиль диагностики сравнивает Windows 11 и Fusion; обычный
+	// native gate по-прежнему сохраняет производственный выбор темы.
+	if style := os.Getenv("UNIEDIT_TEST_QT_STYLE"); style != "" {
+		_ = os.Setenv("QT_STYLE_OVERRIDE", style)
+	}
 	typingDiagnostics()
 	application, err = qt.NewApplication()
 	if err != nil {

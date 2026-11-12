@@ -1,5 +1,6 @@
 #include "results_panel.h"
 #include "result_options.h"
+#include "panel_memory.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QApplication>
@@ -141,6 +142,7 @@ class ResultsView final : public QWidget {
         table_->verticalHeader()->hide(); table_->setColumnWidth(0, 280);
         table_->setColumnWidth(1, table_->fontMetrics().horizontalAdvance(QString::number(std::numeric_limits<uint64_t>::max())) + 24);
         table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        installHeaderMemory(table_->horizontalHeader(),QStringLiteral("results-table"));
         layout->addWidget(table_);
         QObject::connect(previous, &QPushButton::clicked, this, [this] { model_->requestWindow(model_->firstRow() > 4096 ? model_->firstRow() - 4096 : 0); });
         QObject::connect(next, &QPushButton::clicked, this, [this] {

@@ -71,7 +71,14 @@ func (o *desktopOwner) stateDirectory(ctx context.Context) error {
 		return err
 	}
 	o.restoreEntries = map[document.DocumentID]session.RegistryEntry{}
-	o.registry, err = session.OpenRegistry(ctx, o.registryFile, func(entry session.RegistryEntry) error { o.restoreEntries[entry.DocumentID] = entry; return nil })
+	o.restoreOrder = map[document.DocumentID]uint64{}
+	var order uint64
+	o.registry, err = session.OpenRegistry(ctx, o.registryFile, func(entry session.RegistryEntry) error {
+		order++
+		o.restoreEntries[entry.DocumentID] = entry
+		o.restoreOrder[entry.DocumentID] = order
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -212,6 +219,13 @@ func (o *desktopOwner) installEditor(ctx context.Context, r *desktopRecord) (fai
 	r.generation = request.WindowGeneration
 	r.root = state.RootID
 	if err != nil {
+		return err
+	}
+	// Масштаб задаётся до раскладки: иначе default font успевал ограничить
+	// нижний viewport числом строк другого размера и позиция терялась.
+	zoomRequest := o.request(r, qt.ZoomCommand)
+	zoomRequest.Arg0 = uint64(int64(r.zoom) + 100)
+	if _, err = o.client.Call(ctx, zoomRequest, nil); err != nil {
 		return err
 	}
 	if err = o.project(ctx, r); err != nil {
@@ -797,6 +811,11 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 		ack, err := o.client.Call(ctx, qt.Request{Kind: qt.LineToggleCommand}, nil)
 		if err == nil {
 			o.lineGutter = ack.Arg0 == 1
+			p := o.profile
+			p.Panels.Lines = o.lineGutter
+			if err = o.saveAppliedProfile(ctx, p); err != nil {
+				return DesktopEvent{Kind: "LineCommandsVisibility", DocumentID: document.DocumentID(job.document)}, err
+			}
 			id := o.active
 			if job.document != 0 {
 				id = document.DocumentID(job.document)
@@ -813,7 +832,12 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 		return o.executeCommandInput(ctx, job)
 	}
 	if job.action == qt.CommandAction {
-		_, err := o.client.Call(ctx, qt.Request{Kind: qt.CommandToggleCommand}, nil)
+		ack, err := o.client.Call(ctx, qt.Request{Kind: qt.CommandToggleCommand}, nil)
+		if err == nil {
+			p := o.profile
+			p.Panels.Commands = ack.Arg0 == 1
+			err = o.saveAppliedProfile(ctx, p)
+		}
 		return DesktopEvent{Kind: "CommandVisibility", DocumentID: document.DocumentID(job.document)}, err
 	}
 

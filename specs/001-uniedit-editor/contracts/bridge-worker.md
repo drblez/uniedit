@@ -767,3 +767,33 @@ scalar — полный UTF-8. Нет общего cutoff nodes/bytes; вся в
 XPath require 1.3.9 + локальная source поправка name tests в third_party/xpath,
 SHA/лицензия/происхождение описаны в UNIEDIT-PATCH.md. Нет неявного default URI
 или незаданных префиксов; namespace wildcards и name() проверены отдельно.
+
+### Дополнение ABI 1.20 — сохранение визуальных настроек
+
+Команда 72 `ZOOM`: полный binding вида, Arg0 = signed zoom + 100 (0..200),
+Arg1/flags/payload пусты. Работает с готовым и скрытым Editor и wrapped Browse;
+не меняет текст/history. Масштаб задаётся до проекции и финального scroll.
+
+PROFILE (67) Arg0=3 применяет страницу порядка вкладок: Arg1 — начало страницы,
+payload — массив до 256 строковых DocumentID. Страница целиком проверяется до
+перестановки; данные документов не меняются. Это позволяет сначала восстановить
+новые записи, дедуплицировать старые clean записи и затем вернуть порядок вкладок.
+
+PROFILE (67) Arg0=2 возвращает bounded JSON `panels/tabs/zooms/dialogs`;
+Arg1 запроса — смещение страницы до 256 ID вкладок (ID — десятичные строки).
+ACK Arg0 — активный DocumentID, Arg1 — общее число вкладок. Owned payload
+освобождает Go. При startup apply Arg0=1/Arg1=1 разрешает восстановление
+saveGeometry/saveState из `Dialogs.$shell`; обычное применение профиля этого
+не делает. Геометрия/колонки/значения панелей сохраняются в schema 2 Dialogs.
+Ответ native панели профиля также schema 2, со свежим снимком Dialogs.
+
+Dialog kind 13 — ввод запоминаемого неотрицательного числа строк контекста;
+kind 6 остаётся обычным вводом значения. Отмена не выполняет операцию.
+
+Manifest tag 101: 24 байта LE, uint32 schema=1, byte flags columns/follow/autoscroll,
+3 нулевых байта, uint64 xOffset≤MaxInt32, int32 zoom (-100..100), uint32 reserve=0.
+Отсутствующее поле означает прежние значения по умолчанию. WordWrap использует
+существующий бит BufferPreferences. Browse сохраняет стандартный SessionDocument
+с SourceRoot=true без Root/History/WAL; текст лога не копируется в checkpoint.
+Registry по-прежнему выбирает проверенные immutable checkpoints; запись замены
+закрепляется перед закрытием старой Discard/SourceRoot записи.

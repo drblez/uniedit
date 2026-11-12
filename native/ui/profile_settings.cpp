@@ -5,17 +5,23 @@
 #include "main_window.h"
 #include "panel_memory.h"
 #include "results_panel.h"
+#include "big_file_view.h"
+#include "ScintillaEditBase.h"
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
 #include <QRegularExpression>
 #include <QSet>
 #include <QToolBar>
+#include <QTabWidget>
+#include <QTabBar>
+#include <QSignalBlocker>
 #include <algorithm>
 #include <iterator>
 #include <memory>
@@ -61,11 +67,67 @@ bool reserved(const QKeySequence &key) {
 }
 } // namespace
 ue_status MainWindow::profile(const ue_request &request,
-                              const QByteArray &payload) {
-  if (request.arg0 > 1 || request.arg1 || request.flags ||
+                              const QByteArray &payload, ue_event *reply) {
+  if (request.arg0 > 3 || (request.arg0 == 0 && request.arg1) ||
+      (request.arg0 == 1 && request.arg1 > 1) || request.flags ||
       request.view_handle || request.document_id || request.expected_revision ||
       request.window_generation || payload.size() > 65536)
     return UE_INVALID;
+  if(request.arg0==3) {
+    QJsonParseError error;
+    const auto doc=QJsonDocument::fromJson(payload,&error);
+    if(error.error!=QJsonParseError::NoError || !doc.isArray())return UE_INVALID;
+    const auto ids=doc.array();
+    if(ids.isEmpty() || ids.size()>256 || request.arg1>uint64_t(tabs_->count()) ||
+       uint64_t(ids.size())>uint64_t(tabs_->count())-request.arg1)return UE_INVALID;
+    std::vector<QWidget *> targets;
+    QSet<qulonglong> seen;
+    for(const auto &value:ids) {
+      bool valid=false;const auto id=value.toString().toULongLong(&valid);
+      if(!valid || !id || seen.contains(id))return UE_INVALID;
+      seen.insert(id);QWidget *target=nullptr;
+      for(int i=0;i<tabs_->count();++i) {
+        auto *widget=tabs_->widget(i);
+        const auto found=views_.find(widget->property("uniedit-view").toULongLong());
+        if(found!=views_.end() && found->second.document==id){target=widget;break;}
+      }
+      if(!target)return UE_STALE_HANDLE;
+      targets.push_back(target);
+    }
+    // Полная проверка страницы предшествует изменениям; widgets остаются Qt-owned.
+    {const QSignalBlocker block(tabs_);
+      for(size_t i=0;i<targets.size();++i)tabs_->tabBar()->moveTab(tabs_->indexOf(targets[i]),int(request.arg1+i));}
+    refresh();return UE_OK;
+  }
+  if (request.arg0 == 2) {
+    if (!reply || !payload.isEmpty() || request.arg1 > uint64_t(tabs_->count()))
+      return UE_INVALID;
+    QJsonArray ids;
+    QJsonObject zooms;
+    for (int i=int(request.arg1), end=std::min(tabs_->count(),int(request.arg1)+256);i<end;++i) {
+      const auto handle=tabs_->widget(i)->property("uniedit-view").toULongLong();
+      const auto found=views_.find(handle);
+      if(found==views_.end())return UE_STALE_HANDLE;
+      ids.append(QString::number(qulonglong(found->second.document)));
+      auto *widget=found->second.widget.data();
+      auto *editor=qobject_cast<ScintillaEditBase *>(widget);
+      if(auto *browse=dynamic_cast<BigFileView *>(widget))editor=browse->wrappedEditor();
+      const int zoom=editor?int(editor->send(SCI_GETZOOM)):widget->property("uniedit-zoom").toInt();
+      zooms.insert(QString::number(qulonglong(found->second.document)),zoom);
+    }
+    const auto found=views_.find(active());
+    reply->arg0=found==views_.end()?0:found->second.document;
+    reply->arg1=uint64_t(tabs_->count());
+    const auto dock=dockWidgetArea(results_);
+    QJsonObject panels{{"commands",!command_->parentWidget()->isHidden()},
+                       {"lines",!gutter_->isHidden()}, {"results",!results_->isHidden()},
+                       {"dock",dock==Qt::LeftDockWidgetArea?"left":dock==Qt::RightDockWidgetArea?"right":"bottom"}};
+    auto dialogs=panelMemorySnapshot();
+    dialogs.insert("$shell",QJsonObject{{"geometry",QString::fromLatin1(saveGeometry().toBase64())},
+                                       {"layout",QString::fromLatin1(saveState(1).toBase64())}});
+    const auto data=QJsonDocument(QJsonObject{{"panels",panels},{"tabs",ids},{"zooms",zooms},{"dialogs",dialogs}}).toJson(QJsonDocument::Compact);
+    return ue_payload_create(reinterpret_cast<const uint8_t *>(data.constData()),uint64_t(data.size()),&reply->payload_handle);
+  }
   QJsonParseError error;
   const auto doc = QJsonDocument::fromJson(payload, &error);
   if (error.error != QJsonParseError::NoError || !doc.isObject())
@@ -114,16 +176,16 @@ ue_status MainWindow::profile(const ue_request &request,
   for (const auto &entry : effective)
     actions_.at(entry.first)->setShortcut(entry.second);
   ue_request toggle{};
-  ue_event reply{};
+  ue_event toggleReply{};
   toggle.kind = UE_CMD_COMMAND_TOGGLE;
   toggle.arg0 = panels.value("commands").toBool() ? 1 : 2;
   // Toggle ABI: 1 show, 2 hide. Значения не создают edit delta.
-  auto status = command(toggle, {}, reply);
+  auto status = command(toggle, {}, toggleReply);
   if (status != UE_OK)
     return status;
   toggle.kind = UE_CMD_LINE_TOGGLE;
   toggle.arg0 = panels.value("lines").toBool() ? 1 : 2;
-  status = gutter_->execute(toggle, {}, reply);
+  status = gutter_->execute(toggle, {}, toggleReply);
   if (status != UE_OK)
     return status;
   addDockWidget(dock == "left"    ? Qt::LeftDockWidgetArea
@@ -133,6 +195,15 @@ ue_status MainWindow::profile(const ue_request &request,
   results_->setVisible(panels.value("results").toBool());
   setProperty("uniedit-profile", name);
   loadPanelMemory(dialogs.toObject());
+  if (request.arg1 == 1) {
+    const auto shell=dialogs.toObject().value("$shell").toObject();
+    // Qt хранит normalGeometry/максимизацию и корректирует положение после
+    // смены мониторов. Размеры и dock layout восстанавливаются только при старте.
+    const auto geometry=shell.value("geometry").toString().toLatin1();
+    const auto layout=shell.value("layout").toString().toLatin1();
+    if(!geometry.isEmpty())restoreGeometry(QByteArray::fromBase64(geometry));
+    if(!layout.isEmpty())restoreState(QByteArray::fromBase64(layout),1);
+  }
   return UE_OK;
 }
 QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
@@ -191,7 +262,9 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
   auto *note = new QLabel(
       QStringLiteral("Клавиши. Неизменённое поле сохраняет штатные клавиши; "
                      "очистка изменённого сочетания отключает его. Поле "
-                     "принимает одно сочетание."),
+                     "принимает одно сочетание. Пока курсор в поле сочетания, "
+                     "клавиши записываются; Tab завершает ввод. Затем Enter "
+                     "применяет, F3/F12 закрывают панель. Кнопки доступны мышью."),
       box);
   note->setTextFormat(Qt::PlainText);
   note->setProperty("ispf", QStringLiteral("text"));
@@ -245,10 +318,11 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
       finish({});
       return;
     }
-    QJsonObject p{{"schema", 1},
+    QJsonObject p{{"schema", 2},
                   {"name", name->currentText()},
                   {"conflict_policy", "reject"},
                   {"shortcuts", *changed},
+                  {"dialogs", panelMemorySnapshot()},
                   {"panels", QJsonObject{{"commands", commands->isChecked()},
                                          {"lines", lines->isChecked()},
                                          {"results", results->isChecked()},

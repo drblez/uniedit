@@ -1,4 +1,5 @@
 #include "help.h"
+#include "file_panel.h"
 #include "ScintillaEditBase.h"
 #include "big_file_view.h"
 #include "bridge.h"
@@ -12,6 +13,7 @@
 #include <QEvent>
 #include <QGridLayout>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QStringList>
 
@@ -54,6 +56,9 @@ QString title(HelpTopic topic) {
     case HelpTopic::Structure: return QStringLiteral("Справка - структура");
     case HelpTopic::Search: return QStringLiteral("Справка - поиск и фильтр");
     case HelpTopic::Panel: return QStringLiteral("Справка - панель");
+    case HelpTopic::Files: return QStringLiteral("Справка - выбор файлов и каталогов");
+    case HelpTopic::Profile: return QStringLiteral("Справка - профиль и клавиши");
+    case HelpTopic::Input: return QStringLiteral("Справка - ввод значения");
     case HelpTopic::General: break;
     }
     return QStringLiteral("Справка - UniEdit");
@@ -72,6 +77,9 @@ HelpTopic helpTopic(const QWidget *focus) {
             return HelpTopic::Structure;
         if (dynamic_cast<const SearchDialog *>(widget))
             return HelpTopic::Search;
+        if (dynamic_cast<const FilePanel *>(widget))return HelpTopic::Files;
+        if (widget->objectName()==QStringLiteral("uniedit-profile-dialog"))return HelpTopic::Profile;
+        if (widget->objectName()==QStringLiteral("uniedit-input-dialog") && widget->findChild<QLineEdit *>(QStringLiteral("input-value")))return HelpTopic::Input;
         if (dynamic_cast<const IspfPanel *>(widget))
             return HelpTopic::Panel;
         if (dynamic_cast<const BigFileView *>(widget))
@@ -175,9 +183,9 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("После правки текста дерево перестраивается при следующем действии.");
         break;
     case HelpTopic::Search:
-        lines << QStringLiteral("Поле образца: Enter - новая строка, Ctrl+Enter - выполнить.")
-              << QStringLiteral("Enter-кнопка панели - найти всё (для фильтра - применить),")
-              << QStringLiteral("F5 - найти далее в текущем, F4 - список, F6 - выбор каталога,")
+        lines << QStringLiteral("Поле образца: Enter - новая строка, %1 - выполнить.").arg(executeShortcutName())
+              << QStringLiteral("%1 в любом поле - найти всё (для фильтра - применить),").arg(executeShortcutName())
+              << QStringLiteral("F5 - найти далее, F4 - список, F6 - каталог: когда кнопки доступны.")
               << QStringLiteral("F3 или F12 - выход.")
               << QStringLiteral("Область: текущий документ, открытые документы или каталог.")
               << QStringLiteral("Регулярные выражения - синтаксис RE2 (Go), построчно; замена: $1,")
@@ -187,6 +195,23 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
     case HelpTopic::Panel:
         lines << QStringLiteral("Номер пункта и Enter - выбрать; Enter без номера, F3, F12 или Esc -")
               << QStringLiteral("отмена. Подписи внизу панели можно нажимать мышью.");
+        break;
+    case HelpTopic::Files:
+        lines << QStringLiteral("Enter после изменения поля «Каталог» - перейти в указанный каталог.")
+              << QStringLiteral("Enter на каталоге в списке - войти. Иначе - открыть или сохранить файл.")
+              << QStringLiteral("В режиме выбора каталога F6 выбирает его; в сохранении F6 создаёт")
+              << QStringLiteral("каталог из поля «Имя файла». Backspace в списке - вверх, в полях -")
+              << QStringLiteral("удалить символ. F7/F8 - предыдущая/следующая страница списка.")
+              << QStringLiteral("F3, F12 и Esc отменяют выбор.");
+        break;
+    case HelpTopic::Profile:
+        lines << QStringLiteral("В поле сочетания клавиши записываются; Tab завершает ввод.")
+              << QStringLiteral("В остальных полях Enter - применить; F4 - открыть список;")
+              << QStringLiteral("F3, F12 и Esc - отменить. Кнопки внизу доступны мышью из любого поля.");
+        break;
+    case HelpTopic::Input:
+        lines << QStringLiteral("Введите значение. Enter выполняет действие; значение проверяется")
+              << QStringLiteral("после подтверждения. F3, F12 и Esc отменяют ввод.");
         break;
     case HelpTopic::General:
         lines << QStringLiteral("Открыть - %1, Открыть для просмотра - %2, Новый - %3.")

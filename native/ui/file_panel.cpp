@@ -23,9 +23,6 @@
 
 namespace uniedit {
 namespace {
-/** Последний каталог сеанса. Панели создаются только в GUI-потоке, синхронизация не нужна. */
-QString lastDirectory;
-
 /** Ширина одной колонки экрана 3270 в пикселях шрифта виджета. */
 int column(const QWidget *widget) { return QFontMetrics(widget->font()).horizontalAdvance(QLatin1Char('M')); }
 
@@ -99,7 +96,7 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
     QString hint;
     if (mode == Mode::Directory) {
         body()->addWidget(hidden, body()->rowCount(), 1);
-        hint = QStringLiteral("Enter открывает каталог; F6 выбирает выделенный каталог, без выделения - каталог из поля «Каталог».");
+        hint = QStringLiteral("Enter входит в каталог, выбранный в списке. F6 выбирает выделенный каталог, без выделения — каталог из поля «Каталог».");
     } else {
         name_ = field(QStringLiteral("Имя файла . ."), "file-name");
         auto *mask = field(QStringLiteral("Маска . . . ."), "file-mask");
@@ -123,9 +120,10 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
         line->addWidget(hidden);
         line->addStretch();
         body()->addLayout(line, row, 1);
-        hint = mode == Mode::Open ? QStringLiteral("Выделение: щелчок, Ctrl+щелчок, Shift+стрелки. Enter открывает выделенные.")
-                                  : QStringLiteral("Щелчок по файлу переносит его имя в поле «Имя файла». Enter сохраняет.");
+        hint = mode == Mode::Open ? QStringLiteral("Выделение: щелчок, Ctrl+щелчок, Shift+стрелки. Enter открывает имена из поля «Имя файла», а при пустом поле — выделенные файлы.")
+                                  : QStringLiteral("Щелчок по файлу переносит его имя в поле «Имя файла». Enter сохраняет это имя; на каталоге в списке — входит в него.");
     }
+    hint += QStringLiteral(" После изменения поля «Каталог» Enter сначала переходит в него. Backspace в полях удаляет символ, в списке — поднимается вверх.");
     const int row = body()->rowCount();
     // Пустая строка между полями и подсказкой, как в макетах.
     body()->setRowMinimumHeight(row, fontMetrics().height());
@@ -167,10 +165,10 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
         key(Qt::Key_F6, QStringLiteral("Создать каталог"), "key-f6", [this] { makeDirectory(); });
     else if (mode == Mode::Directory)
         key(Qt::Key_F6, QStringLiteral("Выбрать"), "key-f6", [this] { choose(); });
-    key(Qt::Key_Backspace, QStringLiteral("Вверх"), "key-backspace", [this] { up(); });
-    key(Qt::Key_F7, QStringLiteral("Пред.стр."), "key-f7",
+    key(Qt::Key_Backspace, QStringLiteral("Вверх (в списке)"), "key-backspace", [this] { up(); },view_);
+    key(Qt::Key_F7, QStringLiteral("Предыдущая страница"), "key-f7",
         [this] { view_->verticalScrollBar()->triggerAction(QAbstractSlider::SliderPageStepSub); });
-    key(Qt::Key_F8, QStringLiteral("След.стр."), "key-f8",
+    key(Qt::Key_F8, QStringLiteral("Следующая страница"), "key-f8",
         [this] { view_->verticalScrollBar()->triggerAction(QAbstractSlider::SliderPageStepAdd); });
     key(Qt::Key_F3, QStringLiteral("Выход"), "key-f3", [this] { reject(); });
     key(Qt::Key_F12, QStringLiteral("Отмена"), "key-f12", [this] { reject(); });
@@ -209,8 +207,7 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
     // каталоге. Иначе корень оставался бы пустым при несуществующем пути в поле «Каталог»,
     // и Enter вместо выбора файла каждый раз повторял бы переход в этот каталог.
     // Каталог прошлого запуска берётся из запомненных значений панелей профиля.
-    if (lastDirectory.isEmpty())
-        lastDirectory = rememberedValue(QStringLiteral("file-panel"), QStringLiteral("directory")).toString();
+    const auto lastDirectory = rememberedValue(QStringLiteral("file-panel"), QStringLiteral("directory")).toString();
     if (lastDirectory.isEmpty() || !go(lastDirectory))
         go(QDir::homePath());
     // Ошибка начального каталога остаётся в строке 2 поверх каталога сеанса.
@@ -220,6 +217,9 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
         name_->setFocus();
     else
         view_->setFocus();
+    connect(this,&QDialog::finished,this,[this] {
+        rememberValue(QStringLiteral("file-panel"),QStringLiteral("directory"),root_);
+    });
 }
 
 QStringList FilePanel::selected() const { return selected_; }
@@ -449,7 +449,6 @@ void FilePanel::refuse(const QString &text) {
 
 void FilePanel::finish(QStringList paths) {
     selected_ = std::move(paths);
-    lastDirectory = root_;
     // Каталог сохраняется в профиле, чтобы следующий запуск открыл панель в нём же.
     rememberValue(QStringLiteral("file-panel"), QStringLiteral("directory"), root_);
     accept();

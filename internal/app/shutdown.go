@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
@@ -19,6 +20,9 @@ import (
 
 // desktopInitialize — внутреннее задание до CLI, не номер native действия.
 const desktopInitialize uint64 = 1 << 63
+
+// errSessionDiscarded исключает явно отвергнутый безымянный буфер из счётчика восстановленных.
+var errSessionDiscarded = errors.New("безымянный буфер отброшен пользователем")
 
 // initializeSession получает OS lock до чтения registry и восстанавливает только
 // явно выбранные им checkpoints. Повреждённая вкладка не мешает другим записям.
@@ -35,7 +39,21 @@ func (o *desktopOwner) initializeSession(ctx context.Context) (DesktopEvent, err
 		o.styles = newDesktopStyles(o.running, o, o.styleResults)
 	}
 	var restored uint64
-	for id, entry := range o.restoreEntries {
+	var active document.DocumentID
+	var activeOrder uint64
+	bindings := map[document.DocumentID]uint64{}
+	ids := make([]document.DocumentID, 0, len(o.restoreEntries))
+	for id := range o.restoreEntries {
+		ids = append(ids, id)
+		if uint64(id) > o.index.next {
+			o.index.next = uint64(id)
+		}
+	}
+	// Старые версии могли оставлять несколько записей одного файла. Сначала
+	// восстанавливаем последнюю; старые clean/Discard записи больше не воскрешаются.
+	sort.Slice(ids, func(i, j int) bool { return o.restoreOrder[ids[i]] > o.restoreOrder[ids[j]] })
+	for _, id := range ids {
+		entry := o.restoreEntries[id]
 		if uint64(id) > o.index.next {
 			o.index.next = uint64(id)
 		}
@@ -43,16 +61,39 @@ func (o *desktopOwner) initializeSession(ctx context.Context) (DesktopEvent, err
 			continue
 		}
 		if err = o.restoreRecord(ctx, entry); err != nil {
-			// Причина пишется в журнал: строка состояния её не показывает, а частично
-			// восстановленный документ может сохранить лишний native-вид.
-			o.log.Warn("восстановление документа", "document", uint64(id), "error", desktopLogError(err))
-			_, noticeErr := o.client.Call(ctx, qt.Request{Kind: qt.NoticeCommand}, []byte("Один документ сеанса не восстановлен: его данные сохранены для обследования."))
-			if noticeErr != nil {
-				return DesktopEvent{}, noticeErr
+			if !errors.Is(err, errSessionDiscarded) {
+				// Причина пишется в журнал: строка состояния её не показывает, а частично
+				// восстановленный документ может сохранить лишний native-вид.
+				o.log.Warn("восстановление документа", "document", uint64(id), "error", desktopLogError(err))
+				_, noticeErr := o.client.Call(ctx, qt.Request{Kind: qt.NoticeCommand}, []byte("Один документ сеанса не восстановлен: его данные сохранены для обследования."))
+				if noticeErr != nil {
+					return DesktopEvent{}, noticeErr
+				}
+				continue
 			}
+		}
+		actual := o.restoreDocument
+		if o.records[actual] == nil {
 			continue
 		}
-		restored++
+		if o.restoreOrder[id] > bindings[actual] {
+			bindings[actual] = o.restoreOrder[id]
+		}
+		if entry.Active && o.restoreOrder[id] > activeOrder {
+			active, activeOrder = actual, o.restoreOrder[id]
+		}
+	}
+	restored = uint64(len(bindings))
+	if err = o.restoreTabOrder(ctx, bindings); err != nil {
+		return DesktopEvent{}, err
+	}
+	// Создание следующей вкладки меняет currentWidget. Активную выбираем после
+	// восстановления всех вкладок, а не внутри обхода map в случайном порядке.
+	if r := o.records[active]; r != nil {
+		o.active = active
+		if _, err = o.client.Call(ctx, o.request(r, qt.ShowViewCommand), nil); err != nil {
+			return DesktopEvent{}, err
+		}
 	}
 	if err = o.initializeExports(ctx); err != nil {
 		return DesktopEvent{}, err
@@ -67,8 +108,11 @@ func (o *desktopOwner) initializeSession(ctx context.Context) (DesktopEvent, err
 // Старые manifests сохраняются, включая неизвестный результат публикации.
 func (o *desktopOwner) checkpointRecord(ctx context.Context, r *desktopRecord, closed bool) error {
 	e := r.editor
-	if e == nil || o.registry == nil {
+	if o.registry == nil {
 		return nil
+	}
+	if e == nil {
+		return o.checkpointBrowse(ctx, r, closed)
 	}
 	if err := e.Log.Sync(ctx); err != nil {
 		return err
@@ -97,7 +141,7 @@ func (o *desktopOwner) checkpointRecord(ctx context.Context, r *desktopRecord, c
 	if err != nil {
 		return err
 	}
-	if err = rewriteEditorManifest(ctx, previous, backend, spool, state, e.SourcePath, e.Document.IsReadOnly(), r.pendingSave); err != nil {
+	if err = rewriteEditorManifest(ctx, previous, backend, spool, state, e.SourcePath, e.Document.IsReadOnly(), o.wrapped[state.Document.ID], recordPreferences(r), r.pendingSave); err != nil {
 		return fmt.Errorf("запись manifest: %w", err)
 	}
 	if err = o.state.Sync(ctx); err != nil {
@@ -112,6 +156,9 @@ func (o *desktopOwner) checkpointRecord(ctx context.Context, r *desktopRecord, c
 
 // sessionReader принимает metadata одного typed manifest, не текст документа.
 type desktopSessionReader struct {
+	ui           desktopViewPreferences    // ui хранит совместимое визуальное расширение.
+	uiData       [24]byte                  // uiData собирается без неограниченного JSON.
+	uiUsed       uint64                    // uiUsed контролирует последовательность порций.
 	pending      platform.ObjectName       // pending указывает на сохранённый журнал публикации, не результат.
 	pendingBytes [16]byte                  // pendingBytes собирает фиксированное поле до Commit.
 	pendingUsed  uint64                    // pendingUsed проверяет последовательность порций расширения.
@@ -133,6 +180,23 @@ func (s *desktopSessionReader) BeginDocument(ctx context.Context, id uint64) err
 
 // Field принимает только source path; прочие поля проверяет session decoder.
 func (s *desktopSessionReader) Field(ctx context.Context, tag uint32, offset uint64, data []byte, last bool) error {
+	if tag == viewPreferencesField {
+		if offset != s.uiUsed || offset > 24 || uint64(len(data)) > 24-offset {
+			return session.ErrManifestCorrupt
+		}
+		copy(s.uiData[offset:], data)
+		s.uiUsed += uint64(len(data))
+		if last {
+			if s.uiUsed != 24 {
+				return session.ErrManifestCorrupt
+			}
+			var err error
+			s.ui, err = decodeViewPreferences(s.uiData[:])
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if tag == pendingSaveField {
 		if offset != s.pendingUsed || uint64(len(data)) > 16-offset {
 			return session.ErrManifestCorrupt
@@ -199,9 +263,13 @@ func (lockedSessionProof) Wait(ctx context.Context) error { return ctx.Err() }
 // restoreRecord проверяет старый WAL и все raw stores, затем создаёт новый root
 // metadata/WAL namespace. Старые файлы не усекутся даже при повреждённом хвосте.
 func (o *desktopOwner) restoreRecord(ctx context.Context, entry session.RegistryEntry) error {
+	o.restoreDocument = entry.DocumentID
 	checkpoint, err := o.readCheckpoint(ctx, entry.Generation, entry.Checkpoint)
 	if err != nil {
 		return err
+	}
+	if checkpoint.state.SourceRoot {
+		return o.restoreBrowse(ctx, entry, checkpoint)
 	}
 	initial, err := o.readCheckpoint(ctx, entry.Generation, 1)
 	if err != nil {
@@ -213,10 +281,36 @@ func (o *desktopOwner) restoreRecord(ctx context.Context, entry session.Registry
 	}
 	if entry.Discard {
 		if saved.Document.SourceID == 0 {
-			return nil
+			o.restoreDocument = 0
+			entry.Closed, entry.Active = true, false
+			if err = o.registry.Append(ctx, entry); err != nil {
+				return err
+			}
+			return errSessionDiscarded
 		}
-		_, err = o.open(ctx, desktopJob{path: checkpoint.path.String(), format: &saved.Document.Format})
-		return err
+		opened, openErr := o.open(ctx, desktopJob{path: checkpoint.path.String(), format: &saved.Document.Format, wrapOnOpen: checkpoint.preferences.WordWrap, readOnlyOnOpen: checkpoint.preferences.ReadOnly})
+		if openErr != nil {
+			return openErr
+		}
+		if opened.Kind != "Opened" && opened.Kind != "Activated" {
+			return ErrInvalid
+		}
+		o.restoreDocument = opened.DocumentID
+		if r := o.records[opened.DocumentID]; r != nil && opened.Kind == "Opened" {
+			if err = o.applyViewPreferences(ctx, r, checkpoint.ui); err != nil {
+				return err
+			}
+			if entry.Active {
+				o.active = opened.DocumentID
+			}
+			if err = o.checkpointRecord(ctx, r, false); err != nil {
+				return err
+			}
+		}
+		// Новый автономный checkpoint уже опубликован. Только теперь исключаем
+		// отвергнутую запись: иначе закрытие новой вкладки воскрешало старую.
+		entry.Closed, entry.Active = true, false
+		return o.registry.Append(ctx, entry)
 	}
 	if o.namespace == math.MaxUint64 {
 		return document.ErrOverflow
@@ -273,6 +367,23 @@ func (o *desktopOwner) restoreRecord(ctx context.Context, entry session.Registry
 	state.Recovery = document.Protected
 	state.Format = root.Format()
 	state.Dirty = root.Reference() != saved.SavedRoot || root.Format() != saved.SavedFormat
+	detached := false
+	if existing := o.index.DocumentForIdentity(saved.Source.Identity); state.SourceID != 0 && existing != 0 {
+		if !state.Dirty && checkpoint.pending.ID == 0 {
+			entry.Closed, entry.Active = true, false
+			if err = o.registry.Append(ctx, entry); err != nil {
+				return err
+			}
+			o.restoreDocument = existing
+			return errSessionDiscarded
+		}
+		// Неподтверждённый результат старой копии не удаляется при дедупликации:
+		// WAL уже восстановлен, dirty данные становятся независимым Save As буфером.
+		state.SourceID = 0
+		saved.Source = source.SourceVersion{}
+		checkpoint.path.Reset()
+		detached = true
+	}
 	doc, err := document.RestoreDocument(state, savedRoot.ID(), saved.SavedFormat, checkpoint.preferences.ReadOnly)
 	if err != nil {
 		return err
@@ -329,7 +440,7 @@ func (o *desktopOwner) restoreRecord(ctx context.Context, entry session.Registry
 	if err != nil {
 		return err
 	}
-	if err = rewriteEditorManifest(ctx, previous, manifest, spool, saved, editor.SourcePath, doc.IsReadOnly(), checkpoint.pending); err != nil {
+	if err = rewriteEditorManifest(ctx, previous, manifest, spool, saved, editor.SourcePath, doc.IsReadOnly(), checkpoint.preferences.WordWrap, checkpoint.ui, checkpoint.pending); err != nil {
 		return err
 	}
 	file := source.FileSource{ID: state.SourceID, Path: editor.SourcePath, CanonicalPath: editor.SourcePath, Version: editor.Expected}
@@ -345,8 +456,14 @@ func (o *desktopOwner) restoreRecord(ctx context.Context, entry session.Registry
 	if ack.View == 0 {
 		return errors.Join(err, ErrInvalid)
 	}
-	r := &desktopRecord{pendingSave: checkpoint.pending, source: &OpenedSource{Document: doc, Source: file, ReadOnlyRequested: doc.IsReadOnly()}, handle: ack.View, generation: 1, revision: uint64(state.Revision), root: state.RootID, editor: editor}
+	r := &desktopRecord{xOffset: checkpoint.ui.XOffset, zoom: checkpoint.ui.Zoom, pendingSave: checkpoint.pending, source: &OpenedSource{Document: doc, Source: file, View: model, ReadOnlyRequested: doc.IsReadOnly()}, handle: ack.View, generation: 1, revision: uint64(state.Revision), root: state.RootID, editor: editor}
 	o.records[state.ID] = r
+	if checkpoint.preferences.WordWrap {
+		if o.wrapped == nil {
+			o.wrapped = make(map[document.DocumentID]bool)
+		}
+		o.wrapped[state.ID] = true
+	}
 	o.protection.add(log, doc)
 	if err != nil {
 		return err
@@ -356,6 +473,21 @@ func (o *desktopOwner) restoreRecord(ctx context.Context, entry session.Registry
 	}
 	if err = o.installEditor(ctx, r); err != nil {
 		return err
+	}
+	if checkpoint.preferences.WordWrap {
+		request := o.request(r, qt.WrapCommand)
+		request.Arg0 = 1
+		if _, err = o.client.Call(ctx, request, nil); err != nil {
+			return err
+		}
+	}
+	if err = o.applyViewPreferences(ctx, r, checkpoint.ui); err != nil {
+		return err
+	}
+	if detached {
+		if _, err = o.client.Call(ctx, qt.Request{Kind: qt.NoticeCommand}, []byte("Старая несохранённая копия открытого файла восстановлена отдельным безымянным буфером. Сохраните её под другим именем либо закройте.")); err != nil {
+			return err
+		}
 	}
 	if checkpoint.pending.ID != 0 {
 		if _, err = o.client.Call(ctx, qt.Request{Kind: qt.NoticeCommand}, []byte("Сохранение прежнего сеанса требует обследования. Журнал и участники сохранены; повторная публикация заблокирована. Текст и экспорт выделения доступны.")); err != nil {

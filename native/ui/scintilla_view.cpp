@@ -33,16 +33,25 @@ bool nativeRange(uint64_t n) { return n <= uint64_t(std::numeric_limits<sptr_t>:
 /** modeValid допускает только Full/Windowed edit проекции. */
 bool modeValid(uint32_t mode) { return mode == UE_FULL || mode == UE_WINDOWED; }
 
+/** prefixMarginWidth переводит зарезервированные знаки команд в ширину поля. */
+sptr_t prefixMarginWidth(ScintillaEditBase *editor) {
+    const int columns = std::clamp(editor->property("uniedit-prefix-columns").toInt(), 0, 64);
+    if (!columns) return 0;
+    const QByteArray sample(columns, '9');
+    return editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData());
+}
+
 /** lineNumberMargin показывает native номера только для полного root; Windowed использует глобальную шкалу Go. */
 void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode) {
     if (mode != UE_FULL) {
-        editor->send(SCI_SETMARGINWIDTHN, 0, 0);
+        editor->setProperty("uniedit-source-number-width", 0);
+        editor->send(SCI_SETMARGINWIDTHN, 0, prefixMarginWidth(editor));
         return;
     }
     const QByteArray sample(
         QByteArray::number(qlonglong(editor->send(SCI_GETLINECOUNT))).size() + 1, '9');
-    editor->send(SCI_SETMARGINWIDTHN, 0,
-                 editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData()));
+    const auto natural = editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData());
+    editor->send(SCI_SETMARGINWIDTHN, 0, std::max(natural, prefixMarginWidth(editor)));
 }
 
 } // namespace
@@ -53,8 +62,22 @@ void sourceNumberMargin(ScintillaEditBase *editor, quint64 widest) {
     // при переходе к окну с меньшими номерами.
     const QByteArray sample(QByteArray::number(qulonglong(widest)).size() + 1, '9');
     const auto width = editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData());
-    if (width > editor->send(SCI_GETMARGINWIDTHN, 0))
-        editor->send(SCI_SETMARGINWIDTHN, 0, width);
+    const auto natural = std::max<sptr_t>(width, editor->property("uniedit-source-number-width").toLongLong());
+    editor->setProperty("uniedit-source-number-width", qlonglong(natural));
+    const auto desired = std::max(natural, prefixMarginWidth(editor));
+    if (desired != editor->send(SCI_GETMARGINWIDTHN, 0))
+        editor->send(SCI_SETMARGINWIDTHN, 0, desired);
+}
+
+void setEditorNumberPrefixColumns(ScintillaEditBase *editor, int columns) {
+    columns = std::clamp(columns, 0, 64);
+    if (editor->property("uniedit-prefix-columns").toInt() == columns) return;
+    editor->setProperty("uniedit-prefix-columns", columns);
+    if (editor->property("uniedit-projection").toInt() == UE_FULL)
+        lineNumberMargin(editor, UE_FULL);
+    else
+        editor->send(SCI_SETMARGINWIDTHN, 0, std::max<sptr_t>(prefixMarginWidth(editor),
+            editor->property("uniedit-source-number-width").toLongLong()));
 }
 
 namespace {
@@ -226,6 +249,10 @@ class Editor final : public ScintillaEditBase {
         else if (event->key() == Qt::Key_F2)
             action = UE_ACTION_COMMAND;
         if (action) {
+            if(property("uniedit-user-readonly").toBool() &&
+               (action==UE_ACTION_UNDO || action==UE_ACTION_REDO || action==UE_ACTION_SAVE || action==UE_ACTION_CUT)) {
+                event->accept();return;
+            }
             if (action == UE_ACTION_COMMAND)
                 queueAction([this, action] { return emitAction(action); }, false);
             else
@@ -257,8 +284,9 @@ class Editor final : public ScintillaEditBase {
             return;
         }
         if (event->matches(QKeySequence::Paste)) {
+            if(property("uniedit-user-readonly").toBool()){event->accept();return;}
             // Вставка при занятом канале правок откладывается, а не теряется.
-            deferInput([this] { return edits_->ready() && paste(); });
+            deferInput([this] { return property("uniedit-user-readonly").toBool() || (edits_->ready() && paste()); });
             event->accept();
             return;
         }
@@ -273,6 +301,7 @@ class Editor final : public ScintillaEditBase {
             ScintillaEditBase::keyPressEvent(event);
             return;
         }
+        if(property("uniedit-user-readonly").toBool()){event->accept();return;}
         // Нажатие, пришедшееся на неподтверждённую правку, загрузку проекции,
         // ожидание разрешения ввода или занятый канал, ставится в очередь и
         // применяется по порядку: ввод не теряется.
@@ -288,6 +317,9 @@ class Editor final : public ScintillaEditBase {
         event->accept();
     }
     void inputMethodEvent(QInputMethodEvent *event) override {
+        // Постоянный ReadOnly отличается от временного ожидания Go/ACK.
+        // Запрещённый commit не должен оставаться перед Copy в очереди навсегда.
+        if(property("uniedit-user-readonly").toBool()){event->accept();return;}
         if (!event->commitString().isEmpty() || event->replacementLength()) {
             const auto text = event->commitString();
             const auto replacementStart = event->replacementStart();
@@ -303,6 +335,7 @@ class Editor final : public ScintillaEditBase {
             // IME commit имеет тот же порядок, что клавиши. Занятый State не
             // разрешает терять уже завершённую композицию ОС.
             deferInput([this, text, replacementStart, replacementLength] {
+                if(property("uniedit-user-readonly").toBool())return true;
                 if (!edits_->ready())
                     return false;
                 const auto caret = send(SCI_GETCURRENTPOS);
@@ -448,6 +481,7 @@ class Editor final : public ScintillaEditBase {
     }
     /** captureKey применяет одно редактирующее нажатие; false — канал правок занят. */
     bool captureKey(QKeyEvent *event) {
+        if(property("uniedit-user-readonly").toBool())return true;
         if (!edits_->beginCapture())
             return false;
         const auto status = guarded([&]() -> ue_status {
@@ -471,6 +505,7 @@ class Editor final : public ScintillaEditBase {
     /** deferCapture объединяет только уже накопленный соседний ввод одного
      * источника. Первая буква не ждёт debounce; одна правка остаётся in-flight. */
     void deferCapture(uint32_t origin, size_t upper, std::function<ue_status()> mutate) {
+        if(property("uniedit-user-readonly").toBool())return;
         const bool canPreview = !actionPending_ && std::all_of(pendingInput_.begin(), pendingInput_.end(),
             [](const PendingInput &input) { return input.previewed; });
         pendingInput_.push_back({{}, std::move(mutate), origin, upper, false});
@@ -484,6 +519,9 @@ class Editor final : public ScintillaEditBase {
     /** drainInput применяет отложенный ввод, пока канал правок свободен. */
     void drainInput() {
         while (!pendingInput_.empty()) {
+            if(pendingInput_.front().mutate && !pendingInput_.front().previewed && property("uniedit-user-readonly").toBool()) {
+                pendingInput_.pop_front();continue;
+            }
             if (pendingInput_.front().previewed && edits_->flushPreview()) {
                 do { pendingInput_.pop_front(); }
                 while (!pendingInput_.empty() && pendingInput_.front().previewed);
@@ -676,6 +714,14 @@ ue_status NativeController::updateTab(const ue_request &request, const QByteArra
         return UE_INVALID;
     const auto status = shell_->applyState(request.view_handle, request.arg0, payload);
     if (status == UE_OK && edit != views_.end()) {
+        // До первого SetTabState новый hidden Editor может получить уже queued
+        // событие ОС. Смена постоянного режима будит очередь и отбрасывает ввод,
+        // сохраняя действия просмотра и временно задержанный ввод editable вкладки.
+        auto *editor=edit->second->editor.data();
+        const bool readOnly=(uint8_t(payload[2])&2)!=0;
+        const bool changed=editor->property("uniedit-user-readonly").toBool()!=readOnly;
+        editor->setProperty("uniedit-user-readonly",readOnly);
+        if(changed)static_cast<Editor *>(editor)->resumeInput(false);
         // Меняется только правило нового ввода; существующие mixed EOL не трогаются.
         const auto ending = static_cast<unsigned char>(payload[4]);
         edit->second->editor->send(SCI_SETEOLMODE, ending == 1   ? SC_EOL_LF
@@ -813,7 +859,10 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         document.windowGeneration = request.window_generation;
         document.pendingSeq = 0;
         document.provisionalEdit = false;
-        lineNumberMargin(editor, document.mode);
+        // ACK не меняет политику ширины колонки. В Full учитывается резерв
+        // команд; Windowed сохраняет ширину подписей исходных строк.
+        if (document.mode == UE_FULL)
+            lineNumberMargin(editor, document.mode);
         reply.arg0 = document.lastNativeSeq;
         reply.arg1 = length;
         return UE_OK;
@@ -1000,6 +1049,13 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         return applyEditorFolds(editor, request.arg0, payload);
     if (request.kind >= UE_CMD_CLIPBOARD_BEGIN && request.kind <= UE_CMD_CLIPBOARD_COMMIT)
         return clipboard_->execute(request, payload);
+    if(request.kind==UE_CMD_ZOOM) {
+        if(request.arg0>200 || request.arg1 || !payload.isEmpty())return UE_INVALID;
+        const int zoom=int(request.arg0)-100;
+        editor->setProperty("uniedit-zoom",zoom);
+        editor->send(SCI_SETZOOM,zoom);
+        return UE_OK;
+    }
     if (request.kind == UE_CMD_CAPTURE_VIEW) {
         reply.arg0 = document.selectionSerial;
         reply.arg1 = editor->send(SCI_GETWRAPMODE) != SC_WRAP_NONE;
@@ -1225,6 +1281,13 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
         return clipboard_->execute(request, payload);
     if (request.kind == UE_CMD_SCROLL_VIEW)
         return payload.isEmpty() ? widget->scroll(request.arg0, request.arg1) : UE_INVALID;
+    if(request.kind==UE_CMD_ZOOM) {
+        if(request.arg0>200 || request.arg1 || !payload.isEmpty())return UE_INVALID;
+        const int zoom=int(request.arg0)-100;
+        widget->setProperty("uniedit-zoom",zoom);
+        if(auto *editor=widget->wrappedEditor())editor->send(SCI_SETZOOM,zoom);
+        return UE_OK;
+    }
     if (request.kind == UE_CMD_CAPTURE_VIEW)
         return widget->captureWrapped(reply);
     if (request.kind == UE_CMD_NAVIGATE_LOCAL) {

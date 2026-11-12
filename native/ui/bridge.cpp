@@ -178,7 +178,7 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
             return static_cast<uniedit::MainWindow *>(record->shell.data())->structure(request.kind,payload);
         }
         if (request.kind==UE_CMD_PROFILE) {
-            return record->shell?static_cast<uniedit::MainWindow *>(record->shell.data())->profile(request,payload):UE_BUSY;
+            return record->shell?static_cast<uniedit::MainWindow *>(record->shell.data())->profile(request,payload,&event):UE_BUSY;
         }
         if (request.kind == UE_CMD_WRAP) {
             if (!payload.isEmpty()) return UE_INVALID;
@@ -525,7 +525,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
         if (request->major != UE_ABI_MAJOR)
             return UE_ABI_MISMATCH;
         if (!request->request_id || request->kind < UE_CMD_BARRIER ||
-            request->kind > UE_CMD_WRAP)
+            request->kind > UE_CMD_ZOOM)
             return UE_INVALID;
         if (request->kind == UE_CMD_BARRIER && (request->flags || request->view_handle))
             return UE_INVALID;

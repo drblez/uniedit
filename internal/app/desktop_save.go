@@ -230,6 +230,8 @@ func (o *desktopOwner) closeDocument(ctx context.Context, job desktopJob) (Deskt
 		if o.styles != nil {
 			o.styles.forget(uint64(r.editor.Document.Snapshot().ID))
 		}
+	} else if err := o.checkpointRecord(ctx, r, true); err != nil {
+		return DesktopEvent{}, err
 	}
 	if r.source.Source.ID == 0 {
 		if _, err := o.client.Call(ctx, o.request(r, qt.DisposeViewCommand), nil); err != nil {

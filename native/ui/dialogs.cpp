@@ -113,7 +113,10 @@ IspfPanel *choicePanel(QWidget *parent, const QString &title, const QString &tex
         auto *item = new QPushButton(QStringLiteral("%1. %2").arg(index + 1).arg(items[index]), panel);
         item->setObjectName(QStringLiteral("choice-%1").arg(index + 1));
         item->setProperty("ispf", QStringLiteral("choice"));
-        QObject::connect(item, &QPushButton::clicked, panel, [panel, index] { panel->done(index + 1); });
+        QObject::connect(item, &QPushButton::clicked, panel, [panel, field, index] {
+            field->setText(QString::number(index+1));
+            panel->done(index + 1);
+        });
         list->addWidget(item, index % rows, index / rows, Qt::AlignLeft);
     }
     list->setColumnStretch(list->columnCount(), 1);
@@ -162,7 +165,7 @@ Dialogs::Dialogs(QWidget *parent, NativeEventSink sink)
 ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
     if (dialog_ || pending_)
         return UE_BUSY;
-    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 12 || request.arg1 ||
+    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 13 || request.arg1 ||
         request.flags)
         return UE_INVALID;
     QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
@@ -218,6 +221,7 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
                                 QStringLiteral("Enter без номера, F3, F12 или Esc - позже: решение откладывается."),
                                 QStringLiteral("Выполнить"), QStringLiteral("Позже"));
         panel->setObjectName(QStringLiteral("uniedit-choice-dialog"));
+        panel->setProperty("uniedit-memory-key",QStringLiteral("choice-%1").arg(request.arg0));
         dialog_ = panel;
         connect(panel, &QDialog::finished, this, [this](int result) { complete(uint64_t(result)); });
     } else if (request.arg0 == 7 || request.arg0 == 8) {
@@ -270,7 +274,10 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
                                    QStringLiteral("Windows-1252"), QStringLiteral("KOI8-R"), QStringLiteral("CP866")},
                                   QString(), QStringLiteral("Выбрать"), QStringLiteral("Отмена"));
         panel->setObjectName(QStringLiteral("uniedit-input-dialog"));
-        panel->findChild<QLineEdit *>(QStringLiteral("choice-field"))->setText(QStringLiteral("1"));
+        panel->setProperty("uniedit-memory-key","open-encoding");
+        auto *encodingChoice=panel->findChild<QLineEdit *>(QStringLiteral("choice-field"));
+        encodingChoice->setText(QStringLiteral("1"));
+        encodingChoice->setProperty("uniedit-remember",true);
         dialog_ = panel;
         connect(panel, &QDialog::finished, this, [this](int result) { complete(uint64_t(result)); });
     } else {
@@ -282,6 +289,10 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
         blank(panel, 1);
         auto *value = panel->field(QStringLiteral("Значение . . ."), "input-value");
         value->setText(QStringLiteral("1"));
+        if(request.arg0==13) {
+            panel->setProperty("uniedit-memory-key","context-input");
+            value->setProperty("uniedit-remember",true);
+        }
         value->setMaximumWidth(34 * column(panel));
         panel->body()->setAlignment(value, Qt::AlignLeft);
         blank(panel, 3);

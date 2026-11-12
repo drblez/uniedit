@@ -28,7 +28,7 @@ ue_status SearchTransfer::open(const ue_request &request, const QByteArray &payl
     if (request.arg0==5||request.arg0==6) dialog_->jsonMode(request.arg0 == 5);
     if(request.arg0==10)dialog_->xpathMode();
     // setTitle меняет строку 1 панели вместе с windowTitle.
-    if(request.arg0==9){dialog_->jsonMode(false);dialog_->setTitle(QStringLiteral("Фильтр готовой выдачи"));}
+    if(request.arg0==9){dialog_->jsonMode(false);dialog_->setProperty("uniedit-memory-key","results-search");dialog_->setTitle(QStringLiteral("Фильтр готовой выдачи"));dialog_->setPatternCaption(QStringLiteral("Текст в строках выдачи:"));}
     if (request.arg0==7||request.arg0==8) dialog_->xmlMode(request.arg0==8);
     dialog_->prepareHandler([this](uint64_t upper) { stage(1, upper); return UE_OK; });
     QObject::connect(dialog_, &QDialog::rejected, this, [this] {

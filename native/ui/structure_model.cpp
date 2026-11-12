@@ -1,4 +1,5 @@
 #include "structure_model.h"
+#include "panel_memory.h"
 #include "bridge_internal.h"
 #include "search_dialog.h"
 #include <QCheckBox>
@@ -126,6 +127,7 @@ StructureDock::StructureDock(NativeEventSink sink, QWidget *parent)
   tree_->setModel(model_);
   tree_->setHeaderHidden(true);
   tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  installHeaderMemory(tree_->header(),QStringLiteral("structure-tree"));
   layout->addWidget(tree_);
   QObject::connect(tree_->selectionModel(),
                    &QItemSelectionModel::currentChanged, body,
@@ -244,8 +246,9 @@ void StructureDock::clear() {
 }
 void SearchDialog::xpathMode() {
   filterMode(false);
+  setProperty("uniedit-memory-key","xpath-search");
   setTitle(QStringLiteral("XPath 1.0"));
-  all_->setText(QStringLiteral("Enter=Выполнить XPath"));
+  all_->setText(executeShortcutName()+QStringLiteral("=Выполнить XPath"));
   // Надписи полей находятся по buddy; поле замены в режиме XPath (вид замены,
   // search_transfer.cpp) несёт префиксы пространств имён (макет 8).
   for (auto *label : findChildren<QLabel *>()) {

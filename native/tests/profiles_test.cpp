@@ -176,7 +176,7 @@ private slots:
     ue_payload_free(events[0].payload_handle);
     bytes.truncate(qsizetype(written));
     const QJsonObject expected{
-        {"schema", 1},
+        {"schema", 2},
         {"name", "ISPF Enhanced"},
         {"conflict_policy", "reject"},
         {"shortcuts", QJsonObject{{"4", "Ctrl+S"},
@@ -185,7 +185,10 @@ private slots:
                                {"lines", true},
                                {"results", true},
                                {"dock", "left"}}}};
-    QCOMPARE(QJsonDocument::fromJson(bytes).object(), expected);
+    auto actual=QJsonDocument::fromJson(bytes).object();
+    QVERIFY(actual.value("dialogs").isObject());
+    actual.remove("dialogs");
+    QCOMPARE(actual, expected);
 
     request.request_id = 2;
     QCOMPARE(dialogs.open(request, QJsonDocument(input).toJson()), UE_OK);

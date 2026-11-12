@@ -15,8 +15,11 @@ ue_status MainWindow::wrapView(const ue_request &request) {
     if (auto *editor = qobject_cast<ScintillaEditBase *>(tab.widget.data()))
         setEditorWrap(editor, enabled);
     else if (auto *browse = dynamic_cast<BigFileView *>(tab.widget.data())) {
+        if(auto *editor=browse->wrappedEditor())tab.widget->setProperty("uniedit-zoom",int(editor->send(SCI_GETZOOM)));
         const auto status = browse->setWrapEnabled(enabled);
         if (status != UE_OK) return status;
+        if(enabled && tab.widget->property("uniedit-zoom").isValid())
+            browse->wrappedEditor()->send(SCI_SETZOOM,tab.widget->property("uniedit-zoom").toInt());
     } else return UE_INVALID;
     tab.wrap = enabled;
     refresh();

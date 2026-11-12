@@ -37,6 +37,9 @@ class SearchDialog final : public IspfPanel {
     /** Заполняет поле запроса выделенным блоком и выделяет его целиком.
      * @param text Текст выделения документа. */
     void setPattern(const QString &text);
+    /** Меняет только надпись поля образца, не его содержимое/режим сопоставления.
+     * @param text Описание разрешённого ввода для текущего вида операции. */
+    void setPatternCaption(const QString &text);
     /** @param handler Получает верхнюю оценку UTF-8 bytes без materialize запроса.
      * Возвращает UE_OK после принятия bounded budget event либо ошибку очереди.
      * Callback заимствован до destruction этого QObject. */

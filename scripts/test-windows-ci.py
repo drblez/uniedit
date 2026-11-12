@@ -20,13 +20,34 @@ from windows_runtime import check_runtime
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _logged_check(name: str, command: list[str], env: dict, reports: Path) -> dict:
+    """Выполняет одну проверку, сохраняя её код и JSON test failures в отдельном логе."""
+    log = reports / (name + ".log")
+    with log.open("wb") as stream:
+        result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
+    item = {"id": name, "status": "PASS" if result.returncode == 0 else "FAIL",
+            "exit_code": result.returncode, "log": log.name}
+    if "-json" in command:
+        failures = []
+        for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("Action") == "fail":
+                failures.append({"package": event.get("Package"), "test": event.get("Test")})
+        item["failures"] = failures
+    print(json.dumps(item, ensure_ascii=False), flush=True)
+    return item
+
+
 def _checks(build: Path, reports: Path) -> list[dict]:
     """Выполняет Go тесты, race и vet независимо, записывая каждый код и лог."""
     commands = [("go-test", ["go", "test", "-count=1", "-json", "-timeout=20m", "./..."]),
                 ("go-race", ["go", "test", "-count=1", "-race", "-json", "-timeout=20m", "./..."]),
                 ("go-vet", ["go", "vet", "./..."]),
                 ("qt-typing", ["go", "test", "-tags", "integration", "-count=1", "-json", "-failfast", "-timeout=5m",
-                               "-run", "^TestDesktop(TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|CopyRightBackspace|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt|QueuedActionsPreserveInputOrder)$", "./integration/qt"])]
+                               "-run", "^TestDesktop(TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|CopyRightBackspace|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt|QueuedActionsPreserveInputOrder|ClosedTabStaysClosed|PanelVisibilityPersists|WrapPersistsPerTab|LayoutAndPositionPersist|SearchSettingsPersist|BrowseSettingsPersist|ReadOnlyFormatPersists|LegacyDuplicateSession)$", "./integration/qt"])]
     env = os.environ.copy()
     env.update(UNIEDIT_TEST_WORKER=str(build / "bin/uniedit-worker.exe"),
                UNIEDIT_TEST_LOCAL_DIR=str(build), QT_QPA_PLATFORM="offscreen",
@@ -34,27 +55,29 @@ def _checks(build: Path, reports: Path) -> list[dict]:
     checks = []
     for name, command in commands:
         print("Windows check: " + name, flush=True)
-        log = reports / (name + ".log")
         command_env = env.copy()
         if name == "qt-typing":
             command_env.update(QT_QPA_PLATFORM="windows", UNIEDIT_QT_NATIVE="1")
             for key in ["QT_IM_MODULE", "QT_STYLE_OVERRIDE", "QT_QPA_PLATFORMTHEME"]:
                 command_env.pop(key, None)
-        with log.open("wb") as stream:
-            result = subprocess.run(command, cwd=ROOT, env=command_env, stdout=stream, stderr=subprocess.STDOUT)
-        item = {"id": name, "status": "PASS" if result.returncode == 0 else "FAIL",
-                "exit_code": result.returncode, "log": log.name}
-        if "-json" in command:
-            failures = []
-            for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if event.get("Action") == "fail":
-                    failures.append({"package": event.get("Package"), "test": event.get("Test")})
-            item["failures"] = failures
-        print(json.dumps(item, ensure_ascii=False), flush=True)
+        item = _logged_check(name, command, command_env, reports)
+        if name == "qt-typing":
+            profiles = []
+            for style in ["windows11", "Fusion"]:
+                for percent in [100, 125, 150]:
+                    profile_env = command_env.copy()
+                    profile_env.update(UNIEDIT_TEST_QT_STYLE=style, QT_SCALE_FACTOR=str(percent / 100))
+                    profile_command = command.copy()
+                    profile_command[profile_command.index("-run") + 1] = "^TestDesktopTypingKeepsTextOrigin$"
+                    profile = _logged_check(f"qt-origin-{style}-{percent}", profile_command, profile_env, reports)
+                    profiles.append(profile)
+                    if profile["status"] != "PASS":
+                        item.update(status="FAIL", exit_code=profile["exit_code"])
+            item["origin_profiles"] = profiles
+            settings = _logged_check("qt-settings-native", [sys.executable, "scripts/test-native.py", "--build", str(build), "--suite", "settings_audit"], command_env, reports)
+            item["settings_native"] = settings
+            if settings["status"] != "PASS":
+                item.update(status="FAIL", exit_code=settings["exit_code"])
         checks.append(item)
     return checks
 

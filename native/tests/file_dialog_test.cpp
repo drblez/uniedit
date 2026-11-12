@@ -172,8 +172,8 @@ class FileDialogTest final : public QObject {
         for (auto *button : dialog->findChildren<QPushButton *>())
             if (button->property("ispf").toString() == QStringLiteral("key"))
                 keys << button->text();
-        QCOMPARE(keys, (QStringList{QStringLiteral("Enter=Открыть"), QStringLiteral("Backspace=Вверх"),
-                                    QStringLiteral("F7=Пред.стр."), QStringLiteral("F8=След.стр."),
+        QCOMPARE(keys, (QStringList{QStringLiteral("Enter=Открыть"), QStringLiteral("Backspace=Вверх (в списке)"),
+                                    QStringLiteral("F7=Предыдущая страница"), QStringLiteral("F8=Следующая страница"),
                                     QStringLiteral("F3=Выход"), QStringLiteral("F12=Отмена")}));
         dialog->reject();
     }

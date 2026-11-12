@@ -228,8 +228,16 @@ const (
 	StructurePageCommand = C.UE_CMD_STRUCTURE_PAGE
 	// StructureClearCommand — очищает native tree cache до освобождения Go RAM admission.
 	StructureClearCommand = C.UE_CMD_STRUCTURE_CLEAR
-	// ProfileCommand — проверяет либо применяет настройки UI схемы 1 без изменения root/history.
+	// ProfileCommand проверяет (arg0=0), применяет (1) настройки UI либо читает
+	// снимок оболочки (2, arg1=начало страницы до 256 вкладок). Снимок возвращает
+	// owned JSON panels/tabs/zooms/dialogs, arg0=активный document ID,
+	// arg1=число вкладок. При startup apply arg1=1 восстанавливает геометрию/layout.
+	// arg0=3 принимает страницу порядка вкладок (до 256 строковых DocumentID),
+	// arg1=её начало; валидация целой страницы предшествует перестановке Qt widgets.
 	ProfileCommand = C.UE_CMD_PROFILE
+	// ZoomCommand (ABI 1.20) восстанавливает масштаб вкладки: arg0=zoom+100 (0..200).
+	// Binding обязателен; текст и история не меняются.
+	ZoomCommand = C.UE_CMD_ZOOM
 	// CommandClearCommand — Очистить только session input/history после drain.
 	CommandClearCommand = C.UE_CMD_COMMAND_CLEAR
 	// CommandResolveCommand — arg0 token, arg1 outcome; безопасный статус.
@@ -267,8 +275,11 @@ const (
 	// FinishPageCommand — публикует готовую Browse страницу без изменения источника.
 	FinishPageCommand = C.UE_CMD_FINISH_PAGE
 	// AcceptEditCommand — принимает подтверждённый Go Commit и обновляет native revision/window binding.
+	// Сохраняет зарезервированную ширину колонки строковых команд.
 	AcceptEditCommand = C.UE_CMD_ACCEPT_EDIT
 	// SetTabStateCommand — обновляет metadata/dirty/имя вкладки без правки текста.
+	// ReadOnly в metadata запрещает постоянный ввод, сохраняя Copy/выделение;
+	// он отделён от временного запрета захвата до ACK или завершения Go action.
 	SetTabStateCommand = C.UE_CMD_SET_TAB_STATE
 	// GlobalActionsCommand — обновляет доступность глобальных действий по состоянию Go.
 	GlobalActionsCommand = C.UE_CMD_GLOBAL_ACTIONS
@@ -308,7 +319,8 @@ const (
 	StyleFoldsCommand = C.UE_CMD_STYLE_FOLDS
 	// HighlightAction — Явный повтор/выключение подсветки после отказа.
 	HighlightAction = C.UE_ACTION_HIGHLIGHT
-	// DialogCommand — Открыть неблокирующий диалог с correlation token.
+	// DialogCommand открывает неблокирующий диалог с correlation token.
+	// kind 13 запоминает число строк контекста; kind 6 — ввод текущей операции.
 	DialogCommand = C.UE_CMD_DIALOG
 	// CancelDialogCommand — Закрыть диалог с результатом Cancel.
 	CancelDialogCommand = C.UE_CMD_CANCEL_DIALOG

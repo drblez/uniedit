@@ -210,3 +210,17 @@ func (o *OpenDocuments) RebindSource(id document.DocumentID, file source.FileSou
 	o.identities[file.Version.Identity] = ticket
 	return nil
 }
+
+// DocumentForIdentity возвращает готовую вкладку физического файла identity.
+// Нулевой результат означает отсутствие готовой связи; индекс и файл не меняются.
+func (o *OpenDocuments) DocumentForIdentity(identity source.FileIdentity) document.DocumentID {
+	if o == nil {
+		return 0
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if ticket := o.identities[identity]; ticket != nil && ticket.done {
+		return ticket.document
+	}
+	return 0
+}

@@ -24,13 +24,16 @@ void MainWindow::xmlActions(QMenu *structure) {
 }
 void SearchDialog::xmlMode(bool attributes) {
   filterMode(false);
+  setPatternCaption(attributes?QStringLiteral("Текст в атрибутах XML:"):QStringLiteral("Текст в XML:"));
+  setProperty("uniedit-memory-key",attributes?"xml-attributes-search":"xml-text-search");
   sensitive_->setChecked(true);
   sensitive_->setEnabled(false);
+  sensitive_->setProperty("uniedit-transient",true);
   // Строка «Параметры» скрыта целиком: регистр в структурном поиске всегда
   // учитывается, остальные флажки скрыл фильтр (макет 7).
   hideRow(sensitive_);
   setTitle(attributes ? QStringLiteral("Поиск в атрибутах XML")
                       : QStringLiteral("Поиск в тексте XML"));
-  all_->setText(QStringLiteral("Enter=Найти"));
+  all_->setText(executeShortcutName()+QStringLiteral("=Найти"));
 }
 } // namespace uniedit

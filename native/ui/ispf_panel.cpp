@@ -59,6 +59,14 @@ class FlagBox final : public QCheckBox {
 };
 } // namespace
 
+QString executeShortcutName() {
+#ifdef Q_OS_MAC
+    // Qt::ControlModifier обозначает Command, если приложение не отключило mapping.
+    if(!QCoreApplication::testAttribute(Qt::AA_MacDontSwapCtrlAndMeta))return QStringLiteral("Cmd+Enter");
+#endif
+    return QStringLiteral("Ctrl+Enter");
+}
+
 IspfPanel::IspfPanel(QWidget *parent, const QString &title) : QDialog(parent) {
     auto *layout = new QVBoxLayout(this);
     auto *top = new QGridLayout;
@@ -120,9 +128,10 @@ QCheckBox *IspfPanel::flag(const QString &text, const char *name) {
     return box;
 }
 
-QPushButton *IspfPanel::key(int key, const QString &label, const char *name, std::function<void()> action) {
+QPushButton *IspfPanel::key(int key, const QString &label, const char *name, std::function<void()> action, QWidget *context) {
     const bool enter = key == Qt::Key_Return || key == Qt::Key_Enter;
-    const QString keyName = enter ? QStringLiteral("Enter") : QKeySequence(key).toString(QKeySequence::PortableText);
+    const bool controlEnter = key == (Qt::CTRL | Qt::Key_Return).toCombined();
+    const QString keyName = enter ? QStringLiteral("Enter") : controlEnter ? executeShortcutName() : QKeySequence(key).toString(QKeySequence::PortableText);
     auto *button = new QPushButton(keyName + QLatin1Char('=') + label, this);
     button->setObjectName(QString::fromLatin1(name)); button->setProperty("ispf", QStringLiteral("key"));
     // Щелчок мышью не забирает фокус: F4 и Enter относятся к полю, в котором стоит курсор.
@@ -150,7 +159,10 @@ QPushButton *IspfPanel::key(int key, const QString &label, const char *name, std
         list_ = button;
         QObject::connect(button, &QPushButton::clicked, this, [this] { showList(); });
     } else {
-        new QShortcut(QKeySequence(key), this, button, &QPushButton::click, Qt::WindowShortcut);
+        new QShortcut(QKeySequence(key), context ? context : this, button, &QPushButton::click,
+                      context ? Qt::WidgetWithChildrenShortcut : Qt::WindowShortcut);
+        if(controlEnter)
+            new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Enter),this,button,&QPushButton::click,Qt::WindowShortcut);
     }
     return button;
 }

@@ -11,6 +11,10 @@ class QLineEdit;
 class QPushButton;
 class QVBoxLayout;
 namespace uniedit {
+/** Название физического сочетания выполнения многострочного ввода.
+ * @return Cmd+Enter на macOS с обычным Qt mapping, иначе Ctrl+Enter;
+ * учитывает AA_MacDontSwapCtrlAndMeta. Не меняет привязки клавиатуры. */
+QString executeShortcutName();
 /** Каркас панели ISPF: строка 1 — заголовок по центру и счётчик справа,
  * строка 2 — сообщение, далее тело в QScrollArea, внизу строка функциональных
  * клавиш. Оформление задаётся динамическим свойством ispf, селекторы которого
@@ -42,12 +46,13 @@ class IspfPanel : public QDialog {
     QCheckBox *flag(const QString &text, const char *name);
     /** Добавляет в строку клавиш надпись «F3=Выход», нажимаемую мышью. Надпись,
      * с которой строка превысила бы 77 колонок, начинает следующую строку.
-     * @param key Qt::Key_*: Enter/Return выполняется по Enter и Ctrl+Enter,
+     * @param key Qt::Key_* с необязательными модификаторами: Enter/Return выполняется по Enter и Ctrl+Enter,
      * F4 открывает список QComboBox в фокусе, прочие — QShortcut окна панели.
      * @param label Название действия; @param name objectName кнопки.
      * @param action Действие клавиши; для F4 может быть пустым.
+     * @param context Необязательный виджет, в пределах которого действует сочетание.
      * @return Кнопка клавиши; отключённая кнопка не выполняет действие. */
-    QPushButton *key(int key, const QString &label, const char *name, std::function<void()> action);
+    QPushButton *key(int key, const QString &label, const char *name, std::function<void()> action, QWidget *context=nullptr);
 
   protected:
     /** Enter и Ctrl+Enter, не принятые виджетом в фокусе, выполняют клавишу

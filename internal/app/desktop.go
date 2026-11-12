@@ -100,6 +100,8 @@ type desktopJob struct {
 	follow bool
 	// wrapOnOpen сохраняет настройку существующей вкладки при перечитывании.
 	wrapOnOpen bool
+	// readOnlyOnOpen восстанавливает явный запрет правки независимо от прав файла.
+	readOnlyOnOpen bool
 	// position передаёт точную позицию внутреннего refresh без округления шкалой.
 	position             *document.DocPosition
 	style                *desktopStyleResult
@@ -184,6 +186,10 @@ type desktopRecord struct {
 	page     *view.ViewportPage
 	serial   uint64
 	xOffset  uint64
+	// zoom хранит пользовательский SCI_GETZOOM; снимается вместе с оболочкой.
+	zoom int32
+	// browseSession/browseCheckpoint выбирают metadata SourceRoot без копирования лога.
+	browseSession, browseCheckpoint uint64
 	// navigationIndex хранит только ограниченные опорные точки SourceRoot.
 	navigationIndex *source.SparseIndex
 	// verticalGoal сохраняет столбец при движении через короткие строки.
@@ -266,8 +272,12 @@ type desktopOwner struct {
 	registry       *session.Registry
 	registryFile   *worker.RemoteFile
 	restoreEntries map[document.DocumentID]session.RegistryEntry
-	active         document.DocumentID
-	operation      uint64
+	// restoreOrder хранит порядок последних durable записей для порядка вкладок.
+	restoreOrder map[document.DocumentID]uint64
+	// restoreDocument связывает старую запись с фактически восстановленной вкладкой.
+	restoreDocument document.DocumentID
+	active          document.DocumentID
+	operation       uint64
 }
 
 // nextContext выдаёт ненулевой монотонный operation ID для следующего задания.
@@ -392,7 +402,7 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 		return event, err
 	}
 	defer lease.Release()
-	decision, err := o.index.Begin(ctx, worker.RemoteInspector{Pool: o.pool, Role: worker.ViewportRole, Resources: []worker.ResourceKey{{Generation: 1}}}, OpenRequest{Path: job.path, BasePath: o.options.BasePath, ReadOnly: o.options.Startup.ReadOnly})
+	decision, err := o.index.Begin(ctx, worker.RemoteInspector{Pool: o.pool, Role: worker.ViewportRole, Resources: []worker.ResourceKey{{Generation: 1}}}, OpenRequest{Path: job.path, BasePath: o.options.BasePath, ReadOnly: o.options.Startup.ReadOnly || job.readOnlyOnOpen})
 	if err != nil {
 		return event, err
 	}
@@ -523,6 +533,9 @@ func (o *desktopOwner) open(ctx context.Context, job desktopJob) (event DesktopE
 		if err = o.tabMetadata(ctx, record); err != nil {
 			return event, err
 		}
+		if err = o.checkpointRecord(ctx, record, false); err != nil {
+			return event, err
+		}
 		return DesktopEvent{Kind: "BrowseOpened", DocumentID: state.ID, ReadOnly: true, Mode: document.Browse, Bytes: offset}, nil
 	}
 	if err = o.prepareRecord(ctx, record); err != nil {
@@ -617,7 +630,16 @@ drainPrompts:
 			failure = errors.Join(failure, stageError("готовность читателей", waitPoolReady(ctx, o.pool)))
 		}
 	}
-	for id, record := range o.records {
+	records, shellError := o.captureShell(ctx)
+	failure = errors.Join(failure, stageError("состояние оболочки", shellError))
+	if shellError != nil {
+		records = nil
+		for _, record := range o.records {
+			records = append(records, record)
+		}
+	}
+	for _, record := range records {
+		id := record.source.Document.Snapshot().ID
 		if record.filterPending != nil {
 			releaseFilterMoves(record.filterPending.old.moves)
 		}
@@ -625,10 +647,13 @@ drainPrompts:
 		if record.edit != nil && record.edit.proposal != nil {
 			failure = errors.Join(failure, record.edit.proposal.Abort())
 		}
+		if !record.pendingProjection {
+			failure = errors.Join(failure, stageError("состояние вида", o.capture(ctx, record, nil)))
+		}
 		if record.editor != nil {
 			failure = errors.Join(failure, stageError("WAL", record.editor.Log.Sync(ctx)))
-			failure = errors.Join(failure, stageError("checkpoint документа", o.checkpointRecord(ctx, record, false)))
 		}
+		failure = errors.Join(failure, stageError("checkpoint документа", o.checkpointRecord(ctx, record, false)))
 		failure = errors.Join(failure, stageError("Follow Close", errors.Join(o.stopIndex(ctx, record), o.stopFollow(ctx, record))))
 		if record.filter != nil {
 			_, e := o.client.Call(ctx, o.request(record.filter.original, qt.DisposeViewCommand), nil)

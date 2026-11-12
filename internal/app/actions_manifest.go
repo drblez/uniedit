@@ -44,16 +44,20 @@ func (s *editorManifestCheck) RejectDocument(ctx context.Context, id uint64, cau
 }
 
 // writeEditorManifest публикует и повторно проверяет полный immutable manifest документа.
-func writeEditorManifest(ctx context.Context, backend document.PageBackend, state session.SessionDocument, path string, readOnly bool) error {
+func writeEditorManifest(ctx context.Context, backend document.PageBackend, state session.SessionDocument, path string, readOnly bool, options ...desktopViewPreferences) error {
 	data, err := session.EncodeSessionDocument(state)
 	if err != nil {
 		return err
 	}
-	preferences, err := session.EncodeBufferPreferences(session.BufferPreferences{TabWidth: 4, IndentWidth: 4, Highlight: true, ReadOnly: readOnly})
+	prefs := session.BufferPreferences{TabWidth: 4, IndentWidth: 4, Highlight: true, ReadOnly: readOnly}
+	if len(options) > 0 {
+		prefs.WordWrap = options[0].WordWrap
+	}
+	preferences, err := session.EncodeBufferPreferences(prefs)
 	if err != nil {
 		return err
 	}
-	w, err := session.CreateManifest(ctx, backend, session.ManifestHeader{Generation: state.RecoveryGeneration})
+	w, err := session.CreateManifest(ctx, backend, session.ManifestHeader{Generation: max(1, state.RecoveryGeneration)})
 	if err != nil {
 		return err
 	}
@@ -74,6 +78,15 @@ func writeEditorManifest(ctx context.Context, backend document.PageBackend, stat
 	}
 	if err = w.WriteFieldBytes(ctx, session.SessionPreferencesField, preferences[:]); err != nil {
 		return err
+	}
+	if len(options) > 0 {
+		ui, encodeErr := options[0].encode()
+		if encodeErr != nil {
+			return encodeErr
+		}
+		if err = w.WriteFieldBytes(ctx, viewPreferencesField, ui[:]); err != nil {
+			return err
+		}
 	}
 	if err = w.CommitDocument(ctx); err != nil {
 		return err
@@ -109,17 +122,22 @@ const pendingSaveField uint32 = 100
 
 // rewriteEditorManifest переносит неизвестные поля/minor/Extra в новый checkpoint.
 // Память ограничена порцией manifest; spool имеет отдельное одноразовое имя.
-func rewriteEditorManifest(ctx context.Context, previous, destination, spool document.PageBackend, state session.SessionDocument, path string, readOnly bool, pending platform.ObjectName) error {
+func rewriteEditorManifest(ctx context.Context, previous, destination, spool document.PageBackend, state session.SessionDocument, path string, readOnly, wordWrap bool, options desktopViewPreferences, pending platform.ObjectName) error {
 	var data []byte
 	if pending.ID != 0 {
 		data = make([]byte, 16)
 		binary.LittleEndian.PutUint64(data, pending.ID)
 		binary.LittleEndian.PutUint64(data[8:], pending.Generation)
 	}
-	_, err := session.RewriteSessionWithOptions(ctx, previous, destination, spool, 0, nil,
+	ui, err := options.encode()
+	if err != nil {
+		return err
+	}
+	_, err = session.RewriteSessionWithOptions(ctx, previous, destination, spool, 0, nil,
 		func(ctx context.Context, old session.SessionDocument, prefs session.BufferPreferences) (session.SessionDocument, session.BufferPreferences, error) {
 			prefs.ReadOnly = readOnly
+			prefs.WordWrap = wordWrap
 			return state, prefs, ctx.Err()
-		}, session.SessionRewriteOptions{SourcePath: &path, Fields: map[uint32][]byte{pendingSaveField: data}})
+		}, session.SessionRewriteOptions{SourcePath: &path, Fields: map[uint32][]byte{pendingSaveField: data, viewPreferencesField: ui[:]}})
 	return err
 }

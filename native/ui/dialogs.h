@@ -22,7 +22,8 @@ class Dialogs final : public QObject {
     Dialogs(QWidget *parent, NativeEventSink sink);
     /**
      * Открывает один dialog и возвращает управление GUI сразу.
-     * @param request Binding и request_id correlation token; arg0 — kind 1..9.
+     * @param request Binding и request_id correlation token; arg0 — kind 1..13,
+     * включая 13 для запоминаемого числа строк контекста.
      * @param payload Заимствованный UTF-8 filename/message, без NUL.
      * @return UE_OK, UE_BUSY либо invalid/resource; файловой публикации здесь нет.
      */

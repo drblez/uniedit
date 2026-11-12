@@ -5,6 +5,7 @@
 #include <QJsonValue>
 #include <QString>
 class QDialog;
+class QHeaderView;
 namespace uniedit {
 /** Подключает запоминание значений панели: при первом показе подставляет сохранённые
  * значения, при закрытии запоминает текущие. Запоминаются QCheckBox, QComboBox и
@@ -22,5 +23,11 @@ void setPanelMemorySink(NativeEventSink sink);
 /** Заменяет запомненные значения сохранёнными в профиле. @param dialogs Объект
  * «панель → {поле → значение}». */
 void loadPanelMemory(const QJsonObject &dialogs);
+/** @return Копия текущих настроек панелей для финального checkpoint; GUI-поток. */
+QJsonObject panelMemorySnapshot();
+/** Запоминает ширины/порядок колонок и применяет их также после загрузки профиля.
+ * @param header Заимствованный заголовок таблицы/дерева; удаление снимает регистрацию.
+ * @param key Стабильное имя пользовательской таблицы, без данных документа. */
+void installHeaderMemory(QHeaderView *header,const QString &key);
 } // namespace uniedit
 #endif

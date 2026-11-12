@@ -115,7 +115,7 @@ class SearchDialogTests final : public QObject {
         QCOMPARE(prepared, 1); QCOMPARE(pattern->toPlainText(), QStringLiteral("a\nb"));
         QCOMPARE(granted(dialog)[QStringLiteral("action")].toString(), QStringLiteral("all"));
     }
-    /** Enter в однострочном поле выполняет основное действие панели. */
+    /** Enter в однострочном поле не запускает поиск; подпись Ctrl+Enter действует в любом поле. */
     void enterOutsidePatternRunsMainAction() {
         uniedit::SearchDialog dialog(true, false, true, nullptr);
         int prepared = 0;
@@ -127,6 +127,8 @@ class SearchDialogTests final : public QObject {
         directory->setText(QStringLiteral("D:/data"));
         directory->setFocus();
         QTest::keyClick(directory, Qt::Key_Return);
+        QCOMPARE(prepared, 0);
+        QTest::keyClick(directory, Qt::Key_Return, Qt::ControlModifier);
         QCOMPARE(prepared, 1);
         const auto metadata = granted(dialog);
         QCOMPARE(metadata[QStringLiteral("action")].toString(), QStringLiteral("all"));
@@ -183,7 +185,7 @@ class SearchDialogTests final : public QObject {
         QCOMPARE(dialog.windowTitle(), QStringLiteral("Заменить всё в текущем документе"));
         QCOMPARE(dialog.findChild<QLabel *>(QStringLiteral("ispf-title"))->text(), dialog.windowTitle());
         QCOMPARE(dialog.findChild<QPushButton *>(QStringLiteral("search-all"))->text(),
-                 QStringLiteral("Enter=Заменить всё в текущем документе"));
+                 uniedit::executeShortcutName()+QStringLiteral("=Заменить всё в текущем документе"));
         QVERIFY(!dialog.findChild<QComboBox *>(QStringLiteral("search-scope"))->isEnabled());
     }
     /** Строка 2: ошибки ввода красные, отказы допуска жёлтые, справка XPath синяя. */

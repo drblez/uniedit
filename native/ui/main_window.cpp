@@ -619,6 +619,9 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
 void MainWindow::refresh() {
     const auto rulerTab = views_.find(active());
     if (rulerTab != views_.end())
+        if (auto *editor = qobject_cast<ScintillaEditBase *>(rulerTab->second.widget.data()))
+            setEditorNumberPrefixColumns(editor, gutter_->isVisible() ? 6 : 0);
+    if (rulerTab != views_.end())
         if (auto *browse = dynamic_cast<BigFileView *>(rulerTab->second.widget.data()))
             browse->setNumberPrefixColumns(gutter_->isVisible() ? 6 : 0);
     if (rulerTab == views_.end()) ruler_->hide();

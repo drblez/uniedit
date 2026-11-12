@@ -140,10 +140,15 @@ class MainWindow final : public QMainWindow {
      * @param request Binding/token/rows; @param payload Bounded metadata/status.
      * @param reply Owned chunk/ACK; @return UE_OK либо invalid/stale/resource. */
     ue_status lineCommands(const ue_request &request,const QByteArray &payload,ue_event &reply);
-    /** Проверяет/применяет UI schema 1 без текстовых операций.
-     * @param request arg0 0 проверить, 1 применить; @param payload JSON preferences.
+    /** Проверяет/применяет UI schema 1 либо снимает состояние оболочки.
+     * @param request arg0 0 проверить, 1 применить, 2 прочитать, 3 упорядочить вкладки;
+     * для чтения/порядка arg1 — начало страницы до 256 вкладок,
+     * при применении arg1=1 восстанавливает геометрию/layout начального профиля.
+     * @param payload JSON preferences; для чтения пустой; для порядка — массив строковых DocumentID.
+     * @param reply При чтении получает owned JSON панелей/до 256 ID вкладок,
+     * arg0 — активный документ, arg1 — общее число вкладок. Для записи необязателен.
      * @return UE_OK либо invalid; при конфликте прежние keys/panels сохранены. */
-    ue_status profile(const ue_request &request,const QByteArray &payload);
+    ue_status profile(const ue_request &request,const QByteArray &payload,ue_event *reply=nullptr);
     /** Применяет bounded lazy page или очистку без document I/O.
      * @param kind STRUCTURE_PAGE/CLEAR; @param payload schema 1 metadata.
      * @return UE_OK либо invalid/stale/resource, полный DOM не создаётся. */

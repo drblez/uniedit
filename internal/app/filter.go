@@ -192,7 +192,7 @@ func (o *desktopOwner) filterApplyRequest(ctx context.Context, r *desktopRecord,
 			if direct != nil {
 				n = direct.contextN
 			} else {
-				choice, text, e := o.prompt(ctx, r, 6, "Число строк контекста (0 или больше)")
+				choice, text, e := o.prompt(ctx, r, 13, "Число строк контекста (0 или больше)")
 				if e != nil {
 					return e
 				}
