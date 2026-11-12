@@ -69,14 +69,22 @@ func (h *desktopHarness) stop() {
 		return
 	}
 	h.cancel()
-	select {
-	case err := <-h.done:
-		h.stopped = true
-		if err != nil {
-			h.t.Error(err)
+	timer := time.NewTimer(7 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case err := <-h.done:
+			h.stopped = true
+			if err != nil {
+				h.t.Error(err)
+			}
+			return
+		case <-h.events:
+			// Drain не блокирует финальный checkpoint заполненным Observe.
+		case <-timer.C:
+			h.t.Error("drain превысил 5 с с допуском harness")
+			return
 		}
-	case <-time.After(7 * time.Second):
-		h.t.Error("drain превысил 5 с с допуском harness")
 	}
 }
 
@@ -102,7 +110,7 @@ func (h *desktopHarness) answer(choice uint64, text string) {
 			return
 		}
 	}
-	h.t.Fatal("диалог не появился")
+	h.t.Fatalf("диалог не появился; очередь observer: %d/%d", len(h.events), cap(h.events))
 }
 
 // handle получает handle именно показанного редактора.

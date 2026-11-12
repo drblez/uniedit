@@ -4,7 +4,7 @@
 `v0.1.0-preview.1` (prerelease). `scripts/build.py` передаёт версию в Go linker,
 а редактор Windows собирается как GUI application. Worker сохраняет pipe IPC.
 
-`scripts/build-windows-installer.py` требует PASS build/runtime/Go/race/vet
+`scripts/build-windows-installer.py` требует PASS build/runtime/Go/race/vet/Qt GUI typing
 именно на Windows и совпадение версии. Затем он устанавливает Inno Setup 6.7.4
 из официального архива с закреплённым SHA-256 в
 `packaging/windows/installer-toolchain.json`, компилирует `uniedit.iss` и проверяет:
@@ -12,7 +12,9 @@
 1. Тихую установку в отдельный путь с пробелами и кириллицей.
 2. Побайтное совпадение всех файлов с испытанным build tree.
 3. Версию редактора, runtime без PATH SDK и IPC Hello трёх ролей worker.
-4. Удаление всех установленных файлов с сохранением добавленного личного документа.
+4. Ввод установленного exe через Windows SendInput: VK_PACKET и RU-раскладка,
+   Ctrl+A/C, Right, Backspace, Undo, Save, побайтное совпадение файла и штатный выход.
+5. Удаление всех установленных файлов с сохранением добавленного личного документа.
 
 Installer включает оба exe, Qt DLL/plugins, MinGW runtime и лицензии. Он работает
 для текущего пользователя без запроса повышения прав, добавляет ярлык меню
@@ -30,6 +32,7 @@ git push github v0.1.0-preview.1
 ```
 
 Publisher скачивает installer из успешного Windows CI точного SHA тега,
+дополнительно требует `installed_input=PASS`,
 сверяет версию/commit/gate/SHA-256, создаёт draft release, загружает `.exe` и
 `.exe.sha256`, проверяет серверные digest и публикует release. Уже опубликованные
 assets не заменяются; несовпадение требует новой версии. Повторный запуск можно

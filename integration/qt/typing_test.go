@@ -152,23 +152,40 @@ func startTypingNew(t *testing.T, base string) *desktopHarness {
 // с периодом 50 мс независимо от ACK, включая русские Qt/IME и Windows QPA.
 // Порог 100 мс соответствует принятому в SC-005 профилю отзывчивости GUI.
 func TestDesktopContinuousTypingPaint(t *testing.T) {
-	modes := []int{0, 1}
+	cases := []struct {
+		name           string
+		mode, interval int
+	}{{"keyboard", 0, 50}, {"IME", 1, 50}, {"observer_progress", 0, 100}}
 	if runtime.GOOS == "windows" && os.Getenv("UNIEDIT_QT_NATIVE") == "1" {
-		modes = append(modes, 2)
+		cases = append(cases, struct {
+			name           string
+			mode, interval int
+		}{"WindowsMessages", 2, 50})
 	}
-	for _, mode := range modes {
-		t.Run([]string{"keyboard", "IME", "WindowsMessages"}[mode], func(t *testing.T) {
+	for _, scenario := range cases {
+		t.Run(scenario.name, func(t *testing.T) {
 			base := localDesktopDir(t)
 			path := filepath.Join(base, "typing.txt")
 			h := startTypingNew(t, base)
 			handle := h.handle()
 			text := strings.Repeat("ТекстabcЯю", 10)
-			if !typingStart(handle, text, mode, 50) {
+			if !typingStart(handle, text, scenario.mode, scenario.interval) {
 				t.Fatal("typing driver")
 			}
-			deadline := time.Now().Add(15 * time.Second)
+			deadline := time.Now().Add(time.Duration(100*scenario.interval)*time.Millisecond + 10*time.Second)
+			progress := time.NewTicker(10 * time.Millisecond)
+			defer progress.Stop()
 			for typingField(1) < uint64(len([]rune(text))) && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
+				// Observe синхронный: его очередь нужно читать во время набора.
+				// Иначе 100 отдельных правок дают >256 Begin/Data/Edited событий,
+				// и быстрый worker блокируется самим измерительным harness.
+				select {
+				case event := <-h.events:
+					if event.Kind == "Failed" {
+						t.Fatal("desktop failure", event)
+					}
+				case <-progress.C:
+				}
 			}
 			t.Logf("sent=%d painted=%d paint_p95=%s paint_max=%s stable_document=%d", typingField(0), typingField(1), time.Duration(typingField(2))*time.Microsecond, time.Duration(typingField(3))*time.Microsecond, typingField(4))
 			if typingField(6) != 1 {

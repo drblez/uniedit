@@ -25,7 +25,7 @@ def _checks(build: Path, reports: Path) -> list[dict]:
     commands = [("go-test", ["go", "test", "-count=1", "-json", "-timeout=20m", "./..."]),
                 ("go-race", ["go", "test", "-count=1", "-race", "-json", "-timeout=20m", "./..."]),
                 ("go-vet", ["go", "vet", "./..."]),
-                ("qt-typing", ["go", "test", "-tags", "integration", "-count=1", "-json", "-timeout=5m",
+                ("qt-typing", ["go", "test", "-tags", "integration", "-count=1", "-json", "-failfast", "-timeout=5m",
                                "-run", "^TestDesktop(TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|CopyRightBackspace|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt|QueuedActionsPreserveInputOrder)$", "./integration/qt"])]
     env = os.environ.copy()
     env.update(UNIEDIT_TEST_WORKER=str(build / "bin/uniedit-worker.exe"),
