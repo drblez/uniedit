@@ -153,7 +153,11 @@ func TestWindowsSourceWithoutDirectoryListing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	windowsFileDACL(t, dir, "D:P(A;;0x00100080;;;"+user.User.Sid.String()+")")
+	// Изменение parent DACL распространяется на непротектированные дочерние
+	// ACL. Сначала закрепляем доступ к самому файлу, иначе fixture запретит
+	// чтение файла вместо одного лишь перечисления каталога.
+	windowsFileDACL(t, path, "D:P(A;;GA;;;"+user.User.Sid.String()+")")
+	windowsFileDACL(t, dir, "D:P(A;;0x001000a0;;;"+user.User.Sid.String()+")")
 	if _, err := os.ReadDir(dir); err == nil {
 		t.Fatal("fixture допускает список")
 	}
