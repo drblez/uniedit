@@ -58,5 +58,45 @@ Race выявил ReleaseBytes после terminal reply у coroutine; осво�
 условие пустого builder. Все изменения и исходные hashes перечислены в
 `third_party/golua/UNIEDIT-PATCH.md`; исходники остальных файлов не менялись.
 
-Общий quality gate и Windows CI ещё выполняются/будут записаны ниже.
+## Итоговый Linux quality gate
+
+Коммит `c80ab790b882f3ec4d9f87c4ccd6ee33c863d6a1`, полный application build
+версии 0.1.0-preview.4 — PASS. Повторный quality gate использовал эту сборку
+(`--skip-build`); после сборки изменено только ожидание состава меню в тесте.
+`build/reports/quality.json`: **PASS**, все 16 шагов, исходники во время проверок
+не менялись. Go test/race/vet/Staticcheck, Python (41), integration, полный Qt,
+upstream XPath и четыре fuzz harness — PASS. Полный Qt: 394,231 с.
+Native none/address/undefined: каждый из трёх прогонов — **33 набора, 284 PASS,
+0 FAIL, 0 SKIP**. Wayland-проверки перечислены выше.
+
+SHA-256 `build/bin/uniedit`:
+`0a92d40d67f5fc122e9e1a7188095a2b1a6d387c6306b519bd7be90bfd77e846`.
+
+## Windows CI и установщик
+
+[Run 43360483769](https://github.com/drblez/uniedit/actions/runs/43360483769)
+на том же коммите — **SUCCESS**. `windows-ci.json`: runtime, go-test, go-race,
+go-vet и qt-typing — PASS. В Qt JSON-логе фактически присутствуют три
+`TestLuaNative*` с PASS, JSON Full/Windowed и XML/tree/XPath-сценарии.
+Вложенные gates: native Lua menu/picker — 4 PASS; settings audit — 47 PASS;
+шесть origin-профилей Windows11/Fusion × 100/125/150% — PASS.
+
+`installer.json`: version 0.1.0-preview.4, status/install_uninstall/installed_input —
+PASS, commit `c80ab790b882f3ec4d9f87c4ccd6ee33c863d6a1`. Проверены установленный
+runtime, 100 Unicode и 100 русских символов через SendInput, clipboard,
+Backspace, Undo, Save и Exit. Физическая клавиатура и OS IME — NOT_RUN.
+
+Скачанный из этого CI installer: `UniEdit-0.1.0-preview.4-windows-amd64-setup.exe`,
+22 711 248 байт; SHA-256 совпадает с installer.json и checksum-файлом:
+`03b93594d3fd8ea34b01fbf73379307e16e8ac6e3bf36c1c6ee35e931652f83f`.
+
+## Выпуск
+
+Тег `v0.1.0-preview.4` указывает на проверенный выше code commit и отправлен
+в origin и github. [Release workflow 43362787812](https://github.com/drblez/uniedit/actions/runs/43362787812)
+— **SUCCESS**. [Предварительный выпуск](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.4)
+опубликован (не draft), содержит installer и `.sha256`; GitHub asset digest
+установщика совпадает с локальным и CI SHA-256. Повторной сборки перед публикацией
+не было: загружен installer успешного CI точного коммита тега.
+
 Физическая Windows 11 владельца и нативная macOS не проверены этим изменением.
