@@ -70,7 +70,7 @@ func runUI(options app.StartupOptions) (result error) {
 		desktop.LogPath = paths.Logs
 		desktop.StatePath = paths.State
 	}
-	if options.Mode == app.StartupGUI {
+	if options.Mode == app.StartupGUI && runtime.GOOS == "windows" {
 		request, err := (launch.Request{Paths: options.Paths, ReadOnly: options.ReadOnly, Browse: options.Browse}).Absolute(base)
 		if err != nil {
 			return err
