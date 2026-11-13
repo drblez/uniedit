@@ -19,7 +19,7 @@ type windowsSourceGate struct {
 	// windowsSaveGate учитывает permits и физическое закрытие handles fixture.
 	windowsSaveGate
 	// t принимает только диагностические коды synthetic теста.
-	t     *testing.T
+	t *testing.T
 	// calls нумерует синхронные вызовы для определения места отказа.
 	calls int
 }
