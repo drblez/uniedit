@@ -60,6 +60,10 @@ build/bin/uniedit --browse -- журнал.log
 Windows-установщик и SHA-256 публикуются в
 [GitHub Releases](https://github.com/drblez/uniedit/releases) после проверки
 установки и удаления. [Порядок сборки и выпуска](docs/validation/windows-installer.md).
+Открытие файла через «Открыть с помощью» в Проводнике передаёт его уже работающему
+UniEdit. Имена с пробелами и кириллицей сохраняются. Читаемый файл с атрибутом
+ReadOnly или без права записи по NTFS ACL открывается только для чтения.
+[Проверки Windows Shell и прав](docs/validation/explorer-open.md).
 `--index` явно запрашивает необязательный индекс; обычное открытие его не требует.
 
 ## Проверки и поставка

@@ -5,6 +5,7 @@ package platform
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,10 +13,34 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// windowsSourceGate сохраняет точный syscall-исход только для synthetic fixture.
+// Production safeError намеренно не раскрывает системный текст пользователю.
+type windowsSourceGate struct {
+	windowsSaveGate
+	t     *testing.T
+	calls int
+}
+
+// Do регистрирует численный native code отказа до safeError, не выводя путь/байты.
+func (g *windowsSourceGate) Do(ctx context.Context, call IOCall, action func() error) error {
+	g.calls++
+	return g.windowsSaveGate.Do(ctx, call, func() error {
+		err := action()
+		if err != nil {
+			var status windows.NTStatus
+			var errno windows.Errno
+			errors.As(err, &status)
+			errors.As(err, &errno)
+			g.t.Logf("source syscall=%d kind=%s handle=%d ntstatus=%#x winerror=%d type=%T", g.calls, call.Kind, call.Handle, uint32(status), uintptr(errno), err)
+		}
+		return err
+	})
+}
+
 // windowsReadSource проверяет чтение, readonly metadata и полное закрытие handles.
 func windowsReadSource(t *testing.T, path string, raw []byte, writable bool) {
 	t.Helper()
-	gate := &windowsSaveGate{}
+	gate := &windowsSourceGate{t: t}
 	file, err := OpenLocalSource(t.Context(), gate, path)
 	if file != nil {
 		defer func() {
@@ -131,6 +156,9 @@ func TestWindowsSourceWithoutDirectoryListing(t *testing.T) {
 	windowsFileDACL(t, dir, "D:P(A;;0x00100080;;;"+user.User.Sid.String()+")")
 	if _, err := os.ReadDir(dir); err == nil {
 		t.Fatal("fixture допускает список")
+	}
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, raw) {
+		t.Fatal("fixture не допускает прямое чтение", err)
 	}
 	windowsReadSource(t, path, raw, true)
 }

@@ -617,3 +617,8 @@ access, а private profile сохраняет прежний FILE_GENERIC_READ �
 реальный установленный exe через ShellExecuteEx и Windows CI. Формат сеанса не
 меняется; откат не требует миграции. Документация — GoDoc, C++ Doxygen и Python
 docstrings; подробные контракты публичных API и комментарии тонких мест обязательны.
+
+Основания Windows API: [CreateNamedPipeW](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew),
+[overlapped pipe I/O](https://learn.microsoft.com/en-us/windows/win32/ipc/synchronous-and-overlapped-input-and-output),
+[pipe access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
+и [SHELLEXECUTEINFOW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/ns-shellapi-shellexecuteinfow).
