@@ -56,6 +56,7 @@ QString title(HelpTopic topic) {
     case HelpTopic::Structure: return QStringLiteral("Справка - структура");
     case HelpTopic::Search: return QStringLiteral("Справка - поиск и фильтр");
     case HelpTopic::Panel: return QStringLiteral("Справка - панель");
+    case HelpTopic::Scripts: return QStringLiteral("Справка - Lua и Base64");
     case HelpTopic::Files: return QStringLiteral("Справка - выбор файлов и каталогов");
     case HelpTopic::Profile: return QStringLiteral("Справка - профиль и клавиши");
     case HelpTopic::Input: return QStringLiteral("Справка - ввод значения");
@@ -77,6 +78,7 @@ HelpTopic helpTopic(const QWidget *focus) {
             return HelpTopic::Structure;
         if (dynamic_cast<const SearchDialog *>(widget))
             return HelpTopic::Search;
+        if (widget->objectName()==QStringLiteral("uniedit-lua-dialog"))return HelpTopic::Scripts;
         if (dynamic_cast<const FilePanel *>(widget))return HelpTopic::Files;
         if (widget->objectName()==QStringLiteral("uniedit-profile-dialog"))return HelpTopic::Profile;
         if (widget->objectName()==QStringLiteral("uniedit-input-dialog") && widget->findChild<QLineEdit *>(QStringLiteral("input-value")))return HelpTopic::Input;
@@ -196,6 +198,16 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
         lines << QStringLiteral("Номер пункта и Enter - выбрать; Enter без номера, F3, F12 или Esc -")
               << QStringLiteral("отмена. Подписи внизу панели можно нажимать мышью.");
         break;
+    case HelpTopic::Scripts:
+        lines << QStringLiteral("Выберите один локальный .lua. Enter сначала обрабатывает каталог;")
+              << QStringLiteral("иначе выполняет скрипт над текущей вкладкой. F3/F12/Esc отменяют выбор.")
+              << QStringLiteral("editor.read() читает выделение, без него — весь документ, порциями;")
+              << QStringLiteral("editor.write(bytes) готовит замену. Успех — одна группа Undo, ошибка")
+              << QStringLiteral("или Cancel отменяет draft. Файл на диске автоматически не сохраняется.")
+              << QStringLiteral("Base64/URL-safe находятся в меню «Скрипты → Base64»; они также")
+              << QStringLiteral("обрабатывают выделение либо весь документ. Пробелы в Base64 допустимы.")
+              << QStringLiteral("Скрипты не запускаются при открытии файла или восстановлении сеанса.");
+        break;
     case HelpTopic::Files:
         lines << QStringLiteral("Enter после изменения поля «Каталог» - перейти в указанный каталог.")
               << QStringLiteral("Enter на каталоге в списке - войти. Иначе - открыть или сохранить файл.")
@@ -219,7 +231,7 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("Файлы можно перетащить в окно.")
               << QStringLiteral("Меню: Файл, Правка, Поиск, Фильтр, Вид (Command ===>, строковые")
               << QStringLiteral("команды, профиль и клавиши), Структура (JSON, JSON Lines, XML),")
-              << QStringLiteral("Просмотр (наблюдение за файлом), Справка (справка по месту, журнал")
+              << QStringLiteral("Скрипты (Lua, Base64), Просмотр (наблюдение), Справка (по месту, журнал")
               << QStringLiteral("редактора на просмотр).");
         break;
     }

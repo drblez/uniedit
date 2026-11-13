@@ -33,6 +33,21 @@ def _verified_assets(release: dict, files: list[Path]) -> bool:
     return all(p.name in assets and assets[p.name].get("digest") == "sha256:" + builder.digest(p) for p in files)
 
 
+def _successful_run(runs: list[dict], commit: str) -> dict | None:
+    """Выбирает завершённый PASS точного commit из выдачи нужного workflow.
+
+    Args:
+        runs: Метаданные GitHub; список не меняется.
+        commit: Полный SHA тега.
+    Returns:
+        Первый completed/success push/dispatch run либо None; queued/failure
+        и чужие SHA не допускаются. Фильтр status=success API может запаздывать.
+    """
+    return next((run for run in runs if run.get("head_sha") == commit
+                 and run.get("status") == "completed" and run.get("conclusion") == "success"
+                 and run.get("event") in {"push", "workflow_dispatch"}), None)
+
+
 def main() -> int:
     """Проверяет installer gate, загружает draft assets и затем открывает release.
 
@@ -56,8 +71,8 @@ def main() -> int:
         base = "repos/" + args.repo
         commit = _api(base + "/commits/" + args.tag)["sha"]
         if args.download_tested_run:
-            runs = _api(base + "/actions/workflows/windows.yml/runs?head_sha=" + commit + "&status=success&per_page=20")
-            tested = next((r for r in runs["workflow_runs"] if r["head_sha"] == commit and r["event"] in {"push", "workflow_dispatch"}), None)
+            runs = _api(base + "/actions/workflows/windows.yml/runs?head_sha=" + commit + "&per_page=20")
+            tested = _successful_run(runs["workflow_runs"], commit)
             if tested is None:
                 raise ValueError("Нет успешного Windows CI для точного коммита тега")
             directory.mkdir(parents=True, exist_ok=True)

@@ -34,6 +34,18 @@ class WindowsOriginGateTests(unittest.TestCase):
         self.assertEqual(gui["exit_code"], 1)
         self.assertEqual(set(profiles), {(style, scale) for style in ["windows11", "Fusion"] for scale in ["1.0", "1.25", "1.5"]})
 
+    def test_native_lua_failure_blocks_typing_gate(self):
+        """Неверные клавиши/меню Lua запрещают installer при прочих PASS."""
+        def run(name, command, env, reports):
+            """Возвращает отказ только фактического native Lua gate."""
+            failure = name == "qt-lua-native"
+            return {"id": name, "status": "FAIL" if failure else "PASS", "exit_code": int(failure)}
+        with tempfile.TemporaryDirectory() as temporary, patch.object(CI, "_logged_check", side_effect=run):
+            checks = CI._checks(Path(temporary), Path(temporary))
+        gui = next(c for c in checks if c["id"] == "qt-typing")
+        self.assertEqual(gui["status"], "FAIL")
+        self.assertEqual(gui["lua_native"]["status"], "FAIL")
+
     def test_native_settings_failure_blocks_typing_gate(self):
         """Успешный ввод не скрывает отказ параметров/клавиш нативных диалогов."""
         def run(name, command, env, reports):

@@ -797,3 +797,15 @@ Manifest tag 101: 24 байта LE, uint32 schema=1, byte flags columns/follow/a
 с SourceRoot=true без Root/History/WAL; текст лога не копируется в checkpoint.
 Registry по-прежнему выбирает проверенные immutable checkpoints; запись замены
 закрепляется перед закрытием старой Discard/SourceRoot записи.
+
+
+### Дополнение ABI 1.21 — Lua/Base64
+
+Действия 58 (выбор `.lua`), 59/60 (Base64 encode/decode), 61/62 (URL-safe) входят
+в прежний uint64 mask и передаются как остальные UE_EVENT_ACTION с snapshot
+выделения. Для 58–62 действует input barrier: команда не обгоняет pending ввод.
+Запись/Base64 доступны только writable Editor; Lua read/structured check могут
+работать в Browse/ReadOnly. Диалог kind 14 выбирает один локальный `.lua`, имеет
+собственную память `uniedit-lua-dialog`, Enter=Выполнить, F3/F12/Esc=отмена.
+Старые ID JSON/XML остаются прежними; Go исполняет встроенный `.lua` через новый
+runtime и API ядра. Формат сеанса/профиля и IPC worker 1.5 не меняются.

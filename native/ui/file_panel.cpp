@@ -1,4 +1,5 @@
 #include "file_panel.h"
+#include <QPushButton>
 #include "file_dialog.h"
 #include "panel_memory.h"
 #include <QCheckBox>
@@ -128,6 +129,7 @@ FilePanel::FilePanel(QWidget *parent, Mode mode, const QString &title, const QSt
     // Пустая строка между полями и подсказкой, как в макетах.
     body()->setRowMinimumHeight(row, fontMetrics().height());
     auto *note = new QLabel(hint, this);
+    note->setObjectName(QStringLiteral("file-key-hint"));
     note->setProperty("ispf", QStringLiteral("text"));
     note->setTextFormat(Qt::PlainText);
     note->setWordWrap(true);
@@ -447,7 +449,20 @@ void FilePanel::refuse(const QString &text) {
     message(QStringLiteral("Сетевые пути не поддерживаются: ") + text, "error");
 }
 
+void FilePanel::selectLuaScript() {
+    script_ = true;
+    view_->setSelectionMode(QAbstractItemView::SingleSelection);
+    if (auto *mask = findChild<QLineEdit *>(QStringLiteral("file-mask"))) mask->setText(QStringLiteral("*.lua"));
+    if (auto *key = findChild<QPushButton *>(QStringLiteral("key-enter"))) key->setText(QStringLiteral("Enter=Выполнить"));
+    if (auto *hint = findChild<QLabel *>(QStringLiteral("file-key-hint")))
+        hint->setText(QStringLiteral("Enter сначала переходит в изменённый каталог; на каталоге списка — входит в него. Иначе выполняет один выбранный .lua над текущей вкладкой. Backspace в списке — вверх, в полях — удалить символ. F3/F12/Esc — отмена."));
+}
+
 void FilePanel::finish(QStringList paths) {
+    if (script_ && (paths.size() != 1 || !paths.front().endsWith(QStringLiteral(".lua"), Qt::CaseInsensitive))) {
+        message(QStringLiteral("Выберите ровно один файл .lua"), "error");
+        return;
+    }
     selected_ = std::move(paths);
     // Каталог сохраняется в профиле, чтобы следующий запуск открыл панель в нём же.
     rememberValue(QStringLiteral("file-panel"), QStringLiteral("directory"), root_);

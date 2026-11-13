@@ -12,6 +12,7 @@ import (
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
+	"git.drblez.ru/drblez/uniedit/internal/scripting"
 	"git.drblez.ru/drblez/uniedit/internal/session"
 	"git.drblez.ru/drblez/uniedit/internal/source"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
@@ -285,7 +286,7 @@ func (o *desktopOwner) tabMetadata(ctx context.Context, r *desktopRecord) error 
 		return err
 	}
 	req := o.request(r, qt.SetTabStateCommand)
-	for _, a := range []uint64{qt.WrapAction, qt.JSONTreeAction, qt.XMLTreeAction, qt.StructureCursorAction, qt.XPathAction, qt.XMLValidateAction, qt.XMLTextAction, qt.XMLAttributesAction, qt.XMLFoldAction, qt.FoldBlockAction, qt.UnfoldAllAction, qt.JSONValidateAction, qt.JSONLValidateAction, qt.JSONKeysAction, qt.JSONValuesAction, qt.OnlyAction, qt.ContextAction, qt.ExcludeAction, qt.ResetFilterAction, qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction, qt.GoToLineAction} {
+	for _, a := range []uint64{qt.RunScriptAction, qt.WrapAction, qt.JSONTreeAction, qt.XMLTreeAction, qt.StructureCursorAction, qt.XPathAction, qt.XMLValidateAction, qt.XMLTextAction, qt.XMLAttributesAction, qt.XMLFoldAction, qt.FoldBlockAction, qt.UnfoldAllAction, qt.JSONValidateAction, qt.JSONLValidateAction, qt.JSONKeysAction, qt.JSONValuesAction, qt.OnlyAction, qt.ContextAction, qt.ExcludeAction, qt.ResetFilterAction, qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction, qt.GoToLineAction} {
 		req.Arg0 |= 1 << a
 	}
 	if r.editor == nil && r.filter == nil {
@@ -298,7 +299,7 @@ func (o *desktopOwner) tabMetadata(ctx context.Context, r *desktopRecord) error 
 		req.Arg0 = 1<<qt.WrapAction | 1<<qt.CloseTabAction | 1<<qt.FindAction | 1<<qt.FindNextAction | 1<<qt.GoToLineAction
 	}
 	if !readonly {
-		for _, a := range []uint64{qt.XMLFormatAction, qt.JSONFormatAction, qt.JSONLFormatAction, qt.UndoAction, qt.RedoAction, qt.SaveAction, qt.SaveAsAction, qt.CutAction, qt.PasteAction, qt.ReplaceAction} {
+		for _, a := range []uint64{qt.Base64EncodeAction, qt.Base64DecodeAction, qt.Base64URLEncodeAction, qt.Base64URLDecodeAction, qt.XMLFormatAction, qt.JSONFormatAction, qt.JSONLFormatAction, qt.UndoAction, qt.RedoAction, qt.SaveAction, qt.SaveAsAction, qt.CutAction, qt.PasteAction, qt.ReplaceAction} {
 			req.Arg0 |= 1 << a
 		}
 	}
@@ -768,7 +769,7 @@ func (o *desktopOwner) actionAndInput(ctx context.Context, job desktopJob) (even
 	r := o.records[document.DocumentID(job.document)]
 	barrier := false
 	switch job.action {
-	case qt.SaveAction, qt.SaveAsAction, qt.UndoAction, qt.RedoAction, qt.CutAction, qt.CopyAction, qt.SelectAllAction, qt.WrapAction:
+	case qt.SaveAction, qt.SaveAsAction, qt.UndoAction, qt.RedoAction, qt.CutAction, qt.CopyAction, qt.SelectAllAction, qt.WrapAction, qt.RunScriptAction, qt.Base64EncodeAction, qt.Base64DecodeAction, qt.Base64URLEncodeAction, qt.Base64URLDecodeAction:
 		barrier = r != nil && r.editor != nil
 	}
 	if !barrier {
@@ -797,7 +798,7 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 	if job.structureRequest != nil {
 		return o.structureRequest(ctx, *job.structureRequest)
 	}
-	if job.action == qt.JSONTreeAction || job.action == qt.XMLTreeAction || job.action == qt.StructureCursorAction || job.action == qt.XPathAction {
+	if job.action == qt.StructureCursorAction {
 		r := o.records[document.DocumentID(job.document)]
 		if r == nil {
 			return DesktopEvent{}, ErrInvalid
@@ -1061,11 +1062,11 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 		state := r.source.Document.Snapshot()
 		return DesktopEvent{Kind: "WrapChanged", DocumentID: state.ID, Mode: state.Mode, Revision: state.Revision}, err
 	}
-	if job.action >= qt.XMLValidateAction && job.action <= qt.XMLFoldAction {
-		return o.xmlAction(ctx, r, job.action)
+	if job.action == qt.UnfoldAllAction {
+		return DesktopEvent{Kind: "JSONChecked", DocumentID: r.source.Document.Snapshot().ID}, o.filterRequestAction(ctx, r, qt.ResetFilterAction, nil)
 	}
-	if job.action >= qt.JSONValidateAction && job.action <= qt.UnfoldAllAction {
-		return o.jsonAction(ctx, r, job.action)
+	if _, scripted := scripting.Builtin(job.action); scripted || job.action == qt.RunScriptAction {
+		return o.scriptAction(ctx, r, job.action)
 	}
 	if job.action >= qt.OnlyAction && job.action <= qt.ResetFilterAction {
 		err := o.filterAction(ctx, r, job.action)

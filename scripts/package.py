@@ -113,6 +113,9 @@ def licenses(package: Path, origins: list[Path]) -> None:
     Returns:
         None; отсутствие обязательной лицензии/provenance останавливает упаковку.
     """
+    # Руководство и примеры доступны рядом с установленным приложением.
+    copy_file(ROOT/'docs/scripting/lua.md',package/'docs/lua.md')
+    shutil.copytree(ROOT/'examples/lua',package/'scripts/examples',dirs_exist_ok=True)
     target=package/'licenses'
     target.mkdir(parents=True)
     for name,source in [('Scintilla',ROOT/'third_party/src/scintilla/License.txt'),
@@ -120,7 +123,8 @@ def licenses(package: Path, origins: list[Path]) -> None:
                         ('XPath',ROOT/'third_party/xpath/LICENSE'),
                         ('IBM-3270',ROOT/'native/ui/fonts/LICENSE.txt'),
                         ('IBM-3270-source',ROOT/'native/ui/fonts/SOURCE.json'),
-                        ('XPath-patch',ROOT/'third_party/xpath/UNIEDIT-PATCH.md')]:
+                        ('XPath-patch',ROOT/'third_party/xpath/UNIEDIT-PATCH.md'),
+                        ('Lua-patch',ROOT/'third_party/golua/UNIEDIT-PATCH.md')]:
         if not source.exists():
             candidates=list((ROOT/'third_party').rglob(source.name)) if name in {'Scintilla','Lexilla'} else []
             candidates=[p for p in candidates if name.lower() in str(p).lower()]
@@ -129,7 +133,7 @@ def licenses(package: Path, origins: list[Path]) -> None:
         copy_file(source,target/(name+'.txt'))
     goroot=Path(subprocess.check_output(['go','env','GOROOT'],text=True).strip())
     copy_file(goroot/'LICENSE',target/'Go.txt')
-    for module in ['golang.org/x/sys','golang.org/x/text']:
+    for module in ['golang.org/x/sys','golang.org/x/text','github.com/arnodel/golua']:
         metadata=json.loads(subprocess.check_output(['go','list','-m','-json',module],cwd=ROOT,text=True))
         copy_file(Path(metadata['Dir'])/'LICENSE',target/(module.rsplit('/',1)[1]+'.txt'))
     gcc=Path('/usr/share/licenses/gcc/RUNTIME.LIBRARY.EXCEPTION')

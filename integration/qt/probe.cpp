@@ -347,7 +347,7 @@ extern "C" int ue_probe_answer_dialog(uint64_t choice, const char *text) {
                 if (!panel || !panel->isVisible())
                     continue;
                 const QString name = panel->objectName();
-                if (name != QStringLiteral("uniedit-save-dialog") && name != QStringLiteral("open-local-files") &&
+                if (name != QStringLiteral("uniedit-save-dialog") && name != QStringLiteral("uniedit-lua-dialog") && name != QStringLiteral("open-local-files") &&
                     name != QStringLiteral("uniedit-choice-dialog") && name != QStringLiteral("uniedit-input-dialog"))
                     continue;
                 if (!choice)

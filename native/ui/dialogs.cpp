@@ -165,7 +165,7 @@ Dialogs::Dialogs(QWidget *parent, NativeEventSink sink)
 ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
     if (dialog_ || pending_)
         return UE_BUSY;
-    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 13 || request.arg1 ||
+    if (!parent_ || !request.request_id || request.arg0 < 1 || request.arg0 > 14 || request.arg1 ||
         request.flags)
         return UE_INVALID;
     QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
@@ -177,14 +177,17 @@ ue_status Dialogs::open(const ue_request &request, const QByteArray &payload) {
         const auto input=QJsonDocument::fromJson(payload);
         if(!input.isObject()) return UE_INVALID;
         dialog_=profileDialog(parent_,input.object(),[this](QByteArray value){complete(value.isEmpty()?0:1,QString::fromUtf8(value));});
-    } else if (request.arg0 == 1) {
+    } else if (request.arg0 == 1 || request.arg0 == 14) {
         // Панель ISPF (макет 2) вместо QFileDialog, который не воспроизводит оформление 3270.
         // В режиме Save панель принимает ровно один локальный путь, проверенный FileDialog::local.
-        auto *picker = new FilePanel(parent_, FilePanel::Mode::Save, QStringLiteral("Сохранить как"), text);
-        picker->setObjectName(QStringLiteral("uniedit-save-dialog"));
+        const bool lua = request.arg0 == 14;
+        auto *picker = new FilePanel(parent_, lua ? FilePanel::Mode::Open : FilePanel::Mode::Save,
+                                     lua ? QStringLiteral("Выполнить Lua-скрипт") : QStringLiteral("Сохранить как"), text);
+        picker->setObjectName(lua ? QStringLiteral("uniedit-lua-dialog") : QStringLiteral("uniedit-save-dialog"));
+        if (lua) picker->selectLuaScript();
         dialog_ = picker;
         connect(picker, &QDialog::finished, this, [this, picker](int result) {
-            if (result == QDialog::Accepted)
+            if (result == QDialog::Accepted && picker->selected().size() == 1)
                 complete(1, picker->selected().front());
             else
                 complete(0);

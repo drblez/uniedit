@@ -18,10 +18,10 @@ def source_digest() -> str:
     """Вычисляет digest исходников/lock файлов без build, секретов и SDK дерева.
 
     Returns:
-        SHA-256 путей и содержимого собственных исходников и XPath patch.
+        SHA-256 путей и содержимого собственных исходников и локальных XPath/Lua изменений.
     """
-    paths = subprocess.check_output(["rg", "--files", "--no-ignore", "cmd", "internal", "native", "scripts", "packaging", "third_party/xpath"], cwd=ROOT, text=True).splitlines()
-    selected = sorted(p for p in paths if Path(p).suffix in {".go", ".cpp", ".h", ".py", ".pro", ".c", ".sh", ".ps1", ".plist", ".qrc"})
+    paths = subprocess.check_output(["rg", "--files", "--no-ignore", "cmd", "internal", "native", "scripts", "packaging", "examples", "third_party/xpath", "third_party/golua"], cwd=ROOT, text=True).splitlines()
+    selected = sorted(p for p in paths if Path(p).suffix in {".go", ".cpp", ".h", ".py", ".pro", ".c", ".sh", ".ps1", ".plist", ".qrc", ".lua"})
     selected += ["native/ui/fonts/3270-Regular.ttf", "native/ui/fonts/LICENSE.txt", "native/ui/fonts/SOURCE.json"]
     selected += ["go.mod", "go.sum", "third_party/manifest.json", ".specify/memory/constitution.md"]
     digest = hashlib.sha256()

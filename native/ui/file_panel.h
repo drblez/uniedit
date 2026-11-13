@@ -23,6 +23,9 @@ class FilePanel final : public IspfPanel {
     FilePanel(QWidget *parent, Mode mode, const QString &title, const QString &start);
     /** @return Абсолютные локальные пути с разделителем «/» после accept; до него пусто. */
     QStringList selected() const;
+    /** Выбирает ровно один .lua для явного выполнения; меняет подписи, маску
+     * и проверку accept. Параметров/результата нет, файлов/скриптов не выполняет. */
+    void selectLuaScript();
 
   protected:
     /** Пересчитывает счётчик строк: при изменении высоты списка меняется видимая часть. */
@@ -59,6 +62,8 @@ class FilePanel final : public IspfPanel {
     /** Обновляет счётчик «Строки a-b из n» по видимой части списка. */
     void count();
 
+    /** script_ включает дополнительную проверку одного Lua-файла. */
+    bool script_ = false;
     Mode mode_;
     QFileSystemModel *files_;
     /** Локальная FileListModel из file_panel.cpp: столбцы и формат строк макета. */

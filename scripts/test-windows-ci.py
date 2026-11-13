@@ -47,7 +47,7 @@ def _checks(build: Path, reports: Path) -> list[dict]:
                 ("go-race", ["go", "test", "-count=1", "-race", "-json", "-timeout=20m", "./..."]),
                 ("go-vet", ["go", "vet", "./..."]),
                 ("qt-typing", ["go", "test", "-tags", "integration", "-count=1", "-json", "-failfast", "-timeout=5m",
-                               "-run", "^TestDesktop(TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|CopyRightBackspace|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt|QueuedActionsPreserveInputOrder|ClosedTabStaysClosed|PanelVisibilityPersists|WrapPersistsPerTab|LayoutAndPositionPersist|SearchSettingsPersist|BrowseSettingsPersist|ReadOnlyFormatPersists|LegacyDuplicateSession)$", "./integration/qt"])]
+                               "-run", "^(TestDesktop(TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|CopyRightBackspace|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt|QueuedActionsPreserveInputOrder|ClosedTabStaysClosed|PanelVisibilityPersists|WrapPersistsPerTab|LayoutAndPositionPersist|SearchSettingsPersist|BrowseSettingsPersist|ReadOnlyFormatPersists|LegacyDuplicateSession)|TestLuaNative(Base64SelectionAndUndo|FileRunAndUndo|WindowedWholeRoot)|TestJSONNativeFormatValidateQueryUndo|TestXMLNativeFormatQueryAndUndo|TestXMLNativeUnsafeAndXXE|TestStructureJSONLazyPathsNavigationAndStale|TestStructureXMLXPathSharedRoot)$", "./integration/qt"])]
     env = os.environ.copy()
     env.update(UNIEDIT_TEST_WORKER=str(build / "bin/uniedit-worker.exe"),
                UNIEDIT_TEST_LOCAL_DIR=str(build), QT_QPA_PLATFORM="offscreen",
@@ -75,6 +75,10 @@ def _checks(build: Path, reports: Path) -> list[dict]:
                         item.update(status="FAIL", exit_code=profile["exit_code"])
             item["origin_profiles"] = profiles
             settings = _logged_check("qt-settings-native", [sys.executable, "scripts/test-native.py", "--build", str(build), "--suite", "settings_audit"], command_env, reports)
+            lua = _logged_check("qt-lua-native", [sys.executable, "scripts/test-native.py", "--build", str(build), "--suite", "lua_menu"], command_env, reports)
+            item["lua_native"] = lua
+            if lua["status"] != "PASS":
+                item.update(status="FAIL", exit_code=lua["exit_code"])
             item["settings_native"] = settings
             if settings["status"] != "PASS":
                 item.update(status="FAIL", exit_code=settings["exit_code"])

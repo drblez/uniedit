@@ -545,3 +545,54 @@ Inno Setup 6.7.4 закреплён отдельным SHA-256 lock. Installer �
 использует artifact успешного Windows CI точного коммита без повторной сборки;
 проверяет локальные и серверные SHA-256, публикует только полный draft. Публичные
 assets неизменяемы. Первый согласованный prerelease — v0.1.0-preview.1.
+
+
+## Lua и Base64 (2026-11-13)
+
+`internal/scripting` владеет одной VM на запуск и встроенными Lua-модулями
+(`go:embed`). Выбран `github.com/arnodel/golua v0.4.0`, Lua 5.5, Apache-2.0,
+Go ≥1.25: pure Go, ограничения памяти/времени без process-wide os.Exit;
+[upstream](https://github.com/arnodel/golua/releases/tag/v0.4.0).
+Собственный интерпретатор не оправдан; C Lua увеличил бы Windows/macOS toolchain;
+GopherLua 5.1 не предоставляет такого же учёта памяти каждой VM. Зависимость
+закрепляется go.mod/go.sum, лицензия включается в package, upstream тестируется.
+Не подключаются io/os/package/debug/golib; base file loaders/print/warn/load
+удаляются. Coroutine создаёт только host и обязательно закрывает/дожидается её.
+
+Lua обращается к editor API через yield; Go выполняет I/O между resume.
+Один resume имеет предел 1000 мс, память VM — 32 МиБ, ресурсный допуск с учётом
+копий — 64 МиБ. Это предел рабочей VM, а не размера документа; данные идут
+порциями ≤64 КиБ. Это исключает гонку SetStopLevel из другой горутины и не
+накладывает 1 с на чтение/форматирование больших файлов. Ошибки VM не пишут
+пользовательские строки в журнал. Синтаксис исходника ограничен 256 КиБ.
+
+`internal/app/script_actions.go` связывает Lua с serialized action actor,
+контролируемым чтением исходника `.lua`, capture/current revision, governor,
+PreparedEdit, projection и общей Undo/WAL. Чтение диапазона идёт через pipe с
+одним producer, отменой, Close и обязательным ожиданием до Commit/Abort.
+Встроенные структурные операции Lua планируют один вызов ядра после успешного
+окончания VM; смешивать такой вызов с read/write нельзя. Тем самым ошибка Lua
+после запроса форматирования тоже не меняет документ. JSON/XML streaming parsers,
+кодировки, XXE-защита, lazy tree и XPath остаются проверенными API ядра.
+
+Native меню добавляет действия 58–62 в существующую uint64 capability mask;
+JSON/XML ID сохраняются. Диалог Lua имеет отдельную память и неблокирующий выбор
+файла. Базовые сценарии Base64 написаны на Lua, кодирование/декодирование потоковое.
+Upstream считает выделения накопительно, как без GC: встроенный Base64 создаёт
+новую VM на 3-КиБ порцию и переносит только хвост ≤3 bytes/флаг padding. Поэтому
+ограничение VM не превращается в ограничение размера файла. У произвольного
+скрипта 32 МиБ ограничивают суммарные учтённые выделения, а не только live heap;
+это явно описывается в руководстве, при превышении draft откатывается.
+API документируется GoDoc/Doxygen и LuaLS (`---@param`, `---@return`), все
+неочевидные битовые операции поясняются. Проверки: unit/race/cancel/resource,
+существующие structured regressions, native/Qt/Wayland; затем полный quality gate.
+
+
+Уточнение по воспроизведённому дефекту embedding: upstream CallContext нельзя
+переключать вокруг Resume, пока coroutine удерживает GoCont: освобождение памяти
+попадает в новый контекст и вызывает panic «Too much mem released». Golua хранится
+в third_party/golua с replace (как XPath), добавлен единственный host-only метод
+ResetTimeSlice: сбрасывает elapsed time, не memory/CPU/compliance/status. Документ
+UNIEDIT-PATCH.md фиксирует checksum, исходный commit и проверку. noquotas build
+отклоняется runtime. Альтернатива с постоянным Millis ограничивала бы и медленное
+I/O; смена VM на каждом editor.read теряла бы пользовательское состояние.

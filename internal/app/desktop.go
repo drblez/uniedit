@@ -14,6 +14,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/highlight"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
+	"git.drblez.ru/drblez/uniedit/internal/scripting"
 	"git.drblez.ru/drblez/uniedit/internal/search"
 	"git.drblez.ru/drblez/uniedit/internal/session"
 	"git.drblez.ru/drblez/uniedit/internal/source"
@@ -760,6 +761,18 @@ func desktopNotice(err error) string {
 		return filter.Error()
 	}
 	switch {
+	case errors.Is(err, scripting.ErrBase64):
+		return "Неверный Base64: проверьте алфавит, padding и конечную группу. Документ не изменён."
+	case errors.Is(err, scripting.ErrResource):
+		return "Lua превысил ресурс вычисления или памяти. Незавершённые изменения отменены."
+	case errors.Is(err, scripting.ErrScript):
+		var script *scripting.ScriptError
+		if errors.As(err, &script) {
+			return script.Error() + ". Незавершённые изменения отменены."
+		}
+		return "Ошибка Lua-скрипта. Незавершённые изменения отменены."
+	case errors.Is(err, scripting.ErrAPI):
+		return "Неверный вызов Lua editor API или файл скрипта. Проверьте руководство Lua; изменения отменены."
 	case errors.Is(err, structured.ErrTreeStale):
 		return "Дерево или XPath выдача устарели. Обновите структуру текущего документа."
 	case errors.Is(err, structured.ErrXPath):

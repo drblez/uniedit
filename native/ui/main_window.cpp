@@ -156,6 +156,14 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     structureMenu->addSeparator();
     action(structureMenu,UE_ACTION_STRUCTURE_CURSOR,QStringLiteral("Узел в позиции курсора"),{});
     action(structureMenu,UE_ACTION_UNFOLD_ALL,QStringLiteral("Раскрыть всё и сбросить фильтры"),{});
+    auto *scripts = menuBar()->addMenu(QStringLiteral("Скрипты"));
+    action(scripts, UE_ACTION_RUN_SCRIPT, QStringLiteral("Выполнить Lua-скрипт…"), {});
+    auto *base64 = scripts->addMenu(QStringLiteral("Base64"));
+    action(base64, UE_ACTION_BASE64_ENCODE, QStringLiteral("Кодировать в Base64"), {});
+    action(base64, UE_ACTION_BASE64_DECODE, QStringLiteral("Декодировать Base64"), {});
+    base64->addSeparator();
+    action(base64, UE_ACTION_BASE64_URL_ENCODE, QStringLiteral("Кодировать в Base64 URL-safe"), {});
+    action(base64, UE_ACTION_BASE64_URL_DECODE, QStringLiteral("Декодировать Base64 URL-safe"), {});
     auto *browseMenu = menuBar()->addMenu(QStringLiteral("Просмотр"));
     action(browseMenu, UE_ACTION_FOLLOW, QStringLiteral("Наблюдать файл"), QKeySequence());
     action(browseMenu, UE_ACTION_AUTOSCROLL, QStringLiteral("Прокручивать к концу"), QKeySequence());
@@ -251,7 +259,8 @@ void MainWindow::trigger(uint64_t id, ue_handle view) {
             if (auto *editor = qobject_cast<ScintillaEditBase *>(found->second.widget.data())) {
                 const bool barrier = id == UE_ACTION_SAVE || id == UE_ACTION_SAVE_AS ||
                     id == UE_ACTION_UNDO || id == UE_ACTION_REDO || id == UE_ACTION_CUT ||
-                    id == UE_ACTION_COPY || id == UE_ACTION_SELECT_ALL || id == UE_ACTION_WRAP;
+                    id == UE_ACTION_COPY || id == UE_ACTION_SELECT_ALL || id == UE_ACTION_WRAP ||
+                    (id >= UE_ACTION_RUN_SCRIPT && id <= UE_ACTION_BASE64_URL_DECODE);
                 if (queueEditorAction(editor, [this, id, handle] { return send(id, handle); }, barrier))
                     return;
             }

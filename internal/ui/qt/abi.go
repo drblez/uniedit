@@ -1,5 +1,5 @@
 // Package qt ограничивает unsafe/C ABI адаптером; QWidget pointers здесь нет.
-// Native teardown отключает сигналы сохранённых проекций до разрушения оболочки.
+// ABI 1.21 добавляет Lua/Base64 действия и отдельную панель выбора Lua-файла.
 package qt
 
 /*
@@ -236,6 +236,16 @@ const (
 	// arg0=3 принимает страницу порядка вкладок (до 256 строковых DocumentID),
 	// arg1=её начало; валидация целой страницы предшествует перестановке Qt widgets.
 	ProfileCommand = C.UE_CMD_PROFILE
+	// RunScriptAction открывает локальный Lua-файл и выполняет его над текущим документом.
+	RunScriptAction = C.UE_ACTION_RUN_SCRIPT
+	// Base64EncodeAction кодирует выделение/документ потоковым Lua-скриптом.
+	Base64EncodeAction = C.UE_ACTION_BASE64_ENCODE
+	// Base64DecodeAction декодирует Base64 одной атомарной группой Undo.
+	Base64DecodeAction = C.UE_ACTION_BASE64_DECODE
+	// Base64URLEncodeAction использует URL-safe алфавит -_.
+	Base64URLEncodeAction = C.UE_ACTION_BASE64_URL_ENCODE
+	// Base64URLDecodeAction декодирует URL-safe, включая канонический хвост без padding.
+	Base64URLDecodeAction = C.UE_ACTION_BASE64_URL_DECODE
 	// ZoomCommand (ABI 1.20) восстанавливает масштаб вкладки: arg0=zoom+100 (0..200).
 	// Binding обязателен; текст и история не меняются.
 	ZoomCommand = C.UE_CMD_ZOOM

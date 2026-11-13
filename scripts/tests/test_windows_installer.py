@@ -66,6 +66,13 @@ class InstallerGateTests(unittest.TestCase):
 class ReleaseGateTests(unittest.TestCase):
     """Проверяет соответствие asset digest и запрет перезаписи готового выпуска."""
 
+    def test_success_is_checked_in_run_metadata(self):
+        """Queued/FAIL/другой SHA не проходят gate, даже если поиск API их вернул."""
+        passed = {"id": 1, "head_sha": "abc", "status": "completed", "conclusion": "success", "event": "push"}
+        for mutation in [{"head_sha": "other"}, {"status": "in_progress"}, {"conclusion": "failure"}, {"event": "pull_request"}]:
+            self.assertIsNone(PUBLISH._successful_run([{**passed, **mutation}], "abc"))
+        self.assertEqual(PUBLISH._successful_run([{**passed, "conclusion": "failure"}, passed], "abc"), passed)
+
     def test_published_asset_mismatch_does_not_upload(self):
         """Отличающиеся опубликованные байты запрещают вызов gh release upload."""
         with tempfile.TemporaryDirectory() as temporary:

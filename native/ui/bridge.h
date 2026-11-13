@@ -15,7 +15,7 @@ extern "C" {
  * порцию 256 КиБ, UE_QUEUE_CAPACITY — pending+непрочитанные события четырьмя. */
 enum {
     UE_ABI_MAJOR = 1,
-    UE_ABI_MINOR = 20,
+    UE_ABI_MINOR = 21,
     /** SetSelection: явно раскрыть исходные строки выбранного диапазона. */
     UE_SELECTION_REVEAL = 1,
     UE_MAX_PAYLOAD_BYTES = 256 * 1024, /**< максимум одного owned C++ payload, 256 КиБ, не размер документа. */
@@ -207,6 +207,11 @@ typedef enum ue_action {
     UE_ACTION_EXPORT_RECOVERY = 24, /**< Незавершённые экспорты независимо от вкладок. */
     UE_ACTION_SHOW_LOG = 56, /**< Открыть журнал редактора в просмотре, доступно без документа. */
     UE_ACTION_WRAP = 57, /**< Переключить визуальный перенос текущей вкладки. */
+    UE_ACTION_RUN_SCRIPT = 58, /**< Явно выбрать и выполнить локальный Lua над текущим документом. */
+    UE_ACTION_BASE64_ENCODE = 59, /**< Lua Base64: выделение либо весь документ, одна Undo-группа. */
+    UE_ACTION_BASE64_DECODE = 60, /**< Lua Base64 decode без частичной публикации ошибочного ввода. */
+    UE_ACTION_BASE64_URL_ENCODE = 61, /**< Lua Base64 URL-safe с алфавитом -_. */
+    UE_ACTION_BASE64_URL_DECODE = 62, /**< Lua Base64 URL-safe, включая канонический хвост без padding. */
     UE_ACTION_CANCEL = 20         /**< Отмена текущей операции без завершения приложения. */
 } ue_action;
 

@@ -6,7 +6,7 @@
 class QWidget;
 namespace uniedit {
 /** Место фокуса, для которого показывается справка по F1. */
-enum class HelpTopic { General, Editor, Browse, Command, LineCommands, Results, Structure, Search, Panel, Files, Profile, Input };
+enum class HelpTopic { General, Editor, Browse, Command, LineCommands, Results, Structure, Search, Panel, Files, Profile, Input, Scripts };
 /** Определяет тему по виджету в фокусе, поднимаясь от него к родителям;
  * первый узнанный виджет задаёт тему. @param focus Виджет в фокусе либо nullptr.
  * @return General, если ни один предок не узнан. */
