@@ -282,8 +282,9 @@ class MainWindowTest final : public QObject {
         QCOMPARE(items(bar->actions()), (QStringList{QStringLiteral("Файл>"), QStringLiteral("Правка>"),
                                                      QStringLiteral("Поиск>"), QStringLiteral("Фильтр>"),
                                                      QStringLiteral("Вид>"), QStringLiteral("Структура>"),
+                                                     QStringLiteral("Скрипты>"),
                                                      QStringLiteral("Просмотр>"), QStringLiteral("Справка>")}));
-        QCOMPARE(items(bar->actions().at(7)->menu()->actions()), (QStringList{QStringLiteral("action-help"), id(UE_ACTION_SHOW_LOG)}));
+        QCOMPARE(items(bar->actions().at(8)->menu()->actions()), (QStringList{QStringLiteral("action-help"), id(UE_ACTION_SHOW_LOG)}));
         const auto *structure = bar->actions().at(5)->menu();
         QCOMPARE(items(structure->actions()),
                  (QStringList{QStringLiteral("JSON>"), QStringLiteral("JSON Lines>"), QStringLiteral("XML>"),
