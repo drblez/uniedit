@@ -16,8 +16,11 @@ import (
 // windowsSourceGate сохраняет точный syscall-исход только для synthetic fixture.
 // Production safeError намеренно не раскрывает системный текст пользователю.
 type windowsSourceGate struct {
+	// windowsSaveGate учитывает permits и физическое закрытие handles fixture.
 	windowsSaveGate
+	// t принимает только диагностические коды synthetic теста.
 	t     *testing.T
+	// calls нумерует синхронные вызовы для определения места отказа.
 	calls int
 }
 

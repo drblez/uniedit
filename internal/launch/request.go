@@ -25,9 +25,15 @@ var (
 // Request содержит абсолютные Paths и флаги только этого запуска.
 // Пустые Paths означают активацию существующего окна; содержимое файлов не передаётся.
 type Request struct {
-	Paths    []string `json:"paths"`
-	ReadOnly bool     `json:"read_only"`
-	Browse   bool     `json:"browse"`
+	// Paths — owned список абсолютных очищенных локальных UTF-8 путей без NUL.
+	// Пустой список только активирует окно; JSON всего запроса не превышает 256 КиБ.
+	Paths []string `json:"paths"`
+	// ReadOnly запрещает правки каждого вновь открываемого файла этого запроса;
+	// повторное открытие identity сохраняет прежний режим существующей вкладки.
+	ReadOnly bool `json:"read_only"`
+	// Browse запрашивает просмотр без автономной edit-копии для новых вкладок;
+	// не переводит уже открытую dirty вкладку в другой режим.
+	Browse bool `json:"browse"`
 }
 
 // Absolute возвращает owned запрос с путями относительно base без файлового I/O.
@@ -97,10 +103,13 @@ func decode(b []byte) (Request, error) {
 // Server владеет одной goroutine, локальным endpoint и каналом запросов без буфера.
 // Close отменяет ожидающий I/O и ждёт завершения владельца; nil Server допустим на Unix.
 type Server struct {
+	// requests передаёт owned batch одному desktop-получателю без буферизации.
 	requests chan Request
-	stop     context.CancelFunc
-	done     chan struct{}
-	failure  error // Записывается только до close(done), читается после ожидания.
+	// stop отменяет ожидающий I/O и заблокированную передачу batch.
+	stop context.CancelFunc
+	// done закрывается после завершения goroutine и освобождения pipe.
+	done    chan struct{}
+	failure error // Записывается только до close(done), читается после ожидания.
 }
 
 // Requests возвращает канал принятых запросов либо nil для отсутствующего Server.

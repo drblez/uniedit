@@ -47,7 +47,12 @@ func pipeName(profile string) (*uint16, *windows.SECURITY_DESCRIPTOR, error) {
 
 // Start выбирает единственного владельца Windows profile до открытия registry.
 // ctx ограничивает bootstrap; request передаётся существующему владельцу с ACK.
+// profile — абсолютный путь профиля для namespace; его каталог здесь не открывается.
+// request содержит проверяемые абсолютные пути и флаги одного CLI запуска.
 // Новый Server обязан получить Close; forwarded=true означает отсутствие нового UI.
+// У нового Server первоначальный request обрабатывает caller; Requests передаёт
+// только последующие запуски. nil ctx/неверные данные дают ErrRequest, отмена —
+// ошибку ctx, системный отказ или отсутствие ACK — ErrTransport.
 // Ошибка не разрешает fallback ко второму экземпляру с тем же профилем.
 func Start(ctx context.Context, profile string, request Request) (*Server, bool, error) {
 	if ctx == nil {
