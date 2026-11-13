@@ -148,11 +148,18 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
         }
         if (request.kind == UE_CMD_GLOBAL_ACTIONS || request.kind == UE_CMD_OPEN_DIALOG ||
             request.kind == UE_CMD_NOTICE || request.kind == UE_CMD_OPEN_PATH_DONE ||
-            request.kind == UE_CMD_CANCEL_OPEN) {
+            request.kind == UE_CMD_CANCEL_OPEN || request.kind == UE_CMD_ACTIVATE_WINDOW) {
             if (request.view_handle || request.document_id || request.expected_revision ||
                 request.window_generation || request.arg1 || !record->shell)
                 return UE_INVALID;
             auto *window = static_cast<uniedit::MainWindow *>(record->shell.data());
+            if (request.kind == UE_CMD_ACTIVATE_WINDOW) {
+                if (request.arg0 || !payload.isEmpty()) return UE_INVALID;
+                if (window->isMinimized()) window->showNormal();
+                window->raise();
+                window->activateWindow();
+                return UE_OK;
+            }
             if (request.kind == UE_CMD_CANCEL_OPEN)
                 return request.arg0 ? UE_INVALID : window->cancelOpen();
             if (request.kind == UE_CMD_OPEN_PATH_DONE)
@@ -525,7 +532,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
         if (request->major != UE_ABI_MAJOR)
             return UE_ABI_MISMATCH;
         if (!request->request_id || request->kind < UE_CMD_BARRIER ||
-            request->kind > UE_CMD_ZOOM)
+            request->kind > UE_CMD_ACTIVATE_WINDOW)
             return UE_INVALID;
         if (request->kind == UE_CMD_BARRIER && (request->flags || request->view_handle))
             return UE_INVALID;

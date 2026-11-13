@@ -1,5 +1,5 @@
 // Package qt ограничивает unsafe/C ABI адаптером; QWidget pointers здесь нет.
-// ABI 1.21 добавляет Lua/Base64 действия и отдельную панель выбора Lua-файла.
+// ABI 1.22 добавляет активацию окна при повторном запуске из Windows Shell.
 package qt
 
 /*
@@ -24,6 +24,8 @@ type Handle uint64
 type Status uint32
 
 const (
+	// ActivateWindowCommand поднимает существующее окно без изменения документов.
+	ActivateWindowCommand = C.UE_CMD_ACTIVATE_WINDOW
 	// OK — синхронный ABI вызов принят; результат queued команды подтверждается отдельным ACK.
 	OK Status = C.UE_OK
 	// Invalid — неверные параметры/схема без разрешения публиковать частичный результат.

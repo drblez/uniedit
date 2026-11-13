@@ -809,3 +809,13 @@ Registry по-прежнему выбирает проверенные immutable
 собственную память `uniedit-lua-dialog`, Enter=Выполнить, F3/F12/Esc=отмена.
 Старые ID JSON/XML остаются прежними; Go исполняет встроенный `.lua` через новый
 runtime и API ядра. Формат сеанса/профиля и IPC worker 1.5 не меняются.
+
+
+## ABI 1.22: активация окна
+
+`UE_CMD_ACTIVATE_WINDOW=73` — global command с нулевыми binding, flags, args
+и без payload. Восстанавливает минимизированное главное окно, затем raise/activate;
+не меняет документ, порядок вкладок, ввод или сеанс. ACK имеет обычные RequestID
+и status. Go вызывает команду после приёма Windows Shell launch request; право
+foreground передаётся владельцу pipe через AllowSetForegroundWindow. Остальные
+ID/layout сохраняются. Windows launch transport не является worker file I/O.

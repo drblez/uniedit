@@ -82,7 +82,7 @@ class ReleaseGateTests(unittest.TestCase):
             file.write_bytes(b"explicit installer unit fixture")
             digest = hashlib.sha256(file.read_bytes()).hexdigest()
             file.with_suffix(".exe.sha256").write_text(digest + "  " + file.name + "\n")
-            (root / "installer.json").write_text(json.dumps({"status": "PASS", "scope": "windows-installer", "install_uninstall": "PASS", "installed_input": "PASS",
+            (root / "installer.json").write_text(json.dumps({"status": "PASS", "scope": "windows-installer", "install_uninstall": "PASS", "installed_input": "PASS", "installed_open": "PASS",
                 "version": version, "installer": file.name, "commit": "abc", "sha256": digest}))
             published = {"draft": False, "assets": [{"name": file.name, "digest": "sha256:other"}]}
             with patch.object(sys, "argv", ["publish", "--repo", "owner/repo", "--tag", "v" + version, "--directory", str(root)]), \

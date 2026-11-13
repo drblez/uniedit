@@ -18,6 +18,7 @@ import urllib.request
 import build as builder
 from windows_runtime import check_runtime
 from windows_typing import check_typing
+from windows_open import check_open
 
 # Конфигурация установщика и pinned compiler находятся в checkout.
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +91,8 @@ def _smoke(installer: Path, build: Path, output: Path, version: str) -> None:
                 raise ValueError("Установленный runtime не прошёл проверку")
             if not check_typing(target, reports / "installed-typing"):
                 raise ValueError("Ввод установленного приложения не прошёл проверку")
+            if not check_open(target, reports / "installed-open"):
+                raise ValueError("Открытие из Windows Shell установленного приложения не прошло проверку")
         finally:
             uninstaller = target / "unins000.exe"
             if uninstaller.exists():
@@ -140,6 +143,9 @@ def main() -> int:
         checksum = builder.digest(installer)
         installer.with_suffix(".exe.sha256").write_text(checksum + "  " + installer.name + "\n", encoding="utf-8")
         notes = (f"UniEdit {args.version} — предварительный выпуск для Windows x64.\n\n"
+                 "Открытие из Windows Shell передаёт файл уже работающему редактору; второй сеанс не создаётся.\n"
+                 "Читаемые файлы без права записи открываются только для чтения.\n"
+                 "Проверены cold/warm ShellExecuteEx, Unicode/пробелы, dirty вкладка и ReadOnly-ввод.\n\n"
                  "Исправлены задержка набора, потеря быстрых IME commit и пересоздание текстового окна.\n"
                  "Символы показываются до дискового ACK; Save и Undo сохраняют порядок ввода.\n\n"
                  "Установка для текущего пользователя, оба exe, Qt/MinGW runtime, ярлыки и удаление.\n"
@@ -152,7 +158,7 @@ def main() -> int:
                  f"SHA-256: `{checksum}`\n")
         (output / "RELEASE-NOTES.md").write_text(notes, encoding="utf-8")
         report.update(status="PASS", installer=installer.name, sha256=checksum,
-                      iscc_sha256=builder.digest(compiler), signature="NOT_CONFIGURED", install_uninstall="PASS", installed_input="PASS",
+                      iscc_sha256=builder.digest(compiler), signature="NOT_CONFIGURED", install_uninstall="PASS", installed_input="PASS", installed_open="PASS",
                       commit=os.environ.get("GITHUB_SHA", ""))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         report["reason"] = str(exc)

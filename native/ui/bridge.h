@@ -15,7 +15,7 @@ extern "C" {
  * порцию 256 КиБ, UE_QUEUE_CAPACITY — pending+непрочитанные события четырьмя. */
 enum {
     UE_ABI_MAJOR = 1,
-    UE_ABI_MINOR = 21,
+    UE_ABI_MINOR = 22,
     /** SetSelection: явно раскрыть исходные строки выбранного диапазона. */
     UE_SELECTION_REVEAL = 1,
     UE_MAX_PAYLOAD_BYTES = 256 * 1024, /**< максимум одного owned C++ payload, 256 КиБ, не размер документа. */
@@ -102,6 +102,7 @@ typedef enum ue_command_kind {
     UE_CMD_STRUCTURE_CLEAR = 70, /**< Clear Qt tree cache before Go admission release. */
     UE_CMD_WRAP = 71, /**< Перенос вкладки: arg0=0/1, остальные args/payload пусты. */
     UE_CMD_ZOOM = 72, /**< Масштаб Scintilla: arg0=zoom+100 (0..200), остальные args/payload пусты. */
+    UE_CMD_ACTIVATE_WINDOW = 73, /**< Поднять существующее окно; binding, flags, args и payload пусты. */
     UE_CMD_RESULT_CONTEXT = 68, /**< Bounded JSON context preview, checked set identity. */
     UE_CMD_PROFILE = 67, /**< UI settings, arg0=validate/apply/snapshot; snapshot arg1=tab offset. */
     UE_CMD_LINE_CLEAR = 66, /**< Очистить session marks после drain. */

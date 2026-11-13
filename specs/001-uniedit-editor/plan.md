@@ -596,3 +596,24 @@ ResetTimeSlice: сбрасывает elapsed time, не memory/CPU/compliance/st
 UNIEDIT-PATCH.md фиксирует checksum, исходный commit и проверку. noquotas build
 отклоняется runtime. Альтернатива с постоянным Millis ограничивала бы и медленное
 I/O; смена VM на каждом editor.read теряла бы пользовательское состояние.
+
+
+## Исправление Windows Shell / ReadOnly (2026-11-13)
+
+`internal/launch` отвечает только за передачу Startup-запросов. На Windows
+локальный named pipe с DACL текущего SID и FILE_FLAG_FIRST_PIPE_INSTANCE выбирает
+одного получателя на профиль до открытия registry. Запросы содержат абсолютные
+Unicode-пути и флаги ReadOnly/Browse, максимум 256 КиБ. У сервера одна goroutine,
+один overlapped pipe, ограниченные ожидания запроса/ответа и канал с backpressure.
+Close отменяет I/O и ждёт физического завершения; нет записи пользовательского
+файла, shell-команд, сети, автоповтора после неопределённого ACK или новой зависимости.
+Unix bootstrap остаётся прежним. Go desktop принимает запросы последовательно,
+активирует окно через ABI и использует обычный open/identity/ReadOnly pipeline.
+
+Windows user-source traversal запрашивает только metadata/synchronize directory
+access, а private profile сохраняет прежний FILE_GENERIC_READ и проверку DACL.
+Файловая read/write-проба остаётся в controlled worker и не пишет файл. Проверки:
+пакетный pipe-протокол/ошибки/Close/race, Windows attr/DACL/traverse, Qt handoff,
+реальный установленный exe через ShellExecuteEx и Windows CI. Формат сеанса не
+меняется; откат не требует миграции. Документация — GoDoc, C++ Doxygen и Python
+docstrings; подробные контракты публичных API и комментарии тонких мест обязательны.

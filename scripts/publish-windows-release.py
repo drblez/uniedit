@@ -82,7 +82,7 @@ def main() -> int:
         report = json.loads((directory / "installer.json").read_text(encoding="utf-8"))
         expected_name = "UniEdit-" + version + "-windows-amd64-setup.exe"
         if (report.get("status") != "PASS" or report.get("scope") != "windows-installer"
-                or report.get("install_uninstall") != "PASS" or report.get("installed_input") != "PASS" or report.get("version") != version
+                or report.get("install_uninstall") != "PASS" or report.get("installed_input") != "PASS" or report.get("installed_open") != "PASS" or report.get("version") != version
                 or report.get("installer") != expected_name or report.get("commit") != commit):
             raise ValueError("Installer не прошёл gate указанной версии")
         installer = directory / expected_name

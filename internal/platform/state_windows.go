@@ -42,6 +42,12 @@ func (file *nativeFile) close(ctx context.Context, gate IOGate) error {
 
 // openNative резервирует файловый permit и открывает дочерний объект без следования ссылкам; partial owner сохраняется.
 func openNative(ctx context.Context, gate IOGate, parent windows.Handle, path string, directory bool, mode OpenMode, sd *windows.SECURITY_DESCRIPTOR) (*nativeFile, error) {
+	return openNativeAccess(ctx, gate, parent, path, directory, mode, sd, windows.FILE_GENERIC_READ)
+}
+
+// openNativeAccess задаёт требуемый read access явно. Известный путь к исходнику
+// требует metadata родителей, но не их перечисления или чтения DACL.
+func openNativeAccess(ctx context.Context, gate IOGate, parent windows.Handle, path string, directory bool, mode OpenMode, sd *windows.SECURITY_DESCRIPTOR, readAccess uint32) (*nativeFile, error) {
 	name, err := windows.NewNTUnicodeString(path)
 	if err != nil {
 		return nil, ErrInvalid
@@ -52,7 +58,7 @@ func openNative(ctx context.Context, gate IOGate, parent windows.Handle, path st
 	}
 	file := &nativeFile{handle: windows.InvalidHandle, token: token}
 	oa := windows.OBJECT_ATTRIBUTES{Length: uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})), RootDirectory: parent, ObjectName: name, Attributes: windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE, SecurityDescriptor: sd}
-	access := uint32(windows.FILE_GENERIC_READ)
+	access := readAccess
 	if mode == cacheDeleteMode {
 		access |= windows.DELETE
 	}
@@ -166,6 +172,12 @@ func OpenExistingStateRoot(ctx context.Context, gate IOGate, absolute string) (*
 // весь путь для ReplaceFileW/MoveFileEx. Удержание каждого предка расходовало бы
 // по кредиту из 16 файловых дескрипторов worker на уровень вложенности.
 func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, protected bool) (*StateDir, error) {
+	return openDirectoryTree(ctx, gate, absolute, create, protected, windows.FILE_GENERIC_READ)
+}
+
+// openDirectoryTree обходит закреплённые каталоги с явным readAccess. Private
+// State всегда использует FILE_GENERIC_READ; source не запрашивает FILE_LIST_DIRECTORY.
+func openDirectoryTree(ctx context.Context, gate IOGate, absolute string, create, protected bool, readAccess uint32) (*StateDir, error) {
 	if ctx == nil || gate == nil {
 		return nil, ErrInvalid
 	}
@@ -178,7 +190,7 @@ func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, pr
 		return nil, ErrInvalid
 	}
 	dir := &StateDir{gate: gate}
-	parent, err := openNative(ctx, gate, 0, `\??\`+volume+`\`, true, ReadOnly, nil)
+	parent, err := openNativeAccess(ctx, gate, 0, `\??\`+volume+`\`, true, ReadOnly, nil, readAccess)
 	if parent != nil {
 		dir.current = parent
 		dir.owned = append(dir.owned, parent)
@@ -206,7 +218,7 @@ func openStateRoot(ctx context.Context, gate IOGate, absolute string, create, pr
 		parts = strings.Split(strings.TrimPrefix(path, volume+`\`), `\`)
 	}
 	for i, part := range parts {
-		child, openError := openNative(ctx, gate, parent.handle, part, true, ReadOnly, nil)
+		child, openError := openNativeAccess(ctx, gate, parent.handle, part, true, ReadOnly, nil, readAccess)
 		if ntNotFound(openError) && child == nil && create {
 			child, openError = openNative(ctx, gate, parent.handle, part, true, CreateNew, sd)
 		}

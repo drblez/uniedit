@@ -789,6 +789,10 @@ func (o *desktopOwner) actionAndInput(ctx context.Context, job desktopJob) (even
 
 // action выполняет действия целого root, а native служит только проекцией.
 func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event DesktopEvent, failure error) {
+	if job.action == desktopActivate {
+		_, err := o.client.Call(ctx, qt.Request{Kind: qt.ActivateWindowCommand}, nil)
+		return DesktopEvent{Kind: "ActivatedWindow"}, err
+	}
 	if job.action == desktopPanelState {
 		return DesktopEvent{Kind: "PanelState"}, o.savePanelState(ctx, job.panelState)
 	}

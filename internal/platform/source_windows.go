@@ -74,7 +74,9 @@ func OpenLocalSource(ctx context.Context, gate IOGate, absolute string) (*LocalF
 	if strings.Contains(strings.TrimPrefix(path, volume), ":") {
 		return nil, source.ErrInvalidPath
 	}
-	parent, err := openStateRoot(ctx, gate, filepath.Dir(path), false, false)
+	// Открытие известного файла не требует разрешения просматривать список
+	// файлов каталога. Служебный State использует отдельный строгий профиль.
+	parent, err := openDirectoryTree(ctx, gate, filepath.Dir(path), false, false, windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE)
 	if parent == nil {
 		return nil, err
 	}

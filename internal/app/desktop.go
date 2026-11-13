@@ -13,6 +13,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/command"
 	"git.drblez.ru/drblez/uniedit/internal/document"
 	"git.drblez.ru/drblez/uniedit/internal/highlight"
+	"git.drblez.ru/drblez/uniedit/internal/launch"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
 	"git.drblez.ru/drblez/uniedit/internal/scripting"
 	"git.drblez.ru/drblez/uniedit/internal/search"
@@ -28,6 +29,9 @@ import (
 type DesktopOptions struct {
 	// Startup задаёт CLI пути и право readonly.
 	Startup StartupOptions
+	// LaunchRequests принимает запросы Windows bootstrap с backpressure;
+	// nil сохраняет обычный запуск. Desktop владеет не более чем одним batch.
+	LaunchRequests <-chan launch.Request
 	// BasePath — абсолютная база относительных имён; WorkerExecutable — абсолютный helper.
 	BasePath, WorkerExecutable string
 	// StatePath задаёт изолированное служебное хранилище; пустое значение выбирает каталог ОС.
@@ -983,11 +987,31 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	var pendingBudget *uint64
 	// pendingPanels — последнее не записанное в профиль состояние панелей.
 	var pendingPanels []byte
+	// Один batch внешнего запуска хранится до dispatch последнего пути.
+	// Пока он занят, unbuffered transport ждёт вместо роста очереди/RAM.
+	launchRequests := options.LaunchRequests
+	var external *launch.Request
+	var externalIndex int
+	activateRequested := false
 	controlRequests := map[uint64]uint32{}
 	lastProtection := time.Now()
 	for {
 		dispatchTick := false
+		incoming := launchRequests
+		if external != nil || closing {
+			incoming = nil
+		}
 		select {
+		case request, ok := <-incoming:
+			if !ok {
+				launchRequests = nil
+				continue
+			}
+			activateRequested = true
+			if len(request.Paths) != 0 {
+				external = &request
+				externalIndex = 0
+			}
 		case progress := <-owner.progress:
 			observe(progress)
 		case styled := <-owner.styleResults:
@@ -1503,6 +1527,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			case len(controls) > 0:
 				job = controls[0]
 				controls = controls[1:]
+			case activateRequested:
+				job.action = desktopActivate
+				activateRequested = false
 			case pending != nil:
 				job = *pending
 				pending = nil
@@ -1510,6 +1537,14 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				job.path = options.Startup.Paths[initial]
 				job.browseOnly = options.Startup.Browse
 				initial++
+			case external != nil:
+				job.path = external.Paths[externalIndex]
+				job.browseOnly = external.Browse
+				job.readOnlyOnOpen = external.ReadOnly
+				externalIndex++
+				if externalIndex == len(external.Paths) {
+					external = nil
+				}
 			case owner.indexActive.Load() && owner.searchActive.Load() == 0:
 				job.action = desktopIndexTick
 			default:
