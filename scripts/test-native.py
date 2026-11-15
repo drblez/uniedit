@@ -28,6 +28,7 @@ def main() -> int:
     parser.add_argument("--suite", default="all")
     parser.add_argument("--sanitizer", choices=["none", "address", "undefined"], default="none")
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--qt-prefix", type=Path, help="Установленный Qt для проверки сборки разработки на macOS")
     args = parser.parse_args()
     if args.suite != "all" and not re.fullmatch(r"[a-z][a-z0-9_]*", args.suite):
         parser.error("Некорректное имя набора тестов")
@@ -37,7 +38,7 @@ def main() -> int:
     report = {"schema": 1, "suite": args.suite, "sanitizer": args.sanitizer,
               "headless": args.headless, "native_input_validated": False, "tests": []}
     try:
-        sdk = build_tool.validate_sdk(ROOT)
+        sdk = build_tool.macos_sdk(args.qt_prefix) if args.qt_prefix else build_tool.validate_sdk(ROOT)
         candidates = sorted((ROOT / "native/tests").glob("*_test.cpp"))
         sources = candidates if args.suite == "all" else [p for p in candidates if p.stem == args.suite + "_test"]
         if not sources:
@@ -48,6 +49,8 @@ def main() -> int:
             key = "PATH" if os.name == "nt" else "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
             directory = patched / ("bin" if os.name == "nt" else "lib")
             environment[key] = str(directory) + os.pathsep + environment.get(key, "")
+            if "frameworks" in sdk:
+                environment["DYLD_FRAMEWORK_PATH"] = sdk["frameworks"] + os.pathsep + environment.get("DYLD_FRAMEWORK_PATH", "")
             if args.headless:
                 environment["QT_QPA_PLATFORM"] = "offscreen"
                 environment["QT_QPA_PLATFORMTHEME"] = "generic"

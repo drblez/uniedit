@@ -208,6 +208,9 @@ def main() -> int:
         Код 0 при успехе либо 1 при отказе с явной причиной."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", action="store_true", help="Разрешить сетевую загрузку недостающих архивов")
+    parser.add_argument("--components", nargs="+", choices=["scintilla", "lexilla", "qtbase", "qt5compat"],
+                        default=["scintilla", "lexilla", "qtbase", "qt5compat"],
+                        help="Подготовить только указанные компоненты")
     args = parser.parse_args()
     try:
         manifest = json.loads((ROOT / "third_party/manifest.json").read_text(encoding="utf-8"))
@@ -217,9 +220,12 @@ def main() -> int:
         expected_names = {"scintilla", "lexilla", "qtbase", "qt5compat", "qt5compat-security-patch"}
         if set(components) != expected_names:
             raise ValueError("Состав зависимостей не соответствует плану")
-        sources = {key: archive(value, args.download) for key, value in components.items()}
+        requested = list(args.components)
+        if "qt5compat" in requested:
+            requested.append("qt5compat-security-patch")
+        sources = {key: archive(components[key], args.download) for key in requested}
         records = json.loads(LOCK.read_text(encoding="utf-8")) if LOCK.exists() else {}
-        for key in ["scintilla", "lexilla", "qtbase", "qt5compat"]:
+        for key in args.components:
             destination = ROOT / ("third_party/" + key if key in {"scintilla", "lexilla"} else "build/deps/sources/" + key)
             patch = components["qt5compat-security-patch"] if key == "qt5compat" else None
             records[key] = prepare(components[key], sources[key], destination, records, patch)
@@ -229,7 +235,7 @@ def main() -> int:
             temporary.write_text(json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             temporary.replace(LOCK)
             print(f"Проверен и подготовлен {key} {components[key]['version']}", flush=True)
-        if sys.platform == "linux" and os.uname().machine == "x86_64":
+        if "qt5compat" in args.components and sys.platform == "linux" and os.uname().machine == "x86_64":
             tool = next(c for c in manifest["build_tools"] if c["name"] == "cmake")
             source = archive(tool, args.download)
             records["cmake"] = prepare(tool, source, ROOT / "build/tools" / tool["source_prefix"], records, None)

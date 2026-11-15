@@ -99,6 +99,20 @@ def validate_sdk(root: Path) -> dict:
     return sdk
 
 
+def macos_sdk(prefix: Path) -> dict:
+    """Описывает установленный комплект Qt для сборки разработки на macOS."""
+    if sys.platform != "darwin":
+        raise ValueError("--qt-prefix предназначен для установленного Qt на macOS")
+    prefix = prefix.resolve()
+    qmake = prefix / "bin/qmake"
+    version = run([str(qmake), "-query", "QT_VERSION"], capture=True)
+    if not version.startswith("6.") or tuple(map(int, version.split("."))) < (6, 7, 0):
+        raise ValueError("Для этой сборки нужен Qt 6.7 или новее в пределах Qt 6")
+    frameworks = run([str(qmake), "-query", "QT_INSTALL_LIBS"], capture=True)
+    return {"qt_version": version, "core5compat_prefix": str(prefix),
+            "frameworks": frameworks, "qmake": {"path": str(qmake)}}
+
+
 def validate_kit(spec: str, cc_target: str, cxx_target: str, version: str, system: str,
                  windows_gcc_version: str = "13.1.0") -> None:
     """Проверяет единый ABI компиляторов и Qt.
@@ -151,7 +165,7 @@ def shell_environment(values: dict[str, str], kind: str) -> str:
     Returns:
         Текст команд с корректным quoting и сохранением прежних search paths."""
     lines = ["# Окружение только текущего процесса; системные настройки не меняются."]
-    prepend = {"PATH", "PKG_CONFIG_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"}
+    prepend = {"PATH", "PKG_CONFIG_PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH"}
     for key, value in values.items():
         if kind == "sh":
             suffix = f':"${{{key}:-}}"' if key in prepend else ""
@@ -201,6 +215,17 @@ def pkg_config_files(output: Path, sdk: dict) -> None:
            + f"Cflags: -I{pc_quote(ROOT / 'native/lex')}\n")
     (directory / "uniedit-ui.pc").write_text(ui, encoding="utf-8")
     (directory / "uniedit-lex.pc").write_text(lex, encoding="utf-8")
+    if "frameworks" in sdk:
+        frameworks = Path(sdk["frameworks"])
+        for module, requires in [("Core", ""), ("Gui", "Qt6Core"), ("Widgets", "Qt6Gui"),
+                                 ("Core5Compat", "Qt6Core"), ("Test", "Qt6Core")]:
+            framework = "Qt" + module
+            headers = frameworks / (framework + ".framework/Headers")
+            text = (f"Name: Qt6 {module}\nDescription: Модуль Qt {module}\n"
+                    f"Version: {sdk['qt_version']}\nRequires: {requires}\n"
+                    f"Libs: -F{pc_quote(frameworks)} -framework {framework}\n"
+                    f"Cflags: -F{pc_quote(frameworks)} -I{pc_quote(headers)} -DQT_{module.upper()}_LIB\n")
+            (directory / ("Qt6" + module + ".pc")).write_text(text, encoding="utf-8")
 
 
 def build_cpp_archive(sources: list[Path], includes: list[Path], target: Path, cxx: str, ar: str, jobs: int, mode: str) -> None:
@@ -275,6 +300,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=ROOT / "build")
     parser.add_argument("--emit-env", choices=["sh", "powershell"], default="powershell" if os.name == "nt" else "sh")
     parser.add_argument("--native-only", action="store_true")
+    parser.add_argument("--qt-prefix", type=Path, help="Установленный Qt для сборки разработки на macOS")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--version", default=(ROOT / "VERSION").read_text(encoding="utf-8").strip())
     args = parser.parse_args()
@@ -288,11 +314,15 @@ def main() -> int:
         output.mkdir(parents=True, exist_ok=True)
         for name in ["lib", "bin", "reports"]:
             (output / name).mkdir(exist_ok=True)
-        sdk = validate_sdk(ROOT)
+        if args.qt_prefix:
+            sdk = macos_sdk(args.qt_prefix)
+            version = sdk["qt_version"]
+        else:
+            sdk = validate_sdk(ROOT)
+            version = run([str(sdk_path(ROOT, sdk["qmake"]["path"])), "-query", "QT_VERSION"], capture=True)
+            if version != sdk["qt_version"]:
+                raise ValueError("qmake сообщает другую версию Qt")
         qmake = sdk_path(ROOT, sdk["qmake"]["path"])
-        version = run([str(qmake), "-query", "QT_VERSION"], capture=True)
-        if version != sdk["qt_version"]:
-            raise ValueError("qmake сообщает другую версию Qt")
         cxx = shutil.which("clang++" if sys.platform == "darwin" else "g++")
         cc = shutil.which("clang" if sys.platform == "darwin" else "gcc")
         ar = shutil.which("ar")
@@ -306,7 +336,7 @@ def main() -> int:
         go = shutil.which("go")
         if not go:
             raise ValueError("Не найден Go")
-        values = {"GOTOOLCHAIN": "go1.27.3", "GOPATH": str(ROOT / "build/cache/gopath"),
+        values = {"GOTOOLCHAIN": "go1.27.3", "GO111MODULE": "on", "GOPATH": str(ROOT / "build/cache/gopath"),
                   "GOMODCACHE": str(ROOT / "build/cache/gomod"), "GOCACHE": str(ROOT / "build/cache/gobuild"),
                   "STATICCHECK_CACHE": str(ROOT / "build/cache/staticcheck"),
                   "CGO_ENABLED": "1", "CC": cc, "CXX": cxx,
@@ -316,13 +346,19 @@ def main() -> int:
             values["PATH"] = os.pathsep.join([str(patched / "bin"), str(Path(sdk["base_prefix"]) / "bin"), str(Path(cc).parent)])
         else:
             values["DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"] = str(patched / "lib")
+        if "frameworks" in sdk:
+            values["DYLD_FRAMEWORK_PATH"] = sdk["frameworks"]
+            values["PATH"] = str(Path(go).parent)
         environment = os.environ.copy()
         for key, value in values.items():
             environment[key] = value + (os.pathsep + environment[key] if (key == "PATH" or key.endswith("_PATH")) and environment.get(key) else "")
         go_version = run([go, "version"], env=environment, capture=True)
         if not go_version.startswith("go version go1.27.3 "):
             raise ValueError("Нужен официальный Go 1.27.3 без локального суффикса")
-        run([sys.executable, str(ROOT / "scripts/prepare-deps.py")])
+        prepare = [sys.executable, str(ROOT / "scripts/prepare-deps.py")]
+        if args.qt_prefix:
+            prepare += ["--components", "scintilla", "lexilla"]
+        run(prepare)
         if not args.native_only and any(not (ROOT / "cmd" / name / "main.go").is_file() for name in ["uniedit", "uniedit-worker"]):
             raise ValueError("Исходники обоих приложений ещё не реализованы; --native-only проверяет имеющиеся native-компоненты")
         scintilla = ROOT / "third_party/scintilla"
@@ -368,6 +404,7 @@ def main() -> int:
                 shutil.copy2(sdk_path(ROOT, compat["path"]), output / "bin/Qt6Core5Compat.dll")
         report = {"schema": 1, "status": "PASS", "scope": "native-components" if args.native_only else "application-build",
                   "version": args.version,
+                  "qt_source": "installed" if args.qt_prefix else "verified-sdk",
                   "go": go_version, "qt": version, "compiler": run([cxx, "--version"], capture=True).splitlines()[0],
                   "target": cxx_target, "manifest_sha256": digest(ROOT / "third_party/manifest.json"),
                   "artifacts": {p.name: digest(p) for p in sorted((output / "lib").glob("*.a"))}}

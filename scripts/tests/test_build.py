@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 import platform
+import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -133,6 +135,35 @@ class EnvironmentTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", '. "$1"; printf %s "$PKG_CONFIG_PATH"', "test", str(script)],
                                     env={"PKG_CONFIG_PATH": "/existing"}, capture_output=True, text=True, check=True, timeout=5)
             self.assertEqual(result.stdout, "/new path:/existing")
+
+    def test_macos_frameworks_preserve_existing_search_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            script = Path(temp) / "env.sh"
+            script.write_text(build.shell_environment({"DYLD_FRAMEWORK_PATH": "/new Qt"}, "sh"))
+            result = subprocess.run(["bash", "-c", 'export DYLD_FRAMEWORK_PATH=/existing\n. "$1"\nprintf %s "$DYLD_FRAMEWORK_PATH"', "test", str(script)],
+                                    capture_output=True,
+                                    text=True, check=True, timeout=5)
+            self.assertEqual(result.stdout, "/new Qt:/existing")
+
+
+class MacOSFrameworkTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pkg-config"), "Нужен pkg-config")
+    def test_framework_flags_keep_paths_with_spaces(self):
+        with tempfile.TemporaryDirectory(prefix="uniedit Qt ") as temp:
+            output = Path(temp)
+            frameworks = output / "Qt libraries"
+            sdk = {"core5compat_prefix": str(output / "Qt"), "qt_version": "6.7.3",
+                   "frameworks": str(frameworks)}
+            build.pkg_config_files(output, sdk)
+            result = subprocess.run(["pkg-config", "--cflags", "--libs", "Qt6Widgets", "Qt6Core5Compat", "Qt6Test"],
+                                    env={**build.os.environ, "PKG_CONFIG_LIBDIR": str(output / "pkgconfig"),
+                                         "PKG_CONFIG_PATH": str(output / "pkgconfig")},
+                                    capture_output=True, text=True, check=True, timeout=5)
+            flags = shlex.split(result.stdout)
+            self.assertIn("-F" + str(frameworks), flags)
+            self.assertIn("-I" + str(frameworks / "QtWidgets.framework/Headers"), flags)
+            self.assertIn("QtCore5Compat", flags)
+            self.assertIn("QtTest", flags)
 
 
 if __name__ == "__main__":

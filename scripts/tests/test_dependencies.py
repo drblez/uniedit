@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -75,6 +76,34 @@ class DependencyHashTests(unittest.TestCase):
                 diff.write_bytes(b"modified\n")
                 with self.assertRaisesRegex(ValueError, "Изменено локальное исправление"):
                     DEPENDENCIES.prepare(component, archive, destination, {"fixture": record}, None)
+
+    def test_native_components_do_not_require_qt_archives(self):
+        """Подготовка Scintilla и Lexilla работает без архивов Qt и CMake."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cache = root / "downloads"
+            cache.mkdir()
+            components = []
+            for name, version in [("scintilla", "5.6.9"), ("lexilla", "5.5.5")]:
+                source = root / name
+                source.mkdir()
+                (source / "version.txt").write_text(version.replace(".", ""))
+                archive = cache / (name + ".tgz")
+                with tarfile.open(archive, "w:gz") as bundle:
+                    bundle.add(source, arcname=name)
+                components.append({"name": name, "version": version, "source_prefix": name,
+                                   "archive": {"filename": archive.name, "sha256": DEPENDENCIES.sha256(archive)}})
+            components += [{"name": name} for name in ["qtbase", "qt5compat", "qt5compat-security-patch"]]
+            (root / "third_party").mkdir()
+            (root / "third_party/manifest.json").write_text(json.dumps({"schema": 1, "components": components}))
+            lock = root / "build/deps/source-lock.json"
+            with patch.object(DEPENDENCIES, "ROOT", root), patch.object(DEPENDENCIES, "CACHE", cache), \
+                 patch.object(DEPENDENCIES, "LOCK", lock), \
+                 patch.object(DEPENDENCIES.sys, "argv", ["prepare-deps.py", "--components", "scintilla", "lexilla"]):
+                self.assertEqual(DEPENDENCIES.main(), 0)
+            self.assertEqual(set(json.loads(lock.read_text())), {"scintilla", "lexilla"})
+            self.assertEqual((root / "third_party/scintilla/version.txt").read_text(), "569")
+            self.assertFalse((root / "build/deps/sources/qtbase").exists())
 
 
 if __name__ == "__main__":

@@ -59,6 +59,7 @@ build/bin/uniedit --browse -- журнал.log
 `UNIEDIT_QT_SDK` выбирает отдельный inventory с теми же проверками хешей и patches.
 Локальный [Windows-комплект под Wine](docs/validation/windows-wine.md) запускается
 через `python3 scripts/wine.py`. Глобальные настройки Go не меняются.
+Для macOS с установленным Qt 6.7.3 есть [проверенная последовательность сборки](docs/build-macos.md).
 Для автоматической сборки и проверки на Windows настроен
 [GitHub Actions](docs/validation/github-actions.md); готовые `.exe` и DLL
 доступны в артефактах запуска.
