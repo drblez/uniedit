@@ -19,6 +19,13 @@
           "source_file": "qt/ScintillaEditBase/ScintillaEditBase.cpp",
           "original_source_sha256": "d756f205f5861540678bc77bc73b8b10168b91da6f65c96df2781a51e414ce8f",
           "reason": "Отложенные клавиши используют собственные модификаторы, а не состояние последующего Ctrl/Shift; не теряют текст и не превращают Backspace в Ctrl+Backspace."
+        },
+        {
+          "file": "third_party/patches/scintilla-eol-arrows.diff",
+          "sha256": "3f3d457aa94b5927bf6cae5e873d3959e9e36232f18d1189602d0547d7b3d180",
+          "source_file": "src/EditView.cxx",
+          "original_source_sha256": "fa7e065466b5194b3adcde30c68f312ea47724b6a63fdae563aad108bd27b5fa",
+          "reason": "Окончания строк с обозначениями ←, ↓ и ↵ рисуются линиями в одной символьной ячейке независимо от шрифта."
         }
       ]
     },

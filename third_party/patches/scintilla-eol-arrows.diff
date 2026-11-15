@@ -1,0 +1,66 @@
+--- a/src/EditView.cxx
++++ b/src/EditView.cxx
+@@ -81,6 +81,33 @@
+ 
+ namespace {
+ 
++bool IsEOLArrow(char ch, std::string_view text) noexcept {
++	return (ch == '\r' || ch == '\n') &&
++		(text == "←" || text == "↓" || text == "↵");
++}
++
++void DrawEOLArrow(Surface *surface, PRectangle rc, std::string_view text, ColourRGBA colour) {
++	const XYPOSITION left = std::round(rc.left) + 0.5;
++	const XYPOSITION right = std::round(rc.right) - 0.5;
++	const XYPOSITION top = std::round(rc.top + rc.Height() * 0.25) + 0.5;
++	const XYPOSITION bottom = std::round(rc.top + rc.Height() * 0.75) + 0.5;
++	const XYPOSITION head = std::max<XYPOSITION>(1, std::round((right - left) * 0.35));
++	const Stroke stroke(colour, 1.0);
++	if (text == "↓") {
++		const XYPOSITION middle = std::round((left + right) / 2) + 0.5;
++		surface->LineDraw(Point(middle, top), Point(middle, bottom), stroke);
++		const Point arrow[] = { Point(middle - head, bottom - head), Point(middle, bottom),
++			Point(middle + head, bottom - head) };
++		surface->PolyLine(arrow, std::size(arrow), stroke);
++		return;
++	}
++	const XYPOSITION middle = text == "↵" ? bottom : std::round((top + bottom) / 2) + 0.5;
++	const Point stem[] = { Point(right, text == "↵" ? top : middle), Point(right, middle), Point(left, middle) };
++	surface->PolyLine(stem, std::size(stem), stroke);
++	const Point arrow[] = { Point(left + head, middle - head), Point(left, middle), Point(left + head, middle + head) };
++	surface->PolyLine(arrow, std::size(arrow), stroke);
++}
++
+ int WidthStyledText(Surface *surface, const ViewStyle &vs, int styleOffset,
+ 	const char *text, const unsigned char *styles, size_t len) {
+ 	int width = 0;
+@@ -321,6 +348,8 @@
+ 	for (char ch = 0; ch < ' '; ch++) {
+ 		if (ch != '\t') {
+ 			const Representation *repr = model.reprs->GetRepresentation(std::string_view(&ch, 1));
++			if (IsEOLArrow(ch, repr->stringRep))
++				continue;
+ 			posCache->MeasureWidths(surface, vstyle, StyleControlChar, true, repr->stringRep,
+ 				repWidth.data(), callerMultiThreaded);
+ 			XWidth representationWidth = static_cast<XWidth>(repWidth[repr->stringRep.length() - 1]);
+@@ -398,7 +427,8 @@
+ 				// Tab is a special case of representation, taking a variable amount of space
+ 				// which will be filled in later.
+ 				if (ll->chars[ts.start] != '\t' || vstyle.tabDrawMode == TabDrawMode::ControlChar) {
+-					representationWidth = static_cast<XWidth>(vstyle.controlCharWidth);
++					representationWidth = static_cast<XWidth>(IsEOLArrow(ll->chars[ts.start], ts.representation->stringRep) ?
++						vstyle.aveCharWidth : vstyle.controlCharWidth);
+ 					if (representationWidth <= 0.0) {
+ 						// ts.representation->stringRep is UTF-8.
+ 						pCache->MeasureWidths(surface, vstyle, StyleControlChar, true, ts.representation->stringRep,
+@@ -1121,7 +1151,9 @@
+ 				surface->FillRectangleAligned(rcBlob, selectionBack);
+ 				blobText = textBack.MixedWith(selectionBack, selectionBack.GetAlphaComponent());
+ 			}
+-			if (FlagSet(appearance, RepresentationAppearance::Blob)) {
++			if (IsEOLArrow(rest.front(), ctrlChar)) {
++				DrawEOLArrow(surface, rcBlob, ctrlChar, selectionFore.value_or(textFore));
++			} else if (FlagSet(appearance, RepresentationAppearance::Blob)) {
+ 				DrawTextBlob(surface, vsDraw, rcBlob, ctrlChar, blobText, textFore, phasesDraw == PhasesDraw::One);
+ 			} else {
+ 				surface->DrawTextTransparentUTF8(rcBlob, vsDraw.styles[StyleControlChar].font.get(),

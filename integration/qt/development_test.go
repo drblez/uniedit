@@ -30,14 +30,14 @@ func answerDevelopment(t *testing.T, h *desktopHarness, settings string) {
 	t.Fatal("панель настроек не появилась")
 }
 
-func developmentState(t *testing.T, token uint64) [8]uint64 {
+func developmentState(t *testing.T, token uint64) [10]uint64 {
 	t.Helper()
 	if !sampleDevelopment(token) {
 		t.Fatal("не удалось запросить параметры текста")
 	}
 	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); {
 		if developmentField(0) == token {
-			var state [8]uint64
+			var state [10]uint64
 			for index := range state {
 				state[index] = developmentField(index)
 			}
@@ -46,7 +46,7 @@ func developmentState(t *testing.T, token uint64) [8]uint64 {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("нет параметров текста")
-	return [8]uint64{}
+	return [10]uint64{}
 }
 
 func TestDevelopmentSettingsPersistAndFit(t *testing.T) {
@@ -58,10 +58,13 @@ func TestDevelopmentSettingsPersistAndFit(t *testing.T) {
 	options := app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}}
 	h := startDesktop(t, options)
 	h.wait("Opened")
-	answerDevelopment(t, h, `{"size":17,"fit":false,"rows":30,"columns":100,"tab_width":8,"spaces":true,"auto_indent":true,"whitespace":true,"endings":true,"guides":true,"edge":100}`)
+	answerDevelopment(t, h, `{"size":17,"fit":false,"rows":30,"columns":100,"tab_width":8,"spaces":true,"auto_indent":true,"whitespace":true,"endings":true,"guides":true,"edge":100,"ui_size":14}`)
 	state := developmentState(t, 1)
 	if state[1] != 1700 || state[2] != 8 || state[3] != 0 || state[4] != 1 || state[5] != 1 {
 		t.Fatal("настройки не применены", state)
+	}
+	if state[8] != 1400 || state[9] != 1400 {
+		t.Fatal("размер интерфейса не применён", state)
 	}
 	h.stop()
 	h = startDesktop(t, options)
@@ -70,13 +73,19 @@ func TestDevelopmentSettingsPersistAndFit(t *testing.T) {
 	if state[1] != 1700 || state[2] != 8 || state[3] != 0 || state[4] != 1 || state[5] != 1 {
 		t.Fatal("настройки не восстановлены", state)
 	}
+	if state[8] != 1400 || state[9] != 1400 {
+		t.Fatal("размер интерфейса не восстановлен", state)
+	}
 	h.action(qt.CommandAction, "CommandVisibility")
 	sendCommand(t, "COLS ON")
 	h.wait("CommandExecuted")
 	if state = developmentState(t, 3); state[6] != 1 {
 		t.Fatal("шкала находится вне области вкладки", state)
 	}
-	answerDevelopment(t, h, `{"fit":true,"rows":30,"columns":100}`)
+	if !sampleWrap(4, 1200) {
+		t.Fatal("не удалось увеличить ширину окна")
+	}
+	answerDevelopment(t, h, `{"fit":true,"rows":30,"columns":100,"ui_match_text":true}`)
 	wide := developmentState(t, 4)
 	if !sampleWrap(5, 760) {
 		t.Fatal("не удалось изменить размер окна")
@@ -85,6 +94,9 @@ func TestDevelopmentSettingsPersistAndFit(t *testing.T) {
 	narrow := developmentState(t, 6)
 	if narrow[1] >= wide[1] || narrow[6] != 1 {
 		t.Fatal("размер шрифта не подстроился под окно", wide, narrow)
+	}
+	if narrow[8] != narrow[1] || narrow[9] != narrow[1] {
+		t.Fatal("интерфейс не следует размеру текста", narrow)
 	}
 }
 

@@ -82,7 +82,7 @@ std::function<QJsonObject()> displayControls(IspfPanel *box, const QJsonObject &
   size->setObjectName("profile-font-size");
   size->setRange(6, 72); size->setSuffix(QStringLiteral(" пт"));
   size->setValue(settings.value("size").toInt(initial.pointSize()));
-  auto *fit = box->flag(QStringLiteral("Подбирать размер по строкам и столбцам"), "profile-font-fit");
+  auto *fit = box->flag(QStringLiteral("Подбирать размер по числу столбцов"), "profile-font-fit");
   fit->setChecked(settings.value("fit").toBool());
   auto *rows = new QSpinBox(box), *columns = new QSpinBox(box);
   rows->setObjectName("profile-font-rows"); rows->setRange(5, 200);
@@ -118,8 +118,8 @@ std::function<QJsonObject()> displayControls(IspfPanel *box, const QJsonObject &
   QObject::connect(size, &QSpinBox::valueChanged, box, update);
   QObject::connect(fit, &QCheckBox::toggled, box, update);
   update();
-  auto *hint = new QLabel(QStringLiteral("Шрифт применяется ко всем вкладкам. При автоматическом подборе "
-                                         "размер зависит от области текста и меняется вместе с окном."), box);
+  auto *hint = new QLabel(QStringLiteral("Размер шрифта определяется шириной и числом столбцов. "
+      "Число строк — ориентир: при нехватке высоты используется прокрутка, шрифт не уменьшается."), box);
   hint->setWordWrap(true); hint->setProperty("ispf", QStringLiteral("text"));
   grid->addWidget(hint, 5, 0, 1, 2);
   box->body()->addLayout(grid, 5, 0, 1, 2);
@@ -170,6 +170,42 @@ std::function<QJsonObject()> editingControls(IspfPanel *box, const QJsonObject &
     for (int index = 0; index < fields.size(); ++index)
       values.insert(QString::fromLatin1(flags[index].first), fields[index]->isChecked());
     return values;
+  };
+}
+
+std::function<QJsonObject()> interfaceControls(IspfPanel *box, const QJsonObject &input) {
+  const auto settings = input.value("dialogs").toObject().value("$display").toObject();
+  const auto initial = terminalFont();
+  auto *grid = new QGridLayout;
+  auto *family = new QFontComboBox(box);
+  family->setObjectName("profile-interface-family");
+  family->setCurrentFont(QFont(settings.value("ui_family").toString(initial.family())));
+  auto *size = new QSpinBox(box);
+  size->setObjectName("profile-interface-size");
+  size->setRange(6, 72); size->setSuffix(QStringLiteral(" пт"));
+  size->setValue(settings.value("ui_size").toInt(initial.pointSize()));
+  const auto label = [box](const QString &text, QWidget *field) {
+    auto *value = new QLabel(text, box);
+    value->setProperty("ispf", QStringLiteral("prompt")); value->setBuddy(field);
+    field->setAccessibleName(text); return value;
+  };
+  grid->addWidget(label(QStringLiteral("Шрифт интерфейса"), family), 0, 0);
+  grid->addWidget(family, 0, 1);
+  grid->addWidget(label(QStringLiteral("Размер интерфейса"), size), 1, 0);
+  grid->addWidget(size, 1, 1, Qt::AlignLeft);
+  auto *match = box->flag(QStringLiteral("Размер интерфейса как у текста"), "profile-interface-match");
+  match->setChecked(settings.value("ui_match_text").toBool());
+  size->setEnabled(!match->isChecked());
+  QObject::connect(match, &QCheckBox::toggled, size, [size](bool checked) { size->setEnabled(!checked); });
+  grid->addWidget(match, 2, 0, 1, 2);
+  auto *hint = new QLabel(QStringLiteral("Настройка действует на диалоги, строку состояния и панели. "
+      "Меню Windows и Linux также используют этот шрифт. Размер текста берётся из текущей вкладки."), box);
+  hint->setWordWrap(true); hint->setProperty("ispf", QStringLiteral("text"));
+  grid->addWidget(hint, 3, 0, 1, 2);
+  box->body()->addLayout(grid, 7, 0, 1, 2);
+  return [=] {
+    return QJsonObject{{"ui_family", family->currentFont().family()}, {"ui_size", size->value()},
+                       {"ui_match_text", match->isChecked()}};
   };
 }
 } // namespace
@@ -374,7 +410,8 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
                    });
   const auto display = displayControls(box, input);
   const auto editing = editingControls(box, input);
-  body->setRowMinimumHeight(7, box->fontMetrics().height());
+  const auto interface = interfaceControls(box, input);
+  body->setRowMinimumHeight(8, box->fontMetrics().height());
   auto *note = new QLabel(
       QStringLiteral("Клавиши. Неизменённое поле сохраняет штатные клавиши; "
                      "очистка изменённого сочетания отключает его. Поле "
@@ -385,7 +422,7 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
   note->setTextFormat(Qt::PlainText);
   note->setProperty("ispf", QStringLiteral("text"));
   note->setWordWrap(true);
-  body->addWidget(note, 8, 0, 1, 2);
+  body->addWidget(note, 9, 0, 1, 2);
   // Только явно изменённые editors становятся overrides: пустой начальный
   // editor не отключает platform default. Пользователь может очистить уже
   // заданный key.
@@ -419,8 +456,8 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
                            key.toString(QKeySequence::PortableText);
                      });
   }
-  body->addLayout(grid, 9, 0, 1, 2);
-  body->setRowStretch(10, 1);
+  body->addLayout(grid, 10, 0, 1, 2);
+  body->setRowStretch(11, 1);
   box->key(Qt::Key_Return, QStringLiteral("Применить"), "key-enter",
            [box] { box->accept(); });
   box->key(Qt::Key_F4, QStringLiteral("Список"), "key-f4", {});
@@ -438,6 +475,9 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
     auto textSettings = display();
     const auto editSettings = editing();
     for (auto it = editSettings.begin(); it != editSettings.end(); ++it)
+      textSettings.insert(it.key(), it.value());
+    const auto interfaceSettings = interface();
+    for (auto it = interfaceSettings.begin(); it != interfaceSettings.end(); ++it)
       textSettings.insert(it.key(), it.value());
     memory.insert("$display", textSettings);
     QJsonObject p{{"schema", 2},

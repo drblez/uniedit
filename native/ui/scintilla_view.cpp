@@ -1084,6 +1084,7 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         // После этого QObject draft освобождает лишь свою reference новой Document.
         document.programmatic = true;
         editor->send(SCI_SETDOCPOINTER, 0, draft->send(SCI_GETDOCPOINTER));
+        configureEditorEndings(editor);
         editor->send(SCI_SETREADONLY, true);
         document.windowMap = document.staged;
         document.mode = document.stagedMode;

@@ -668,7 +668,11 @@ void MainWindow::refresh() {
             font.setPointSizeF(std::max(1.0, editor->send(SCI_STYLEGETSIZEFRACTIONAL,STYLE_DEFAULT) / 100.0 + editor->send(SCI_GETZOOM)));
         } else if (auto *browse = dynamic_cast<BigFileView *>(tab.widget.data())) {
             inset = browse->rulerInset(); scroll = uint64_t(browse->horizontalScrollBar()->value());
+            if (auto *editor = browse->wrappedEditor())
+                font.setPointSizeF(std::max(1.0, editor->send(SCI_STYLEGETSIZEFRACTIONAL, STYLE_DEFAULT) / 100.0 + editor->send(SCI_GETZOOM)));
         }
+        if (displaySettings_.value("ui_match_text").toBool() && QApplication::font().pointSizeF() != font.pointSizeF())
+            displayTimer_.start();
         ruler_->presentation(font,inset,scroll,tab.unknownColumns);
         const int height = tab.columns ? ruler_->height() : 0;
         // QTabWidget размещает страницы в QStackedWidget (qtabwidget.cpp,

@@ -9,12 +9,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSpinBox>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <atomic>
 
 namespace {
 std::atomic<bool> settingsAnswered{false};
-std::atomic<uint64_t> textState[8]{};
+std::atomic<uint64_t> textState[10]{};
 QWidget *shell() {
     for (auto *widget : QApplication::topLevelWidgets())
         if (widget->objectName() == "uniedit-main-window") return widget;
@@ -32,10 +33,13 @@ extern "C" int ue_probe_development_settings(const char *json) {
             if (!dialog->isVisible()) continue;
             const std::pair<const char *, const char *> numbers[] = {
                 {"size", "profile-font-size"}, {"rows", "profile-font-rows"},
-                {"columns", "profile-font-columns"}, {"tab_width", "profile-tab-width"}, {"edge", "profile-edge-column"}};
+                {"columns", "profile-font-columns"}, {"tab_width", "profile-tab-width"}, {"edge", "profile-edge-column"},
+                {"ui_size", "profile-interface-size"}};
             for (const auto &[key, name] : numbers)
                 if (settings.contains(key)) dialog->findChild<QSpinBox *>(name)->setValue(settings.value(key).toInt());
             dialog->findChild<QCheckBox *>("profile-font-fit")->setChecked(settings.value("fit").toBool());
+            if (settings.contains("ui_match_text"))
+                dialog->findChild<QCheckBox *>("profile-interface-match")->setChecked(settings.value("ui_match_text").toBool());
             const char *flags[] = {"whitespace", "endings", "guides", "spaces", "auto_indent", "match_braces", "scroll_past_end"};
             for (const auto *key : flags)
                 if (settings.contains(key)) dialog->findChild<QCheckBox *>(QStringLiteral("profile-%1").arg(key))->setChecked(settings.value(key).toBool());
@@ -70,6 +74,8 @@ extern "C" int ue_probe_development_state(uint64_t token) {
         const auto y = ruler->mapTo(window, QPoint(0, 0)).y() - editor->mapTo(window, QPoint(0, 0)).y();
         textState[6] = ruler->isVisible() && y < 0 && y + ruler->height() <= editor->viewport()->y();
         textState[7] = editor->property("uniedit-view").toULongLong();
+        textState[8] = qRound(QApplication::font().pointSizeF() * 100);
+        textState[9] = qRound(window->findChild<QStatusBar *>()->font().pointSizeF() * 100);
         textState[0] = token;
     }, Qt::QueuedConnection);
 }

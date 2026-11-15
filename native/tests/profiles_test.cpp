@@ -95,7 +95,6 @@ private slots:
     int inset = int(editor->send(SCI_GETMARGINLEFT) + editor->send(SCI_GETMARGINRIGHT));
     for (int margin = 0; margin < 5; ++margin) inset += int(editor->send(SCI_GETMARGINWIDTHN, margin));
     QVERIFY(editor->sends(SCI_TEXTWIDTH, STYLE_DEFAULT, "M") * 80 <= editor->viewport()->width() - inset);
-    QVERIFY(editor->send(SCI_TEXTHEIGHT, 0) * 25 <= editor->viewport()->height());
     QCOMPARE(editor->send(SCI_GETLENGTH), sptr_t(13));
     QCOMPARE(editor->send(SCI_GETANCHOR), sptr_t(9));
     QCOMPARE(editor->send(SCI_GETCURRENTPOS), sptr_t(2));

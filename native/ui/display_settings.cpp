@@ -5,10 +5,10 @@
 #include "ScintillaEditBase.h"
 #include <QFontMetricsF>
 #include <QAction>
+#include <QApplication>
 #include <QMenu>
 #include <QScrollBar>
 #include <QTabWidget>
-#include <cmath>
 
 namespace uniedit {
 namespace {
@@ -17,7 +17,7 @@ bool integer(const QJsonValue &value, int first, int last) {
            value.toInt() >= first && value.toInt() <= last;
 }
 
-QFont fittedFont(QAbstractScrollArea *area, QFont font, int rows, int columns) {
+QFont fittedFont(QAbstractScrollArea *area, QFont font, int columns) {
     auto *editor = qobject_cast<ScintillaEditBase *>(area);
     int inset = 0, zoom = 0;
     if (editor) {
@@ -28,17 +28,17 @@ QFont fittedFont(QAbstractScrollArea *area, QFont font, int rows, int columns) {
     } else {
         inset = static_cast<BigFileView *>(area)->rulerInset();
     }
-    const int width = area->viewport()->width() - inset;
-    const int height = area->viewport()->height();
+    int width = area->maximumViewportSize().width() - inset;
+    // maximumViewportSize не вычитает полосу ScrollBarAsNeeded: резервируем
+    // её ширину, чтобы появление полосы при уменьшении высоты не меняло шрифт.
+    if (area->verticalScrollBarPolicy() == Qt::ScrollBarAsNeeded)
+        width -= area->verticalScrollBar()->sizeHint().width();
     int low = 100, high = 9600;
     while (low < high) {
         const int middle = (low + high + 1) / 2;
         font.setPointSizeF(std::max(1.0, middle / 100.0 + zoom));
         const QFontMetricsF metrics(font, area->viewport());
-        // PlatQt.cpp: SurfaceImpl::Descent добавляет единицу к спуску шрифта.
-        const auto line = editor ? std::ceil(metrics.ascent()) + std::ceil(metrics.descent() + 1)
-                                 : QFontMetrics(font, area->viewport()).height();
-        if (metrics.horizontalAdvance(QLatin1Char('M')) * columns <= width && line * rows <= height)
+        if (metrics.horizontalAdvance(QLatin1Char('M')) * columns <= width)
             low = middle;
         else
             high = middle - 1;
@@ -84,11 +84,15 @@ bool MainWindow::validDisplaySettings(const QJsonValue &value) {
     if (!value.isObject()) return false;
     const auto settings = value.toObject();
     const auto family = settings.value("family");
-    const char *flags[] = {"whitespace", "endings", "guides", "spaces", "scroll_past_end", "auto_indent", "match_braces"};
+    const char *flags[] = {"whitespace", "endings", "guides", "spaces", "scroll_past_end", "auto_indent", "match_braces", "ui_match_text"};
     for (const auto *flag : flags)
         if (settings.contains(flag) && !settings.value(flag).isBool()) return false;
     if (settings.contains("tab_width") && !integer(settings.value("tab_width"), 1, 16)) return false;
     if (settings.contains("edge") && !integer(settings.value("edge"), 0, 500)) return false;
+    const auto interfaceFamily = settings.value("ui_family");
+    if (!interfaceFamily.isUndefined() && (!interfaceFamily.isString() ||
+        interfaceFamily.toString().isEmpty() || interfaceFamily.toString().size() > 256)) return false;
+    if (settings.contains("ui_size") && !integer(settings.value("ui_size"), 6, 72)) return false;
     return family.isString() &&
            !family.toString().isEmpty() && family.toString().size() <= 256 &&
            integer(settings.value("size"), 6, 72) && settings.value("fit").isBool() &&
@@ -109,8 +113,7 @@ void MainWindow::updateDisplayFonts() {
         QFont chosen = font;
         if (displaySettings_.value("fit").toBool()) {
             auto *measure = browse && browse->wrappedEditor() ? browse->wrappedEditor() : area;
-            chosen = fittedFont(measure, font, displaySettings_.value("rows").toInt(),
-                                displaySettings_.value("columns").toInt());
+            chosen = fittedFont(measure, font, displaySettings_.value("columns").toInt());
         }
         if (editor) {
             editorPresentation(editor, displaySettings_);
@@ -124,6 +127,26 @@ void MainWindow::updateDisplayFonts() {
             }
         }
     }
+    auto interfaceFont = terminalFont();
+    if (displaySettings_.contains("ui_family")) {
+        interfaceFont.setFamily(displaySettings_.value("ui_family").toString());
+        interfaceFont.setStyleHint(QFont::AnyStyle);
+        interfaceFont.setFixedPitch(false);
+    }
+    interfaceFont.setPointSize(displaySettings_.value("ui_size").toInt(12));
+    if (displaySettings_.value("ui_match_text").toBool()) {
+        double size = font.pointSizeF();
+        const auto current = views_.find(active());
+        if (current != views_.end()) {
+            auto *widget = current->second.widget.data();
+            size = widget->font().pointSizeF();
+            auto *editor = qobject_cast<ScintillaEditBase *>(widget);
+            if (auto *browse = dynamic_cast<BigFileView *>(widget)) editor = browse->wrappedEditor();
+            if (editor) size = std::max(1.0, editor->send(SCI_STYLEGETSIZEFRACTIONAL, STYLE_DEFAULT) / 100.0 + editor->send(SCI_GETZOOM));
+        }
+        interfaceFont.setPointSizeF(size);
+    }
+    if (QApplication::font() != interfaceFont) QApplication::setFont(interfaceFont);
     refresh();
 }
 

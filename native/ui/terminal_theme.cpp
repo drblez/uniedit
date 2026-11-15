@@ -144,6 +144,8 @@ void applyTerminalTheme(QApplication &application) {
         return;
     const auto font = terminalFont();
     application.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    // QStyleSheetStyle::updateStyleSheetFont сохраняет наследование шрифта с этим атрибутом.
+    application.setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
     QPalette palette;
     for (auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
         const QColor text(group == QPalette::Disabled ? terminal::Dim : terminal::Foreground);
@@ -210,8 +212,19 @@ void applyTerminalEditorStyle(ScintillaEditBase *editor) {
     editor->send(SCI_SETSELFORE, true, bgr(terminal::Background));
     editor->send(SCI_SETSELBACK, true, bgr(terminal::Foreground));
     editor->send(SCI_SETWHITESPACEFORE, true, bgr(terminal::Dim));
+    configureEditorEndings(editor);
     editor->send(SCI_SETFOLDMARGINCOLOUR, true, bgr(terminal::Surface));
     editor->send(SCI_SETFOLDMARGINHICOLOUR, true, bgr(terminal::Surface));
     editor->send(SCI_SETEDGECOLOUR, bgr(terminal::Border));
+}
+void configureEditorEndings(ScintillaEditBase *editor) {
+    const char *endings[] = {"\r", "\n", "\r\n"};
+    const char *arrows[] = {"←", "↓", "↵"};
+    for (int i = 0; i < 3; ++i) {
+        const auto key = reinterpret_cast<uptr_t>(endings[i]);
+        editor->sends(SCI_SETREPRESENTATION, key, arrows[i]);
+        editor->send(SCI_SETREPRESENTATIONAPPEARANCE, key, SC_REPRESENTATION_PLAIN);
+        editor->send(SCI_SETREPRESENTATIONCOLOUR, key, 0xff000000u | bgr(terminal::Dim));
+    }
 }
 }

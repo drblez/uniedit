@@ -33,5 +33,7 @@ void applyTerminalTheme(QApplication &application);
  * отсутствие опубликованной проекции. Задаёт font/background/selection/caret,
  * не создаёт text edit или Undo. nullptr даёт исключение guarded границе. */
 void applyTerminalEditorStyle(ScintillaEditBase *editor);
+/** Задаёт обозначения окончаний строк; SetDocPointer в Scintilla сбрасывает их. */
+void configureEditorEndings(ScintillaEditBase *editor);
 }
 #endif

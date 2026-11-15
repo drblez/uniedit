@@ -99,6 +99,7 @@ void BigFileView::loadWrappedPage() {
     // Новый Document освобождает прежний gap buffer; размер ограничен страницей.
     const auto document = editor->send(SCI_CREATEDOCUMENT, 0, 0);
     editor->send(SCI_SETDOCPOINTER, 0, document);
+    configureEditorEndings(editor);
     editor->send(SCI_RELEASEDOCUMENT, 0, document);
     editor->send(SCI_SETUNDOCOLLECTION, false);
     editor->send(SCI_SETREADONLY, false);
