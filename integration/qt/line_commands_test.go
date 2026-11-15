@@ -86,6 +86,18 @@ func TestLineGutterAllFormsOneUndo(t *testing.T) {
 			line uint64
 			text string
 		}{{2, "MM"}, {3, "MM"}, {5, "A"}}, "a\nd\ne\nb\nc\n"},
+		{[]struct {
+			line uint64
+			text string
+		}{{2, "C2"}, {5, "A"}}, "a\nb\nc\nd\ne\nb\nc\n"},
+		{[]struct {
+			line uint64
+			text string
+		}{{2, "M2"}, {5, "A"}}, "a\nd\ne\nb\nc\n"},
+		{[]struct {
+			line uint64
+			text string
+		}{{2, "RR"}, {3, "RR"}}, "a\nb\nc\nb\nc\nd\ne\n"},
 	} {
 		for i, m := range trial.marks {
 			sendLine(t, m.line, m.text, i == len(trial.marks)-1)
@@ -163,6 +175,12 @@ func TestLineGutterReadOnlyAndRejectedBatch(t *testing.T) {
 			copiedText(t, h, "a\ne\n")
 			h.action(qt.ResetFilterAction, "FilterApplied")
 			copiedText(t, h, original)
+			sendLine(t, 2, "X3", true)
+			if event = h.wait("LineCommandsApplied"); event.Revision != opened.Revision {
+				t.Fatal("скрытие строк изменило документ", event)
+			}
+			copiedText(t, h, "a\ne\n")
+			h.action(qt.ResetFilterAction, "FilterApplied")
 		})
 	}
 }

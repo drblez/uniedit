@@ -1,15 +1,21 @@
 #include "bridge.h"
 #include "dialogs.h"
 #include "main_window.h"
+#include "big_file_view.h"
+#include "terminal_theme.h"
+#include "ScintillaEditBase.h"
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFontComboBox>
+#include <QFontDatabase>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeySequenceEdit>
 #include <QLabel>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QtTest/QTest>
 
 namespace {
@@ -34,6 +40,83 @@ QString prompt(QDialog *panel, QWidget *widget) {
 class ProfilesTest final : public QObject {
   Q_OBJECT
 private slots:
+  void fullScreenActionTogglesWindow() {
+    uniedit::MainWindow window([](ue_event) { return UE_OK; });
+    window.show();
+    auto *action = window.findChild<QAction *>("action-full-screen");
+    QVERIFY(action); QCOMPARE(action->shortcut(), QKeySequence(Qt::Key_F11));
+    action->trigger(); QVERIFY(window.isFullScreen());
+    action->trigger(); QVERIFY(!window.isFullScreen());
+  }
+  void textSettingsPreserveContentAndFitViewport() {
+    uniedit::MainWindow window([](ue_event) { return UE_OK; });
+    auto *editor = new ScintillaEditBase;
+    uniedit::applyTerminalEditorStyle(editor);
+    editor->sends(SCI_SETTEXT, 0, "first\nsecond\n");
+    editor->send(SCI_SETSEL, 9, 2);
+    editor->send(SCI_SETSAVEPOINT);
+    QCOMPARE(window.addView(1, 1, 1, 1, editor), UE_OK);
+    window.resize(1100, 760); window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const auto family = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    QJsonObject settings{{"family", family}, {"size", 18}, {"fit", false},
+                         {"rows", 25}, {"columns", 80}, {"whitespace", true},
+                         {"endings", true}, {"guides", true}, {"spaces", true},
+                         {"tab_width", 8}, {"edge", 100}, {"scroll_past_end", true}};
+    QJsonObject profile{{"schema", 2}, {"name", "Classic"}, {"conflict_policy", "reject"},
+                        {"shortcuts", QJsonObject{}},
+                        {"panels", QJsonObject{{"dock", "bottom"}}},
+                        {"dialogs", QJsonObject{{"$display", settings}}}};
+    ue_request request{}; request.kind = UE_CMD_PROFILE;
+    QCOMPARE(window.profile(request, QJsonDocument(profile).toJson()), UE_OK);
+    QCOMPARE(editor->send(SCI_STYLEGETSIZEFRACTIONAL, 0), sptr_t(1200));
+    request.arg0 = 1;
+    QCOMPARE(window.profile(request, QJsonDocument(profile).toJson()), UE_OK);
+    QCOMPARE(editor->font().family(), family);
+    QCOMPARE(editor->send(SCI_STYLEGETSIZEFRACTIONAL, 0), sptr_t(1800));
+    QCOMPARE(editor->send(SCI_GETVIEWWS), sptr_t(SCWS_VISIBLEALWAYS));
+    QCOMPARE(editor->send(SCI_GETVIEWEOL), sptr_t(1));
+    QCOMPARE(editor->send(SCI_GETINDENTATIONGUIDES), sptr_t(SC_IV_LOOKBOTH));
+    QCOMPARE(editor->send(SCI_GETTABWIDTH), sptr_t(8));
+    QCOMPARE(editor->send(SCI_GETUSETABS), sptr_t(0));
+    QCOMPARE(editor->send(SCI_GETEDGECOLUMN), sptr_t(100));
+    QCOMPARE(editor->send(SCI_GETENDATLASTLINE), sptr_t(0));
+    QCOMPARE(editor->send(SCI_GETANCHOR), sptr_t(9));
+    QCOMPARE(editor->send(SCI_GETCURRENTPOS), sptr_t(2));
+    QCOMPARE(editor->send(SCI_GETMODIFY), sptr_t(0));
+
+    settings["fit"] = true;
+    profile["dialogs"] = QJsonObject{{"$display", settings}};
+    QCOMPARE(window.profile(request, QJsonDocument(profile).toJson()), UE_OK);
+    QTest::qWait(50);
+    const auto large = editor->font().pointSizeF();
+    window.resize(800, 600);
+    QTRY_VERIFY(editor->font().pointSizeF() < large);
+    int inset = int(editor->send(SCI_GETMARGINLEFT) + editor->send(SCI_GETMARGINRIGHT));
+    for (int margin = 0; margin < 5; ++margin) inset += int(editor->send(SCI_GETMARGINWIDTHN, margin));
+    QVERIFY(editor->sends(SCI_TEXTWIDTH, STYLE_DEFAULT, "M") * 80 <= editor->viewport()->width() - inset);
+    QVERIFY(editor->send(SCI_TEXTHEIGHT, 0) * 25 <= editor->viewport()->height());
+    QCOMPARE(editor->send(SCI_GETLENGTH), sptr_t(13));
+    QCOMPARE(editor->send(SCI_GETANCHOR), sptr_t(9));
+    QCOMPARE(editor->send(SCI_GETCURRENTPOS), sptr_t(2));
+    QCOMPARE(editor->send(SCI_GETMODIFY), sptr_t(0));
+
+    auto *browse = new uniedit::BigFileView([](ue_event) { return UE_OK; });
+    QCOMPARE(window.addView(2, 2, 1, 1, browse), UE_OK);
+    QVERIFY(browse->font().pointSizeF() < 18);
+    QCOMPARE(browse->setWrapEnabled(true), UE_OK);
+    QTest::qWait(50);
+    QCOMPARE(browse->wrappedEditor()->send(SCI_GETVIEWWS), sptr_t(SCWS_VISIBLEALWAYS));
+    auto *next = new ScintillaEditBase;
+    uniedit::applyTerminalEditorStyle(next);
+    QCOMPARE(window.replaceView(1, 3, 1, 1, 2, next), UE_OK);
+    QCOMPARE(next->font().family(), family);
+    QCOMPARE(next->send(SCI_GETTABWIDTH), sptr_t(8));
+    settings["rows"] = 0;
+    profile["dialogs"] = QJsonObject{{"$display", settings}};
+    QCOMPARE(window.profile(request, QJsonDocument(profile).toJson()), UE_INVALID);
+    QCOMPARE(next->send(SCI_GETTABWIDTH), sptr_t(8));
+  }
   /** F3 для поиска и Ctrl+G для перехода остаются различными при любой теме Qt.
    * GTK3 задаёт FindNext=Ctrl+G, поэтому StandardKey здесь недостаточно. */
   void findNextUsesPortableF3() {
@@ -106,7 +189,7 @@ private slots:
     auto *panel = profilePanel(owner);
     QVERIFY(panel);
     QVERIFY(QTest::qWaitForWindowActive(panel));
-    QCOMPARE(panel->windowTitle(), QStringLiteral("Профиль и клавиши"));
+    QCOMPARE(panel->windowTitle(), QStringLiteral("Настройки редактора"));
     QStringList keys;
     for (auto *button : panel->findChildren<QPushButton *>())
       if (button->property("ispf").toString() == QStringLiteral("key"))
@@ -131,6 +214,16 @@ private slots:
     QVERIFY(!commands->isChecked());
     QVERIFY(!lines->isChecked());
     QVERIFY(results->isChecked());
+    auto *family = panel->findChild<QFontComboBox *>("profile-font-family");
+    auto *size = panel->findChild<QSpinBox *>("profile-font-size");
+    auto *fit = panel->findChild<QCheckBox *>("profile-font-fit");
+    auto *rows = panel->findChild<QSpinBox *>("profile-font-rows");
+    auto *columns = panel->findChild<QSpinBox *>("profile-font-columns");
+    QVERIFY(family && size && fit && rows && columns);
+    QVERIFY(size->isEnabled()); QVERIFY(!rows->isEnabled());
+    size->setValue(16); fit->setChecked(true);
+    QVERIFY(!size->isEnabled()); QVERIFY(rows->isEnabled());
+    rows->setValue(40); columns->setValue(120);
     // 14 полей в порядке configurable[]: 7 слева, 7 справа.
     const int ids[] = {UE_ACTION_NEW,       UE_ACTION_OPEN,      UE_ACTION_SAVE,
                        UE_ACTION_UNDO,      UE_ACTION_REDO,      UE_ACTION_SELECT_ALL,
@@ -187,6 +280,12 @@ private slots:
                                {"dock", "left"}}}};
     auto actual=QJsonDocument::fromJson(bytes).object();
     QVERIFY(actual.value("dialogs").isObject());
+    const auto display = actual.value("dialogs").toObject().value("$display").toObject();
+    QCOMPARE(display.value("family").toString(), family->currentFont().family());
+    QCOMPARE(display.value("size").toInt(), 16);
+    QCOMPARE(display.value("fit").toBool(), true);
+    QCOMPARE(display.value("rows").toInt(), 40);
+    QCOMPARE(display.value("columns").toInt(), 120);
     actual.remove("dialogs");
     QCOMPARE(actual, expected);
 

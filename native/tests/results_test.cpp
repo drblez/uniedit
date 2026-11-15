@@ -161,7 +161,12 @@ class ResultsTests final : public QObject {
         table->setCurrentIndex(table->model()->index(0,2)); table->setFocus();
         events.clear(); QTest::keyClick(table,Qt::Key_Return);
         QVERIFY(!events.empty()); QCOMPARE(events.back().arg0,uint64_t(UE_RESULTS_NAVIGATE));
+        QCOMPARE(events.size(), size_t(1));
         QCOMPARE(events.back().arg1,uint64_t(0)); QCOMPARE(events.back().request_id,ordinal);
+        events.clear(); QTest::keyClick(table, Qt::Key_Enter, Qt::KeypadModifier);
+        QCOMPARE(events.size(), size_t(1));
+        QCOMPARE(events.back().arg0, uint64_t(UE_RESULTS_NAVIGATE));
+        QCOMPARE(events.back().request_id, ordinal);
         // Go создаёт следующий запуск в новый ID, не заменяя результат источника.
         QCOMPARE(panel.applyState(metadata(4, 0)), UE_OK); QCOMPARE(tabs->count(), 4);
         QCOMPARE(panel.applyPage(page(2, 0, 2)), UE_OK);

@@ -30,6 +30,9 @@ void setEditorNumberPrefixColumns(ScintillaEditBase *editor, int columns);
  * @return true для owned Editor с поставленным callback; false для другого
  * Scintilla виджета, caller доставляет действие обычным путём. */
 bool queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier = true);
+/** Ставит команду обработки текста за накопленным вводом полного редактора.
+ * Результат передаётся одной заменой через общий протокол правок. */
+bool queueEditorTextCommand(ScintillaEditBase *editor, unsigned message);
 struct BrowseDocument;
 class MainWindow;
 class ClipboardTransfer;

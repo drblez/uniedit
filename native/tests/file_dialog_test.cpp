@@ -42,7 +42,7 @@ class FileDialogTest final : public QObject {
         for (int i = 0; i < 9; i++)
             urls.append(QUrl::fromLocalFile(QStringLiteral("/tmp/файл %1.txt").arg(i)));
         mime.setUrls(urls);
-        QDragEnterEvent enter(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
+        QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
                               Qt::NoModifier);
         QApplication::sendEvent(&window, &enter);
         QVERIFY(enter.isAccepted());
@@ -78,7 +78,7 @@ class FileDialogTest final : public QObject {
         window.globalActions(uint64_t(1) << UE_ACTION_OPEN);
         QMimeData mime;
         mime.setUrls({QUrl(QStringLiteral("https://example.invalid/data"))});
-        QDragEnterEvent enter(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
+        QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
                               Qt::NoModifier);
         QApplication::sendEvent(&window, &enter);
         QVERIFY(!enter.isAccepted());
@@ -100,7 +100,7 @@ class FileDialogTest final : public QObject {
         QMimeData mime;
         mime.setUrls({QUrl::fromLocalFile(QStringLiteral("/tmp/a")),
                       QUrl::fromLocalFile(QStringLiteral("/tmp/b"))});
-        QDragEnterEvent enter(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
+        QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
                               Qt::NoModifier);
         QApplication::sendEvent(&window, &enter);
         QVERIFY(enter.isAccepted());
@@ -130,7 +130,7 @@ class FileDialogTest final : public QObject {
         QCOMPARE(window.addView(1, 1, 1, 1, editor), UE_OK);
         QMimeData mime;
         mime.setUrls({QUrl::fromLocalFile(QStringLiteral("/tmp/new-file"))});
-        QDragEnterEvent enter(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
+        QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
                               Qt::NoModifier);
         QApplication::sendEvent(editor->viewport(), &enter);
         QVERIFY(enter.isAccepted());

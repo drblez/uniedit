@@ -20,8 +20,12 @@ static int uniedit_host_memory(uint64_t *available, uint64_t *physical) {
     if (result != KERN_SUCCESS || release != KERN_SUCCESS || page_size == 0) return -1;
     size_t length = sizeof(*physical);
     if (sysctlbyname("hw.memsize", physical, &length, 0, 0) != 0 || length != sizeof(*physical)) return -1;
-    // free_count уже включает speculative_count; inactive не объявляются свободными.
-    *available = (uint64_t)stats.free_count * (uint64_t)page_size;
+    // Свободные страницы, освобождаемый файловый кэш и очищаемые страницы.
+    // XNU: doc/vm/memorystatus_notify.md, раздел Memory Pressure.
+    // https://github.com/apple-oss-distributions/xnu/blob/main/doc/vm/memorystatus_notify.md
+    // host_statistics64 уже включает speculative_count в free_count.
+    *available = ((uint64_t)stats.free_count + stats.external_page_count +
+                  stats.purgeable_count) * (uint64_t)page_size;
     return 0;
 }
 static int uniedit_process_rss(int pid, uint64_t *rss) {

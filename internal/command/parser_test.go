@@ -18,6 +18,10 @@ func TestParseP1Commands(t *testing.T) {
 		want Command
 	}{
 		{`fInD "a b"`, Command{Kind: Find, Pattern: "a b"}},
+		{`f "a b"`, Command{Kind: Find, Pattern: "a b"}},
+		{`c "x" "y" ALL`, Command{Kind: Change, Pattern: "x", Replacement: "y", All: true}},
+		{`x "skip"`, Command{Kind: Exclude, Pattern: "skip"}},
+		{`l 42`, Command{Kind: Locate, Number: 42}},
 		{`CHANGE "a\"b" "c\\d" aLl`, Command{Kind: Change, Pattern: `a"b`, Replacement: `c\d`, All: true}},
 		{`CHANGE "x" ""`, Command{Kind: Change, Pattern: "x"}},
 		{`LOCATE 1`, Command{Kind: Locate, Number: 1}},

@@ -214,7 +214,7 @@ extern "C" int ue_probe_drop_local(const char *path) {
             if (auto *window = mainShell()) {
                 QMimeData mime;
                 mime.setUrls({QUrl::fromLocalFile(owned)});
-                QDragEnterEvent enter(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
+                QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton,
                                       Qt::NoModifier);
                 QApplication::sendEvent(window, &enter);
                 if (!enter.isAccepted())

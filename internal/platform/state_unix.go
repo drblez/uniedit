@@ -49,8 +49,10 @@ func openNative(ctx context.Context, gate IOGate, parent int, path string, flags
 	}
 	file := &nativeFile{fd: -1, token: token}
 	err = gate.Do(ctx, IOCall{Kind: OpenCall, Handle: token}, func() error {
-		var callError error
-		file.fd, callError = unix.Openat(parent, path, flags|unix.O_CLOEXEC|unix.O_NOFOLLOW, mode)
+		fd, callError := unix.Openat(parent, path, flags|unix.O_CLOEXEC|unix.O_NOFOLLOW, mode)
+		if callError == nil {
+			file.fd = fd
+		}
 		return callError
 	})
 	if file.fd < 0 {

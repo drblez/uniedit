@@ -93,6 +93,8 @@ class BigFileView final : public QAbstractScrollArea {
     size_t fragmentCount() const { return fragments_.size(); }
 
   protected:
+    /** Пересчитывает строки и поля после изменения шрифта. */
+    void changeEvent(QEvent *event) override;
     /** Рисует bounded кадр. @param event Заимствованное Qt событие GUI-потока. */
     void paintEvent(QPaintEvent *event) override;
     /** Обновляет геометрию и scroll ranges. @param event Заимствованное Qt событие GUI-потока. */

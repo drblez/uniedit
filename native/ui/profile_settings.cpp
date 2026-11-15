@@ -6,10 +6,12 @@
 #include "panel_memory.h"
 #include "results_panel.h"
 #include "big_file_view.h"
+#include "terminal_theme.h"
 #include "ScintillaEditBase.h"
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFontComboBox>
 #include <QGridLayout>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -22,6 +24,8 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QSignalBlocker>
+#include <QSpinBox>
+#include <QHBoxLayout>
 #include <algorithm>
 #include <iterator>
 #include <memory>
@@ -64,6 +68,109 @@ bool reserved(const QKeySequence &key) {
   return text == QStringLiteral("f1") || text == QStringLiteral("alt+f4") ||
          text == QStringLiteral("ctrl+alt+del") ||
          text.contains(QStringLiteral("meta+"));
+}
+
+std::function<QJsonObject()> displayControls(IspfPanel *box, const QJsonObject &input) {
+  const auto settings = input.value("dialogs").toObject().value("$display").toObject();
+  const auto initial = terminalFont();
+  auto *grid = new QGridLayout;
+  auto *family = new QFontComboBox(box);
+  family->setObjectName("profile-font-family");
+  family->setFontFilters(QFontComboBox::MonospacedFonts);
+  family->setCurrentFont(QFont(settings.value("family").toString(initial.family())));
+  auto *size = new QSpinBox(box);
+  size->setObjectName("profile-font-size");
+  size->setRange(6, 72); size->setSuffix(QStringLiteral(" пт"));
+  size->setValue(settings.value("size").toInt(initial.pointSize()));
+  auto *fit = box->flag(QStringLiteral("Подбирать размер по строкам и столбцам"), "profile-font-fit");
+  fit->setChecked(settings.value("fit").toBool());
+  auto *rows = new QSpinBox(box), *columns = new QSpinBox(box);
+  rows->setObjectName("profile-font-rows"); rows->setRange(5, 200);
+  columns->setObjectName("profile-font-columns"); columns->setRange(20, 500);
+  rows->setValue(settings.value("rows").toInt(25));
+  columns->setValue(settings.value("columns").toInt(80));
+  const auto label = [box](const QString &text, QWidget *field) {
+    auto *value = new QLabel(text, box);
+    value->setProperty("ispf", QStringLiteral("prompt")); value->setBuddy(field);
+    field->setAccessibleName(text);
+    return value;
+  };
+  grid->addWidget(label(QStringLiteral("Шрифт текста"), family), 0, 0);
+  grid->addWidget(family, 0, 1);
+  grid->addWidget(label(QStringLiteral("Размер"), size), 1, 0);
+  grid->addWidget(size, 1, 1, Qt::AlignLeft);
+  grid->addWidget(fit, 2, 0, 1, 2);
+  auto *dimensions = new QHBoxLayout;
+  dimensions->addWidget(label(QStringLiteral("Строк"), rows)); dimensions->addWidget(rows);
+  dimensions->addWidget(label(QStringLiteral("Столбцов"), columns)); dimensions->addWidget(columns);
+  dimensions->addStretch(); grid->addLayout(dimensions, 3, 0, 1, 2);
+  auto *preview = new QLabel(QStringLiteral("АБВ абв 0123456789 — ABC abc"), box);
+  preview->setObjectName("profile-font-preview");
+  preview->setTextFormat(Qt::PlainText);
+  grid->addWidget(preview, 4, 0, 1, 2);
+  const auto update = [=] {
+    QFont font = family->currentFont(); font.setPointSize(size->value());
+    preview->setFont(font);
+    size->setEnabled(!fit->isChecked());
+    rows->setEnabled(fit->isChecked()); columns->setEnabled(fit->isChecked());
+  };
+  QObject::connect(family, &QFontComboBox::currentFontChanged, box, update);
+  QObject::connect(size, &QSpinBox::valueChanged, box, update);
+  QObject::connect(fit, &QCheckBox::toggled, box, update);
+  update();
+  auto *hint = new QLabel(QStringLiteral("Шрифт применяется ко всем вкладкам. При автоматическом подборе "
+                                         "размер зависит от области текста и меняется вместе с окном."), box);
+  hint->setWordWrap(true); hint->setProperty("ispf", QStringLiteral("text"));
+  grid->addWidget(hint, 5, 0, 1, 2);
+  box->body()->addLayout(grid, 5, 0, 1, 2);
+  return [=] {
+    return QJsonObject{{"family", family->currentFont().family()}, {"size", size->value()},
+                       {"fit", fit->isChecked()}, {"rows", rows->value()}, {"columns", columns->value()}};
+  };
+}
+
+std::function<QJsonObject()> editingControls(IspfPanel *box, const QJsonObject &input) {
+  const auto settings = input.value("dialogs").toObject().value("$display").toObject();
+  auto *grid = new QGridLayout;
+  const std::pair<const char *, QString> flags[] = {
+      {"whitespace", QStringLiteral("Показывать пробелы и табуляцию")},
+      {"endings", QStringLiteral("Показывать окончания строк")},
+      {"guides", QStringLiteral("Показывать направляющие отступов")},
+      {"spaces", QStringLiteral("Вставлять пробелы вместо табуляции")},
+      {"scroll_past_end", QStringLiteral("Прокручивать ниже конца файла")},
+      {"auto_indent", QStringLiteral("Сохранять отступ при переходе на новую строку")},
+      {"match_braces", QStringLiteral("Подсвечивать парные скобки")}};
+  QList<QCheckBox *> fields;
+  for (const auto &[key, title] : flags) {
+    auto *field = box->flag(title, qPrintable(QStringLiteral("profile-%1").arg(key)));
+    field->setChecked(settings.value(key).toBool(QByteArray(key) == "match_braces")); fields.append(field);
+    grid->addWidget(field, fields.size() - 1, 0, 1, 2);
+  }
+  auto *tabs = new QSpinBox(box), *edge = new QSpinBox(box);
+  tabs->setObjectName("profile-tab-width"); tabs->setRange(1, 16);
+  tabs->setValue(settings.value("tab_width").toInt(4));
+  edge->setObjectName("profile-edge-column"); edge->setRange(0, 500);
+  edge->setSpecialValueText(QStringLiteral("нет"));
+  edge->setValue(settings.value("edge").toInt());
+  const auto label = [box](const QString &text, QWidget *field) {
+    auto *value = new QLabel(text, box);
+    value->setProperty("ispf", QStringLiteral("prompt")); value->setBuddy(field);
+    field->setAccessibleName(text); return value;
+  };
+  grid->addWidget(label(QStringLiteral("Ширина табуляции"), tabs), 7, 0);
+  grid->addWidget(tabs, 7, 1, Qt::AlignLeft);
+  grid->addWidget(label(QStringLiteral("Отметка столбца"), edge), 8, 0);
+  grid->addWidget(edge, 8, 1, Qt::AlignLeft);
+  auto *hint = new QLabel(QStringLiteral("Параметры правки действуют в редакторе и при просмотре с переносом строк."), box);
+  hint->setWordWrap(true); hint->setProperty("ispf", QStringLiteral("text"));
+  grid->addWidget(hint, 9, 0, 1, 2);
+  box->body()->addLayout(grid, 6, 0, 1, 2);
+  return [=] {
+    QJsonObject values{{"tab_width", tabs->value()}, {"edge", edge->value()}};
+    for (int index = 0; index < fields.size(); ++index)
+      values.insert(QString::fromLatin1(flags[index].first), fields[index]->isChecked());
+    return values;
+  };
 }
 } // namespace
 ue_status MainWindow::profile(const ue_request &request,
@@ -141,6 +248,7 @@ ue_status MainWindow::profile(const ue_request &request,
   const auto dialogs = object.value("dialogs");
   if ((schema != 1 && schema != 2) || (schema == 1 && !dialogs.isUndefined()) ||
       !(dialogs.isUndefined() || dialogs.isObject()) ||
+      !validDisplaySettings(dialogs.toObject().value("$display")) ||
       (name != "Classic" && name != "ISPF Enhanced") ||
       object.value("conflict_policy").toString() != "reject" ||
       (dock != "bottom" && dock != "right" && dock != "left"))
@@ -162,6 +270,10 @@ ue_status MainWindow::profile(const ue_request &request,
   }
   // Проверяем против всех QAction, в том числе не редактируемых этим диалогом.
   QSet<QString> seen;
+  for (const auto *action : textActions_)
+    if (!action->shortcut().isEmpty())
+      seen.insert(action->shortcut().toString(QKeySequence::PortableText).toLower());
+  seen.insert(QStringLiteral("f11"));
   for (const auto &entry : effective) {
     const auto key =
         entry.second.toString(QKeySequence::PortableText).toLower();
@@ -195,6 +307,8 @@ ue_status MainWindow::profile(const ue_request &request,
   results_->setVisible(panels.value("results").toBool());
   setProperty("uniedit-profile", name);
   loadPanelMemory(dialogs.toObject());
+  displaySettings_ = dialogs.toObject().value("$display").toObject();
+  updateDisplayFonts();
   if (request.arg1 == 1) {
     const auto shell=dialogs.toObject().value("$shell").toObject();
     // Qt хранит normalGeometry/максимизацию и корректирует положение после
@@ -209,7 +323,7 @@ ue_status MainWindow::profile(const ue_request &request,
 QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
                        std::function<void(QByteArray)> finish) {
   // Панель ISPF по макету 16 вместо QFormLayout с английскими OK/Cancel.
-  auto *box = new IspfPanel(parent, QStringLiteral("Профиль и клавиши"));
+  auto *box = new IspfPanel(parent, QStringLiteral("Настройки редактора"));
   box->setObjectName("uniedit-profile-dialog");
   auto *body = box->body();
   body->setColumnStretch(1, 1);
@@ -258,7 +372,9 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
                      commands->setChecked(value == "ISPF Enhanced");
                      lines->setChecked(value == "ISPF Enhanced");
                    });
-  body->setRowMinimumHeight(5, box->fontMetrics().height());
+  const auto display = displayControls(box, input);
+  const auto editing = editingControls(box, input);
+  body->setRowMinimumHeight(7, box->fontMetrics().height());
   auto *note = new QLabel(
       QStringLiteral("Клавиши. Неизменённое поле сохраняет штатные клавиши; "
                      "очистка изменённого сочетания отключает его. Поле "
@@ -269,7 +385,7 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
   note->setTextFormat(Qt::PlainText);
   note->setProperty("ispf", QStringLiteral("text"));
   note->setWordWrap(true);
-  body->addWidget(note, 6, 0, 1, 2);
+  body->addWidget(note, 8, 0, 1, 2);
   // Только явно изменённые editors становятся overrides: пустой начальный
   // editor не отключает platform default. Пользователь может очистить уже
   // заданный key.
@@ -303,8 +419,8 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
                            key.toString(QKeySequence::PortableText);
                      });
   }
-  body->addLayout(grid, 7, 0, 1, 2);
-  body->setRowStretch(8, 1);
+  body->addLayout(grid, 9, 0, 1, 2);
+  body->setRowStretch(10, 1);
   box->key(Qt::Key_Return, QStringLiteral("Применить"), "key-enter",
            [box] { box->accept(); });
   box->key(Qt::Key_F4, QStringLiteral("Список"), "key-f4", {});
@@ -318,11 +434,17 @@ QDialog *profileDialog(QWidget *parent, const QJsonObject &input,
       finish({});
       return;
     }
+    auto memory = panelMemorySnapshot();
+    auto textSettings = display();
+    const auto editSettings = editing();
+    for (auto it = editSettings.begin(); it != editSettings.end(); ++it)
+      textSettings.insert(it.key(), it.value());
+    memory.insert("$display", textSettings);
     QJsonObject p{{"schema", 2},
                   {"name", name->currentText()},
                   {"conflict_policy", "reject"},
                   {"shortcuts", *changed},
-                  {"dialogs", panelMemorySnapshot()},
+                  {"dialogs", memory},
                   {"panels", QJsonObject{{"commands", commands->isChecked()},
                                          {"lines", lines->isChecked()},
                                          {"results", results->isChecked()},

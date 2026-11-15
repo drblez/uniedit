@@ -122,6 +122,12 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("предлагает перевести документ в UTF-8.")
               << QStringLiteral("Правка диапазона со скрытыми фильтром строками выполняется над всем")
               << QStringLiteral("диапазоном, после неё фильтр снимается.");
+        lines << QStringLiteral("Правка → Строки и отступы: Ctrl+D — дублировать, Alt+Up/Down —")
+              << QStringLiteral("переместить строки, Ctrl+]/Ctrl+[ — изменить отступ.")
+              << QStringLiteral("Ctrl+Shift+U/Ctrl+U — прописные/строчные буквы выделения, включая кириллицу.")
+              << QStringLiteral("Эти команды доступны в полном представлении редактируемого документа.")
+              << QStringLiteral("Вид → Настройки редактора: шрифт, автоматический размер, отступы и скобки.")
+              << QStringLiteral("F11 включает и отключает полноэкранный режим.");
         break;
     case HelpTopic::Browse:
         lines << QStringLiteral("Просмотр: файл читается с диска без копии, текст не изменяется.")
@@ -150,6 +156,7 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("CONTEXT n             показать n соседних строк")
               << QStringLiteral("RESET EXCLUDED        сбросить фильтр")
               << QStringLiteral("COLS, COLS ON, COLS OFF  шкала колонок")
+              << QStringLiteral("Короткие формы: F = FIND, C = CHANGE, X = EXCLUDE, L = LOCATE.")
               << QString()
               << QStringLiteral("Показать или скрыть командную строку - %1.").arg(key(UE_ACTION_COMMAND));
         break;
@@ -161,9 +168,12 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("D, Dn        удалить n строк")
               << QStringLiteral("DD ... DD    удалить диапазон")
               << QStringLiteral("R, Rn        повторить строку n раз")
+              << QStringLiteral("RR ... RR    повторить блок строк")
+              << QStringLiteral("C, Cn        скопировать n строк; цель — A или B")
+              << QStringLiteral("M, Mn        перенести n строк; цель — A или B")
               << QStringLiteral("CC ... CC    скопировать диапазон; цель - A (после) или B (перед)")
               << QStringLiteral("MM ... MM    перенести диапазон; цель - A или B")
-              << QStringLiteral("X            скрыть строку")
+              << QStringLiteral("X, Xn        скрыть n строк")
               << QStringLiteral("XX ... XX    скрыть диапазон")
               << QString()
               << QStringLiteral("Метки проверяются до изменения: при ошибке не меняется ничего.")
@@ -217,7 +227,12 @@ QString helpText(HelpTopic topic, const std::function<QString(uint64_t)> &shortc
               << QStringLiteral("F3, F12 и Esc отменяют выбор.");
         break;
     case HelpTopic::Profile:
-        lines << QStringLiteral("В поле сочетания клавиши записываются; Tab завершает ввод.")
+        lines << QStringLiteral("Шрифт и размер текста задаются для всех вкладок.")
+              << QStringLiteral("Автоматический подбор вмещает заданное число строк и столбцов")
+              << QStringLiteral("в область текста; при изменении окна размер пересчитывается.")
+              << QStringLiteral("Параметры правки: видимые пробелы и окончания строк, направляющие,")
+              << QStringLiteral("ширина табуляции, пробелы вместо неё, отметка столбца и прокрутка ниже конца.")
+              << QStringLiteral("В поле сочетания клавиши записываются; Tab завершает ввод.")
               << QStringLiteral("В остальных полях Enter - применить; F4 - открыть список;")
               << QStringLiteral("F3, F12 и Esc - отменить. Кнопки внизу доступны мышью из любого поля.");
         break;

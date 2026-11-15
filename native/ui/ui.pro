@@ -68,6 +68,7 @@ SOURCES += $$PWD/line_gutter_frame.cpp
 
 HEADERS += $$PWD/profile_settings.h
 SOURCES += $$PWD/profile_settings.cpp
+SOURCES += $$PWD/display_settings.cpp
 
 HEADERS += $$PWD/result_options.h
 SOURCES += $$PWD/result_options.cpp

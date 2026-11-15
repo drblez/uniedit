@@ -8,6 +8,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QStyledItemDelegate>
@@ -135,6 +136,7 @@ class ResultsView final : public QWidget {
         layout->addLayout(controls); layout->addLayout(exports);layout->addLayout(ranges); layout->addWidget(status_);
         model_ = new ResultsModel(sink_, this);
         table_ = new QTableView(this); table_->setObjectName(QStringLiteral("results-table"));
+        table_->installEventFilter(this);
         table_->setModel(model_); table_->setItemDelegateForColumn(2, new ResultsDelegate(table_));
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);
         table_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -207,6 +209,19 @@ class ResultsView final : public QWidget {
             }
         }
         pending_ = event; flushAction();
+    }
+  protected:
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == table_ && event->type() == QEvent::KeyPress) {
+            const auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                const auto index = table_->currentIndex();
+                if (index.isValid())
+                    action(UE_RESULTS_NAVIGATE, model_->firstRow() + uint64_t(index.row()));
+                return true;
+            }
+        }
+        return QWidget::eventFilter(object, event);
     }
   private:
     /** Widgets/model принадлежат QObject-дереву этой вкладки. */

@@ -28,6 +28,13 @@
 
 namespace uniedit {
 namespace {
+QByteArray textRange(ScintillaEditBase *editor, sptr_t first, sptr_t last) {
+    QByteArray text(last - first + 1, '\0');
+    Sci_TextRangeFull range{{first, last}, text.data()};
+    editor->send(SCI_GETTEXTRANGEFULL, 0, reinterpret_cast<sptr_t>(&range));
+    text.chop(1);
+    return text;
+}
 /** nativeRange проверяет, помещается ли uint64 локальный offset в signed Scintilla позицию. */
 bool nativeRange(uint64_t n) { return n <= uint64_t(std::numeric_limits<sptr_t>::max()); }
 /** modeValid допускает только Full/Windowed edit проекции. */
@@ -101,6 +108,7 @@ class Editor final : public ScintillaEditBase {
         send(SCI_SETREADONLY, true);
         setAcceptDrops(true);
         edits_ = std::make_unique<EditEvents>(this, *document, std::move(channel));
+        connect(this, &ScintillaEditBase::updateUi, this, [this] { highlightBraces(); });
         inputRetry_.setInterval(10);
         QObject::connect(&inputRetry_, &QTimer::timeout, this, [this] { drainInput(); });
     }
@@ -158,6 +166,64 @@ class Editor final : public ScintillaEditBase {
     void navigateLocal(int key, Qt::KeyboardModifiers modifiers) {
         QKeyEvent event(QEvent::KeyPress, key, modifiers);
         ScintillaEditBase::keyPressEvent(&event);
+    }
+
+    void textCommand(unsigned message) {
+        deferInput([this, message] {
+            if (property("uniedit-user-readonly").toBool() || document_->mode != UE_FULL) return true;
+            if (!edits_->ready() || actionPending_) return false;
+            const auto anchor = send(SCI_GETANCHOR), caret = send(SCI_GETCURRENTPOS);
+            auto first = std::min(anchor, caret), last = std::max(anchor, caret);
+            const bool changeCase = message == SCI_UPPERCASE || message == SCI_LOWERCASE;
+            if (changeCase && first == last) return true;
+            if (!changeCase) {
+                auto firstLine = send(SCI_LINEFROMPOSITION, first);
+                auto lastLine = send(SCI_LINEFROMPOSITION, last);
+                if (last > first && last == send(SCI_POSITIONFROMLINE, lastLine)) --lastLine;
+                if (message == SCI_MOVESELECTEDLINESUP && firstLine > 0) --firstLine;
+                if (message == SCI_MOVESELECTEDLINESDOWN) ++lastLine;
+                first = send(SCI_POSITIONFROMLINE, firstLine);
+                const auto next = send(SCI_POSITIONFROMLINE, lastLine + 1);
+                last = next < 0 ? send(SCI_GETLENGTH) : next;
+            }
+            const auto original = textRange(this, first, last);
+            // EditEvents::modified допускает только смежные изменения. Команда
+            // работает на копии затронутых строк и публикует одну замену.
+            ScintillaEditBase scratch;
+            scratch.send(SCI_SETCODEPAGE, SC_CP_UTF8);
+            scratch.send(SCI_SETUNDOCOLLECTION, false);
+            scratch.send(SCI_SETTABWIDTH, send(SCI_GETTABWIDTH));
+            scratch.send(SCI_SETUSETABS, send(SCI_GETUSETABS));
+            scratch.send(SCI_SETEOLMODE, send(SCI_GETEOLMODE));
+            scratch.send(SCI_ADDTEXT, original.size(), reinterpret_cast<sptr_t>(original.constData()));
+            scratch.send(SCI_SETSEL, anchor - first, caret - first);
+            const bool indent = message == SCI_TAB || message == SCI_BACKTAB;
+            const auto oldIndent = scratch.send(SCI_GETLINEINDENTPOSITION, 0);
+            if (indent) scratch.send(SCI_SETSEL, 0, original.size());
+            scratch.send(message);
+            if (indent && anchor == caret) {
+                const auto indentation = scratch.send(SCI_GETLINEINDENTPOSITION, 0);
+                scratch.send(SCI_SETEMPTYSELECTION, std::max(indentation, caret - first + indentation - oldIndent));
+            }
+            auto replacement = textRange(&scratch, 0, scratch.send(SCI_GETLENGTH));
+            if (replacement == original) return true;
+            const auto nextAnchor = first + scratch.send(SCI_GETANCHOR);
+            const auto nextCaret = first + scratch.send(SCI_GETCURRENTPOS);
+            if (!selectionIntent()) return false;
+            send(SCI_SETSEL, first, last);
+            if (!edits_->proposeBytes(std::move(replacement), 3)) {
+                send(SCI_SETSEL, anchor, caret);
+                return false;
+            }
+            const auto revision = document_->projectedRevision;
+            afterTextCommand_ = [this, revision, nextAnchor, nextCaret] {
+                if (!edits_->ready()) return false;
+                if (document_->projectedRevision == revision + 1 && document_->mode == UE_FULL && selectionIntent())
+                    send(SCI_SETSEL, nextAnchor, nextCaret);
+                return true;
+            };
+            return true;
+        });
     }
 
   protected:
@@ -233,6 +299,14 @@ class Editor final : public ScintillaEditBase {
         return text(start, end);
     }
     void keyPressEvent(QKeyEvent *event) override {
+        if (document_->mode == UE_FULL && !(event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier | Qt::AltModifier)) &&
+            (event->key() == Qt::Key_Backtab ||
+             (event->key() == Qt::Key_Tab && send(SCI_LINEFROMPOSITION, send(SCI_GETSELECTIONSTART)) !=
+                                             send(SCI_LINEFROMPOSITION, send(SCI_GETSELECTIONEND))))) {
+            textCommand(event->key() == Qt::Key_Backtab ? SCI_BACKTAB : SCI_TAB);
+            event->accept();
+            return;
+        }
         uint64_t action = 0;
         if (event->matches(QKeySequence::SelectAll))
             action = UE_ACTION_SELECT_ALL;
@@ -306,10 +380,16 @@ class Editor final : public ScintillaEditBase {
         // ожидание разрешения ввода или занятый канал, ставится в очередь и
         // применяется по порядку: ввод не теряется.
         std::shared_ptr<QKeyEvent> key(event->clone());
-        const auto upper = std::max<qsizetype>(8, key->text().size() * 6);
+        auto upper = std::max<qsizetype>(key->key() == Qt::Key_Tab ? send(SCI_GETTABWIDTH) : 8,
+                                         key->text().size() * 6);
+        if (property("uniedit-auto-indent").toBool() &&
+            (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            const auto line = send(SCI_LINEFROMPOSITION, send(SCI_GETCURRENTPOS));
+            upper += send(SCI_GETLINEINDENTPOSITION, line) - send(SCI_POSITIONFROMLINE, line);
+        }
         if (upper <= UE_MAX_PAYLOAD_BYTES)
             deferCapture(1, size_t(upper), [this, key] {
-                ScintillaEditBase::keyPressEvent(key.get());
+                typeKey(key.get());
                 return UE_OK;
             });
         else
@@ -479,13 +559,40 @@ class Editor final : public ScintillaEditBase {
         send(SCI_REPLACETARGET, uptr_t(bytes.size()), reinterpret_cast<sptr_t>(bytes.constData()));
         send(SCI_SETEMPTYSELECTION, uptr_t(start + bytes.size()));
     }
+    void highlightBraces() {
+        auto position = send(SCI_GETCURRENTPOS);
+        const auto brace = [this](sptr_t at) {
+            const auto ch = send(SCI_GETCHARAT, at);
+            return ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}';
+        };
+        if (position > 0 && brace(position - 1)) --position;
+        else if (!brace(position)) position = -1;
+        if (!property("uniedit-match-braces").toBool() || position < 0) {
+            send(SCI_BRACEHIGHLIGHT, uptr_t(-1), -1);
+            return;
+        }
+        const auto match = send(SCI_BRACEMATCH, position, 0);
+        if (match < 0 && document_->mode == UE_FULL) send(SCI_BRACEBADLIGHT, position);
+        else if (match < 0) send(SCI_BRACEHIGHLIGHT, uptr_t(-1), -1);
+        else send(SCI_BRACEHIGHLIGHT, position, match);
+    }
+    void typeKey(QKeyEvent *event) {
+        ScintillaEditBase::keyPressEvent(event);
+        if (!property("uniedit-auto-indent").toBool() ||
+            (event->key() != Qt::Key_Return && event->key() != Qt::Key_Enter)) return;
+        const auto line = send(SCI_LINEFROMPOSITION, send(SCI_GETCURRENTPOS));
+        if (line > 0) {
+            send(SCI_SETLINEINDENTATION, line, send(SCI_GETLINEINDENTATION, line - 1));
+            send(SCI_GOTOPOS, send(SCI_GETLINEINDENTPOSITION, line));
+        }
+    }
     /** captureKey применяет одно редактирующее нажатие; false — канал правок занят. */
     bool captureKey(QKeyEvent *event) {
         if(property("uniedit-user-readonly").toBool())return true;
         if (!edits_->beginCapture())
             return false;
         const auto status = guarded([&]() -> ue_status {
-            ScintillaEditBase::keyPressEvent(event);
+            typeKey(event);
             return UE_OK;
         });
         edits_->finishCapture(status);
@@ -518,7 +625,15 @@ class Editor final : public ScintillaEditBase {
     }
     /** drainInput применяет отложенный ввод, пока канал правок свободен. */
     void drainInput() {
-        while (!pendingInput_.empty()) {
+        while (!pendingInput_.empty() || afterTextCommand_) {
+            if (afterTextCommand_) {
+                if (!afterTextCommand_()) {
+                    if (!inputRetry_.isActive()) inputRetry_.start();
+                    return;
+                }
+                afterTextCommand_ = {};
+                continue;
+            }
             if(pendingInput_.front().mutate && !pendingInput_.front().previewed && property("uniedit-user-readonly").toBool()) {
                 pendingInput_.pop_front();continue;
             }
@@ -589,6 +704,7 @@ class Editor final : public ScintillaEditBase {
         return result;
     }
     NativeDocument *document_;
+    std::function<bool()> afterTextCommand_;
     NativeEventSink sink_;
     std::unique_ptr<EditEvents> edits_;
     /** PendingInput содержит либо действие/streaming proposal, либо bounded
@@ -610,6 +726,13 @@ class Editor final : public ScintillaEditBase {
 bool queueEditorAction(ScintillaEditBase *editor, std::function<ue_status()> send, bool barrier) {
     if (auto *owned = dynamic_cast<Editor *>(editor)) {
         owned->queueAction(std::move(send), barrier);
+        return true;
+    }
+    return false;
+}
+bool queueEditorTextCommand(ScintillaEditBase *editor, unsigned message) {
+    if (auto *owned = dynamic_cast<Editor *>(editor)) {
+        owned->textCommand(message);
         return true;
     }
     return false;

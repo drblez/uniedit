@@ -92,8 +92,8 @@ LineCommandGutter::LineCommandGutter(QWidget *parent, NativeEventSink sink,
   table_->installEventFilter(this);
   layout_->addWidget(table_);
   table_->setToolTip(
-      QStringLiteral("Исходная строка: I/In, D/Dn, R/Rn, DD, CC, MM, A, B, X, "
-                     "XX. Enter выполняет весь набор."));
+      QStringLiteral("Исходная строка: I/In, D/Dn, R/Rn, C/Cn, M/Mn, X/Xn; "
+                     "блоки DD, CC, MM, RR, XX; место A/B. Enter выполняет весь набор."));
   QObject::connect(table_, &QTableWidget::itemChanged, this,
                    [this](QTableWidgetItem *item) {
                      guarded([&]() -> ue_status {

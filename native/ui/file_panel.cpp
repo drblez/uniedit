@@ -11,7 +11,8 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QIdentityProxyModel>
+#include <QSortFilterProxyModel>
+#include <QCollator>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
@@ -35,9 +36,12 @@ bool local(const QString &path) { return FileDialog::local(QUrl::fromLocalFile(p
 
 /** Строки списка по макетам 1–3: заголовки на русском, «<КАТАЛОГ>» вместо размера
  * каталога, размер с разделением разрядов, дата yyyy-MM-dd HH:mm, без значков. */
-class FileListModel final : public QIdentityProxyModel {
+class FileListModel final : public QSortFilterProxyModel {
   public:
-    using QIdentityProxyModel::QIdentityProxyModel;
+    explicit FileListModel(QObject *parent) : QSortFilterProxyModel(parent) {
+        collator_.setNumericMode(true);
+        collator_.setCaseSensitivity(Qt::CaseInsensitive);
+    }
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
         if (orientation == Qt::Horizontal && role == Qt::DisplayRole) {
             switch (section) {
@@ -47,7 +51,7 @@ class FileListModel final : public QIdentityProxyModel {
             default: break;
             }
         }
-        return QIdentityProxyModel::headerData(section, orientation, role);
+        return QSortFilterProxyModel::headerData(section, orientation, role);
     }
     QVariant data(const QModelIndex &index, int role) const override {
         if (role == Qt::DecorationRole)
@@ -57,7 +61,7 @@ class FileListModel final : public QIdentityProxyModel {
         if (index.column() == Size && role == Qt::TextAlignmentRole)
             return QVariant::fromValue(Qt::Alignment((files->isDir(source) ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter));
         if (role != Qt::DisplayRole)
-            return QIdentityProxyModel::data(index, role);
+            return QSortFilterProxyModel::data(index, role);
         if (index.column() == Size) {
             if (files->isDir(source))
                 return QStringLiteral("<КАТАЛОГ>");
@@ -70,8 +74,31 @@ class FileListModel final : public QIdentityProxyModel {
             return files->fileName(source) == QStringLiteral("..")
                        ? QString()
                        : files->lastModified(source).toString(QStringLiteral("yyyy-MM-dd HH:mm"));
-        return QIdentityProxyModel::data(index, role);
+        return QSortFilterProxyModel::data(index, role);
     }
+  protected:
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override {
+        const auto *files = static_cast<const QFileSystemModel *>(sourceModel());
+        if (left.column() == Name || left.column() == Size) {
+            const bool a = files->isDir(left), b = files->isDir(right);
+            if (a != b) return a;
+        }
+        if (left.column() == Size) {
+            const auto a = files->size(left), b = files->size(right);
+            if (a != b) return a < b;
+        }
+        if (left.column() == Modified) {
+            const auto a = files->lastModified(left), b = files->lastModified(right);
+            if (a != b) return a < b;
+        }
+        if (left.column() == Type) {
+            const auto comparison = collator_.compare(files->type(left), files->type(right));
+            if (comparison) return comparison < 0;
+        }
+        return collator_.compare(files->fileName(left), files->fileName(right)) < 0;
+    }
+  private:
+    QCollator collator_;
 };
 } // namespace
 

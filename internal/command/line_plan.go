@@ -107,6 +107,7 @@ func PlanLines(ctx context.Context, lines uint64, marks []LineMark, admit Admiss
 	var deletes []LineRange
 	var insertions []lineInsertion
 	var sources []LineSegment
+	var repeated []LineRange
 	pairs := map[string][]uint64{}
 	var target *lineOperation
 	after := func(line uint64, segments []LineSegment) lineInsertion {
@@ -117,7 +118,7 @@ func PlanLines(ctx context.Context, lines uint64, marks []LineMark, admit Admiss
 	}
 	for _, op := range ops {
 		switch op.kind {
-		case "DD", "CC", "MM", "XX":
+		case "DD", "CC", "MM", "XX", "RR":
 			pairs[op.kind] = append(pairs[op.kind], op.line)
 		case "A", "B":
 			if target != nil {
@@ -129,6 +130,17 @@ func PlanLines(ctx context.Context, lines uint64, marks []LineMark, admit Admiss
 			insertions = append(insertions, after(op.line, []LineSegment{{Blank: true, Repeat: op.count}}))
 			p.Touched = append(p.Touched, LineRange{op.line, op.line})
 			p.Mutates = true
+		case "C", "M":
+			if op.count > lines-op.line+1 {
+				return nil, ErrLinePlan
+			}
+			span := LineRange{op.line, op.line + (op.count - 1)}
+			sources = append(sources, LineSegment{First: span.First, Last: span.Last, Repeat: 1, Original: op.kind == "M"})
+			p.Touched = append(p.Touched, span)
+			p.Mutates = true
+			if op.kind == "M" {
+				deletes = append(deletes, span)
+			}
 		case "D":
 			if op.count > lines-op.line+1 {
 				return nil, ErrLinePlan
@@ -142,10 +154,13 @@ func PlanLines(ctx context.Context, lines uint64, marks []LineMark, admit Admiss
 			p.Touched = append(p.Touched, LineRange{op.line, op.line})
 			p.Mutates = true
 		case "X":
-			p.Excluded = append(p.Excluded, LineRange{op.line, op.line})
+			if op.count > lines-op.line+1 {
+				return nil, ErrLinePlan
+			}
+			p.Excluded = append(p.Excluded, LineRange{op.line, op.line + (op.count - 1)})
 		}
 	}
-	for _, kind := range []string{"DD", "CC", "MM", "XX"} {
+	for _, kind := range []string{"DD", "CC", "MM", "XX", "RR"} {
 		rows := pairs[kind]
 		if len(rows)%2 != 0 {
 			return nil, ErrLinePlan
@@ -153,6 +168,11 @@ func PlanLines(ctx context.Context, lines uint64, marks []LineMark, admit Admiss
 		for i := 0; i < len(rows); i += 2 {
 			span := LineRange{rows[i], rows[i+1]}
 			switch kind {
+			case "RR":
+				insertions = append(insertions, after(span.Last, []LineSegment{{First: span.First, Last: span.Last, Repeat: 1}}))
+				repeated = append(repeated, span)
+				p.Touched = append(p.Touched, span)
+				p.Mutates = true
 			case "DD":
 				deletes = append(deletes, span)
 				p.Touched = append(p.Touched, span)
@@ -199,13 +219,18 @@ func PlanLines(ctx context.Context, lines uint64, marks []LineMark, admit Admiss
 			if (op.kind == "DD" || op.kind == "MM") && (op.line == d.First || op.line == d.Last) {
 				continue
 			}
-			if op.kind == "D" && op.line == d.First {
+			if (op.kind == "D" || op.kind == "M") && op.line == d.First {
 				continue
 			}
 			return nil, ErrLinePlan
 		}
 		for _, source := range sources {
 			if !source.Original && overlapLine(d, LineRange{source.First, source.Last}) {
+				return nil, ErrLinePlan
+			}
+		}
+		for _, span := range repeated {
+			if overlapLine(d, span) {
 				return nil, ErrLinePlan
 			}
 		}
@@ -309,7 +334,7 @@ func PlanLines(ctx context.Context, lines uint64, marks []LineMark, admit Admiss
 // overlapLine сравнивает включительные ranges без last+1 переполнения.
 func overlapLine(a, b LineRange) bool { return a.First <= b.Last && b.First <= a.Last }
 
-// parseLineMark допускает только ASCII имена и положительный checked count I/D/R.
+// parseLineMark допускает имена ASCII и положительное число строк.
 func parseLineMark(ctx context.Context, text string) (string, uint64, error) {
 	text = strings.TrimSpace(text)
 	i := 0
@@ -321,8 +346,8 @@ func parseLineMark(ctx context.Context, text string) (string, uint64, error) {
 	}
 	kind := strings.ToUpper(text[:i])
 	switch kind {
-	case "I", "D", "R":
-	case "X", "DD", "CC", "MM", "XX", "A", "B":
+	case "I", "D", "R", "C", "M", "X":
+	case "DD", "CC", "MM", "XX", "RR", "A", "B":
 		if i != len(text) {
 			return "", 0, ErrLinePlan
 		}

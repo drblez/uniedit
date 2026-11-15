@@ -236,7 +236,8 @@ def build_cpp_archive(sources: list[Path], includes: list[Path], target: Path, c
     response.write_text("\n".join(shlex.quote(p.as_posix()) for p in built) + "\n", encoding="utf-8")
     temporary = target.with_suffix(".a.new")
     temporary.unlink(missing_ok=True)
-    run([ar, "rcs", str(temporary), "@" + str(response)])
+    members = [str(p) for p in built] if sys.platform == "darwin" else ["@" + str(response)]
+    run([ar, "rcs", str(temporary), *members])
     temporary.replace(target)
 
 

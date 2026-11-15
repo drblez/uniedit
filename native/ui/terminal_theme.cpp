@@ -201,6 +201,9 @@ void applyTerminalEditorStyle(ScintillaEditBase *editor) {
     editor->send(SCI_STYLECLEARALL);
     editor->send(SCI_STYLESETFORE, STYLE_LINENUMBER, bgr(terminal::Dim));
     editor->send(SCI_STYLESETBACK, STYLE_LINENUMBER, bgr(terminal::Surface));
+    editor->send(SCI_STYLESETFORE, STYLE_BRACELIGHT, bgr(terminal::Background));
+    editor->send(SCI_STYLESETBACK, STYLE_BRACELIGHT, bgr(terminal::Bright));
+    editor->send(SCI_STYLESETFORE, STYLE_BRACEBAD, bgr(terminal::Red));
     editor->send(SCI_SETCARETFORE, bgr(terminal::Bright));
     editor->send(SCI_SETCARETSTYLE, CARETSTYLE_BLOCK);
     editor->send(SCI_SETCARETLINEBACK, bgr(terminal::CurrentLine));

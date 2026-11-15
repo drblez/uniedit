@@ -1,5 +1,6 @@
 #include "ScintillaEditBase.h"
 #include "bridge.h"
+#include "scintilla_view.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QDrag>
@@ -152,6 +153,87 @@ class EditEventsTest final : public QObject {
         QCOMPARE(qFromLittleEndian<quint64>(event.payload.constData() + 16), seq);
     }
   private slots:
+    void blockIndentKeys_data() {
+        QTest::addColumn<QByteArray>("input"); QTest::addColumn<int>("key");
+        QTest::addColumn<QByteArray>("expected");
+        QTest::newRow("tab") << QByteArray("a\nb\n") << int(Qt::Key_Tab) << QByteArray("\ta\n\tb\n");
+        QTest::newRow("shift-tab") << QByteArray("\ta\n\tb\n") << int(Qt::Key_Backtab) << QByteArray("a\nb\n");
+    }
+    void blockIndentKeys() {
+        QFETCH(QByteArray, input); QFETCH(int, key); QFETCH(QByteArray, expected);
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 11, input.size(), UE_FULL).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, input).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 0, input.size()).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
+        QTest::keyClick(editor(), Qt::Key(key));
+        const auto events = collect();
+        QCOMPARE(events[0].header.arg1, uint64_t(3));
+        QCOMPARE(events[1].payload, expected);
+        QCOMPARE(events.back().header.status, uint32_t(UE_OK));
+    }
+    void automaticIndentIsOneProposal() {
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 11, 8, UE_FULL).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_APPEND_PROJECTION, 0, 0, 0, "    call").status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_SELECTION, 8, 8).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
+        editor()->setProperty("uniedit-auto-indent", true);
+        editor()->send(SCI_SETUSETABS, false); editor()->send(SCI_SETEOLMODE, SC_EOL_LF);
+        QTest::keyClick(editor(), Qt::Key_Return);
+        const auto events = collect();
+        QCOMPARE(events.size(), size_t(3));
+        QCOMPARE(events[1].payload, QByteArray("\n    "));
+        QCOMPARE(events.back().header.status, uint32_t(UE_OK));
+    }
+    void textCommands_data() {
+        QTest::addColumn<QByteArray>("input"); QTest::addColumn<unsigned>("message");
+        QTest::addColumn<qint64>("anchor"); QTest::addColumn<qint64>("caret");
+        QTest::addColumn<QByteArray>("replacement");
+        QTest::newRow("duplicate") << QByteArray("a\nb\nc\n") << unsigned(SCI_SELECTIONDUPLICATE)
+            << qint64(0) << qint64(0) << QByteArray("a\na\n");
+        QTest::newRow("move-up") << QByteArray("a\nb\nc\n") << unsigned(SCI_MOVESELECTEDLINESUP)
+            << qint64(2) << qint64(2) << QByteArray("b\na\n");
+        QTest::newRow("move-down") << QByteArray("a\nb\nc\n") << unsigned(SCI_MOVESELECTEDLINESDOWN)
+            << qint64(2) << qint64(2) << QByteArray("c\nb\n");
+        QTest::newRow("indent") << QByteArray("a\nb\n") << unsigned(SCI_TAB)
+            << qint64(0) << qint64(4) << QByteArray("\ta\n\tb\n");
+        QTest::newRow("outdent") << QByteArray("\ta\n\tb\n") << unsigned(SCI_BACKTAB)
+            << qint64(0) << qint64(6) << QByteArray("a\nb\n");
+        QTest::newRow("indent-current-line") << QByteArray("abc\n") << unsigned(SCI_TAB)
+            << qint64(2) << qint64(2) << QByteArray("\tabc\n");
+        QTest::newRow("outdent-current-line") << QByteArray("\tabc\n") << unsigned(SCI_BACKTAB)
+            << qint64(3) << qint64(3) << QByteArray("abc\n");
+        QTest::newRow("upper-russian") << QByteArray("ёж\n") << unsigned(SCI_UPPERCASE)
+            << qint64(0) << qint64(4) << QByteArray("ЁЖ");
+        QTest::newRow("lower-russian") << QByteArray("ЁЖ\n") << unsigned(SCI_LOWERCASE)
+            << qint64(0) << qint64(4) << QByteArray("ёж");
+        QTest::newRow("streaming") << QByteArray(70000, 'a') << unsigned(SCI_UPPERCASE)
+            << qint64(0) << qint64(70000) << QByteArray(70000, 'A');
+    }
+    void textCommands() {
+        QFETCH(QByteArray, input); QFETCH(unsigned, message);
+        QFETCH(qint64, anchor); QFETCH(qint64, caret); QFETCH(QByteArray, replacement);
+        ++generation_;
+        QCOMPARE(call(UE_CMD_BEGIN_PROJECTION, 11, input.size(), UE_FULL).status, uint32_t(UE_OK));
+        for (qsizetype offset = 0; offset < input.size(); offset += UE_MAX_PAYLOAD_BYTES)
+            QCOMPARE(call(UE_CMD_APPEND_PROJECTION, offset, 0, 0, input.mid(offset, UE_MAX_PAYLOAD_BYTES)).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_FINISH_PROJECTION).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_SELECTION, anchor, caret).status, uint32_t(UE_OK));
+        QCOMPARE(call(UE_CMD_SET_INPUT, 1).status, uint32_t(UE_OK));
+        QVERIFY(uniedit::queueEditorTextCommand(editor(), message));
+        const auto events = collect();
+        QCOMPARE(events.front().header.arg1, uint64_t(3));
+        QCOMPARE(events.back().header.kind, uint32_t(UE_EVENT_EDIT_END));
+        QCOMPARE(events.back().header.status, uint32_t(UE_OK));
+        QByteArray result;
+        for (const auto &event : events)
+            if (event.header.kind == UE_EVENT_EDIT_DATA) result += event.payload;
+        QCOMPARE(result, replacement);
+        QCOMPARE(editor()->send(SCI_GETLENGTH), sptr_t(input.size()));
+    }
     void init() {
         other_.clear();
         generation_ = 1;

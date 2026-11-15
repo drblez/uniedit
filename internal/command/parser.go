@@ -48,6 +48,16 @@ func Parse(ctx context.Context, text string, admit Admission) (Command, error) {
 		return syntax(0)
 	}
 	name := keyword(tokens[0].value)
+	switch name {
+	case "F":
+		name = string(Find)
+	case "C":
+		name = string(Change)
+	case "X":
+		name = string(Exclude)
+	case "L":
+		name = string(Locate)
+	}
 	result := Command{Kind: Kind(name)}
 	literal := func(index int) (string, bool) {
 		if index >= len(tokens) || !tokens[index].quoted {

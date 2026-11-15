@@ -4,7 +4,7 @@
 #include <QStringList>
 #include <QTimer>
 class QFileSystemModel;
-class QIdentityProxyModel;
+class QSortFilterProxyModel;
 class QModelIndex;
 class QTreeView;
 namespace uniedit {
@@ -67,7 +67,7 @@ class FilePanel final : public IspfPanel {
     Mode mode_;
     QFileSystemModel *files_;
     /** Локальная FileListModel из file_panel.cpp: столбцы и формат строк макета. */
-    QIdentityProxyModel *list_;
+    QSortFilterProxyModel *list_;
     QTreeView *view_;
     QLineEdit *directory_, *name_ = nullptr;
     /** root_ — показанный каталог с разделителем «/»; пусто — список дисков. */

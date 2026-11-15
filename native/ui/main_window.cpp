@@ -54,6 +54,8 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     setObjectName(QStringLiteral("uniedit-main-window"));
     setWindowTitle(QStringLiteral("UniEdit / 3270"));
     setAcceptDrops(true);
+    displayTimer_.setSingleShot(true);
+    connect(&displayTimer_, &QTimer::timeout, this, &MainWindow::updateDisplayFonts);
     files_ = new FileDialog(this, sink_);
     dialogs_ = new Dialogs(this, sink_);
     // Запомненные значения панелей передаются в Go для записи в профиль.
@@ -67,7 +69,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     auto *center = new QWidget(this);
     auto *vertical = new QVBoxLayout(center);
     vertical->setContentsMargins(0,0,0,0); vertical->setSpacing(0);
-    ruler_ = new ColumnRuler(center); vertical->addWidget(ruler_);
+    ruler_ = new ColumnRuler(tabs_);
     auto *area = new QWidget(center); vertical->addWidget(area,1);
     auto *layout = new QHBoxLayout(area);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -82,6 +84,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     layout->addWidget(navigation_);
     setCentralWidget(center);
     connect(tabs_, &QTabWidget::currentChanged, this, [this] {
+        displayTimer_.start();
         refresh();
         if (auto *view = tabs_->currentWidget())
             view->setFocus(Qt::OtherFocusReason);
@@ -125,6 +128,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     action(edit, UE_ACTION_COPY, QStringLiteral("Копировать"), QKeySequence::Copy);
     action(edit, UE_ACTION_PASTE, QStringLiteral("Вставить"), QKeySequence::Paste);
     action(edit, UE_ACTION_SELECT_ALL, QStringLiteral("Выделить всё"), QKeySequence::SelectAll);
+    developmentActions(edit);
     action(edit, UE_ACTION_CANCEL, QStringLiteral("Отменить операцию"),
            QKeySequence(Qt::Key_Escape));
     auto *search = menuBar()->addMenu(QStringLiteral("Поиск"));
@@ -145,7 +149,13 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     auto *viewMenu=menuBar()->addMenu(QStringLiteral("Вид"));
     action(viewMenu, UE_ACTION_WRAP, QStringLiteral("Перенос строк по ширине окна"), {})->setCheckable(true);
     action(viewMenu,UE_ACTION_COMMAND,QStringLiteral("Command ===>"),QKeySequence(Qt::Key_F2));
-    action(viewMenu,UE_ACTION_PROFILE,QStringLiteral("Профиль и клавиши…"),{});
+    action(viewMenu,UE_ACTION_PROFILE,QStringLiteral("Настройки редактора…"),{});
+    auto *fullScreen = viewMenu->addAction(QStringLiteral("Полноэкранный режим"));
+    fullScreen->setObjectName(QStringLiteral("action-full-screen"));
+    fullScreen->setCheckable(true); fullScreen->setShortcut(QKeySequence(Qt::Key_F11));
+    connect(fullScreen, &QAction::toggled, this, [this](bool enabled) {
+        enabled ? showFullScreen() : showNormal();
+    });
     action(viewMenu,UE_ACTION_LINE_COMMANDS,QStringLiteral("Строковые команды"),{});
     // JSON, JSON Lines и XML — подменю одного меню «Структура»; действия,
     // общие для форматов, стоят в нём самом, поэтому каждое действие
@@ -417,6 +427,8 @@ void MainWindow::dropEvent(QDropEvent *event) {
     event->accept();
 }
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::Resize)
+        displayTimer_.start();
     if (event->type() == QEvent::DragEnter) {
         auto *drag = static_cast<QDragEnterEvent *>(event);
         if (drag->mimeData()->hasUrls()) {
@@ -471,6 +483,7 @@ ue_status MainWindow::addView(ue_handle handle, uint64_t document, uint64_t revi
     connect(widget, &QObject::destroyed, this, [this, handle] { removeView(handle); });
     const int index = tabs_->addTab(widget, QStringLiteral("Без имени"));
     tabs_->setCurrentIndex(index);
+    updateDisplayFonts();
     refresh();
     return UE_OK;
 }
@@ -530,6 +543,7 @@ ue_status MainWindow::replaceView(ue_handle oldHandle, ue_handle handle, uint64_
             tabs_->setCurrentWidget(current);
     }
     views_.erase(oldHandle);
+    updateDisplayFonts();
     refresh();
     // Замена Browse на Editor не должна оставлять клавиатуру у удалённого вида.
     if (transferFocus)
@@ -632,6 +646,10 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
 }
 void MainWindow::refresh() {
     const auto rulerTab = views_.find(active());
+    const bool editable = rulerTab != views_.end() &&
+        rulerTab->second.widget->property("uniedit-projection").toInt() == UE_FULL &&
+        (rulerTab->second.capabilities & bit(UE_ACTION_CUT));
+    for (auto *action : textActions_) action->setEnabled(editable);
     if (rulerTab != views_.end())
         if (auto *editor = qobject_cast<ScintillaEditBase *>(rulerTab->second.widget.data()))
             setEditorNumberPrefixColumns(editor, gutter_->isVisible() ? 6 : 0);
@@ -641,17 +659,26 @@ void MainWindow::refresh() {
     if (rulerTab == views_.end()) ruler_->hide();
     else {
         auto &tab = rulerTab->second;
+        auto *area = qobject_cast<QAbstractScrollArea *>(tab.widget.data());
         int inset = 0; uint64_t scroll = 0; QFont font = tab.widget->font();
         if (auto *editor = qobject_cast<ScintillaEditBase *>(tab.widget.data())) {
             for (int i=0;i<5;++i) inset += int(editor->send(SCI_GETMARGINWIDTHN,i));
             inset += int(editor->send(SCI_GETMARGINLEFT));
             scroll = uint64_t(editor->send(SCI_GETXOFFSET));
-            font.setPointSize(int(editor->send(SCI_STYLEGETSIZE,STYLE_DEFAULT)));
+            font.setPointSizeF(std::max(1.0, editor->send(SCI_STYLEGETSIZEFRACTIONAL,STYLE_DEFAULT) / 100.0 + editor->send(SCI_GETZOOM)));
         } else if (auto *browse = dynamic_cast<BigFileView *>(tab.widget.data())) {
             inset = browse->rulerInset(); scroll = uint64_t(browse->horizontalScrollBar()->value());
         }
         ruler_->presentation(font,inset,scroll,tab.unknownColumns);
+        const int height = tab.columns ? ruler_->height() : 0;
+        // QTabWidget размещает страницы в QStackedWidget (qtabwidget.cpp,
+        // insertTab). Поле раскладки сохраняет начало области текста в (0, 0).
+        auto *stack = tab.widget->parentWidget();
+        stack->setContentsMargins(0, height, 0, 0);
+        const auto point = stack->mapTo(tabs_, QPoint(area->viewport()->x(), 0));
+        ruler_->setGeometry(point.x(), point.y(), area->viewport()->width(), ruler_->height());
         ruler_->setVisible(tab.columns);
+        ruler_->raise();
     }
 
     const auto found = views_.find(active());

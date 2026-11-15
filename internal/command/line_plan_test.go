@@ -63,6 +63,9 @@ func TestLinePlanFormsAndEOF(t *testing.T) {
 		{"a\nb\nc\nd", []LineMark{{2, "DD"}, {3, "DD"}}, "a\nd"},
 		{"a\nb\nc\nd", []LineMark{{1, "CC"}, {2, "CC"}, {4, "A"}}, "a\nb\nc\nd\na\nb"},
 		{"a\nb\nc\nd", []LineMark{{3, "MM"}, {4, "MM"}, {1, "B"}}, "c\nd\na\nb"},
+		{"a\nb\nc\nd", []LineMark{{1, "C2"}, {4, "A"}}, "a\nb\nc\nd\na\nb"},
+		{"a\nb\nc\nd", []LineMark{{3, "M2"}, {1, "B"}}, "c\nd\na\nb"},
+		{"a\nb\nc\nd", []LineMark{{2, "RR"}, {3, "RR"}}, "a\nb\nc\nb\nc\nd"},
 		{"a\n", []LineMark{{2, "D"}}, "a"},
 		{"a", []LineMark{{1, "I"}}, "a\n"},
 		{"a\n", []LineMark{{2, "R2"}}, "a\n\n\n"},
@@ -78,7 +81,8 @@ func TestLinePlanFormsAndEOF(t *testing.T) {
 // TestLinePlanRejectsWholeBatch проверяет неоднозначность/пересечения/overflow до эффектов.
 func TestLinePlanRejectsWholeBatch(t *testing.T) {
 	for _, marks := range [][]LineMark{
-		{{0, "I"}}, {{5, "D"}}, {{1, "I0"}}, {{1, "D-1"}}, {{1, "R18446744073709551616"}}, {{1, "X2"}}, {{1, "DD"}},
+		{{0, "I"}}, {{5, "D"}}, {{1, "I0"}}, {{1, "D-1"}}, {{1, "R18446744073709551616"}}, {{4, "X2"}}, {{1, "DD"}},
+		{{4, "C2"}, {1, "B"}}, {{3, "M3"}, {1, "A"}}, {{1, "RR"}}, {{1, "RR"}, {4, "RR"}, {2, "D"}},
 		{{1, "MM"}, {3, "MM"}, {2, "A"}}, {{1, "CC"}, {3, "CC"}}, {{1, "A"}}, {{1, "I"}, {1, "D"}},
 		{{1, "DD"}, {4, "DD"}, {2, "R"}}, {{1, "XX"}, {4, "XX"}, {2, "D"}},
 	} {

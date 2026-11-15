@@ -96,7 +96,13 @@ ue_status ClipboardTransfer::execute(const ue_request &request, const QByteArray
     if (request.kind == UE_CMD_CLIPBOARD_BEGIN) {
         if (active_)
             return UE_BUSY;
-        if (!payload.isEmpty() || request.arg0 > uint64_t(QString().max_size()))
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        const auto maxSize = QString().max_size();
+#else
+        // Формула QString::maxSize из qstring.h и QTypedArrayData::maxSize из qarraydata.h.
+        const auto maxSize = (std::numeric_limits<qsizetype>::max() - sizeof(QtPrivate::AlignedQArrayData) - 1) / sizeof(QChar) - 1;
+#endif
+        if (!payload.isEmpty() || request.arg0 > uint64_t(maxSize))
             return UE_RESOURCE;
         reset();
         binding_ = request;

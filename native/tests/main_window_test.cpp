@@ -314,7 +314,8 @@ class MainWindowTest final : public QObject {
                 else if (!item->isSeparator() && item->objectName() != QStringLiteral("action-help"))
                     ++seen[item->objectName()];
         }
-        const auto all = window->findChildren<QAction *>(QRegularExpression(QStringLiteral("^action-\\d+$")));
+        const auto all = window->findChildren<QAction *>(QRegularExpression(
+            QStringLiteral("^(action-\\d+|text-command-\\d+|action-full-screen)$")));
         QVERIFY(!all.isEmpty());
         for (const auto *item : all)
             QVERIFY2(seen.value(item->objectName()) == 1, qUtf8Printable(item->objectName()));

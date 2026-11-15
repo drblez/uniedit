@@ -2,6 +2,7 @@
 #define UNIEDIT_MAIN_WINDOW_H
 #include "scintilla_view.h"
 #include <QKeySequence>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QString>
 #include <QTimer>
@@ -167,6 +168,14 @@ class MainWindow final : public QMainWindow {
     bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
+    QJsonObject displaySettings_;
+    QTimer displayTimer_;
+    std::vector<QAction *> textActions_;
+    void developmentActions(QMenu *menu);
+    /** Проверяет настройки текста до записи профиля и применения. */
+    static bool validDisplaySettings(const QJsonValue &value);
+    /** Обновляет шрифт вкладок с учётом доступной области текста. */
+    void updateDisplayFonts();
 /** Tab хранит bounded preview состояния: widget/binding/capabilities и строки
  * title/encoding/eol/position/mode. Dirty/readOnly задают индикаторы, не историю. */
     struct Tab {

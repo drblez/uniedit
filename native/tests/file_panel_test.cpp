@@ -79,6 +79,21 @@ QString payload(const ue_event &event) {
 class FilePanelTests final : public QObject {
     Q_OBJECT
   private slots:
+    /** Имена сортируются с учётом чисел, размеры — по числовому значению. */
+    void naturalNamesAndNumericSizes() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("sub")));
+        write(dir.filePath(QStringLiteral("file2.txt")), 4812);
+        write(dir.filePath(QStringLiteral("file10.txt")), 7);
+        uniedit::FilePanel panel(nullptr, Mode::Open, QStringLiteral("Открыть файл"), dir.path());
+        panel.show();
+        QTRY_COMPARE(names(panel), (QStringList{QStringLiteral(".."), QStringLiteral("sub"),
+                                               QStringLiteral("file2.txt"), QStringLiteral("file10.txt")}));
+        list(panel)->sortByColumn(1, Qt::AscendingOrder);
+        QTRY_COMPARE(names(panel), (QStringList{QStringLiteral(".."), QStringLiteral("sub"),
+                                               QStringLiteral("file10.txt"), QStringLiteral("file2.txt")}));
+    }
     /** Столбцы и формат строк, маска, скрытые файлы, переходы, история, «~» и список дисков. */
     void navigationMaskAndHidden() {
         QTemporaryDir dir;

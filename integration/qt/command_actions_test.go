@@ -41,7 +41,7 @@ func TestCommandBarUsesSharedActions(t *testing.T) {
 	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}})
 	opened := h.wait("Opened")
 	h.action(qt.CommandAction, "CommandVisibility")
-	for _, text := range []string{`ONLY "ERROR"`, `CONTEXT 1`, `ONLY "disk"`, `EXCLUDE "near"`, `RESET EXCLUDED`, `COLS ON`, `COLS OFF`, `COLS`} {
+	for _, text := range []string{`ONLY "ERROR"`, `CONTEXT 1`, `ONLY "disk"`, `X "near"`, `RESET EXCLUDED`, `COLS ON`, `COLS OFF`, `COLS`} {
 		sendCommand(t, text)
 		event := h.wait("CommandExecuted")
 		if event.Revision != opened.Revision {
@@ -50,14 +50,14 @@ func TestCommandBarUsesSharedActions(t *testing.T) {
 	}
 	sendCommand(t, `ONLY "ERROR"`)
 	h.wait("CommandExecuted")
-	sendCommand(t, `FIND "near"`)
+	sendCommand(t, `F "near"`)
 	found := h.wait("CommandExecuted")
 	if found.View.FilterID != 0 || !found.View.Selection.Active || found.View.Selection.Range.Start.Offset != 16 {
 		t.Fatal("hidden FIND", found)
 	}
-	sendCommand(t, `LOCATE 1`)
+	sendCommand(t, `L 1`)
 	h.wait("CommandExecuted")
-	sendCommand(t, `CHANGE "ERROR" "WARN" ALL`)
+	sendCommand(t, `C "ERROR" "WARN" ALL`)
 	changed := h.wait("CommandExecuted")
 	if changed.Revision <= opened.Revision {
 		t.Fatal("no CHANGE", changed)

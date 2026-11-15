@@ -49,6 +49,14 @@ BigFileView::BigFileView(NativeEventSink sink) : sink_(std::move(sink)) {
     }
 }
 int BigFileView::lineHeight() const { return std::max(1, fontMetrics().height()); }
+void BigFileView::changeEvent(QEvent *event) {
+    QAbstractScrollArea::changeEvent(event);
+    if (event->type() != QEvent::FontChange) return;
+    wrapMarginFirst_ = -1;
+    if (wrap_) updateWrappedMargin();
+    updateScroll();
+    viewport()->update();
+}
 void BigFileView::beginPage() {
     selectionTimer_.stop();
     // Локальная мышиная позиция принадлежит прежней карте; глобальная клавиша
