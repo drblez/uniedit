@@ -3,6 +3,7 @@
 #include "ScintillaEditBase.h"
 #include "big_file_view.h"
 #include <QApplication>
+#include <QMenu>
 #include <QKeySequenceEdit>
 #include <QTableWidget>
 #include <QTabWidget>
@@ -885,3 +886,26 @@ extern "C" int ue_probe_theme_snapshot(const char *path) {
 }
 /** @return 0 до GUI результата, 1 при проверенной кириллице/рендере, -1 при отказе. */
 extern "C" int ue_probe_theme_snapshot_status() { return themeSnapshotStatus.load(); }
+
+namespace {
+std::atomic<uint64_t> selectedLanguage{UINT64_MAX};
+}
+/** Выбирает язык настоящим пунктом меню в GUI-потоке. */
+extern "C" int ue_probe_language(uint64_t id) {
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [=] {
+        if (auto *shell = mainShell())
+            if (auto *item = shell->findChild<QAction *>(QStringLiteral("language-%1").arg(id)))
+                item->trigger();
+    }, Qt::QueuedConnection);
+}
+/** Снимает подтверждённый выбор языка активной вкладки. */
+extern "C" int ue_probe_language_selection() {
+    selectedLanguage.store(UINT64_MAX);
+    return QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
+        if (auto *shell = mainShell())
+            if (auto *menu = shell->findChild<QMenu *>(QStringLiteral("language-menu")))
+                for (auto *item : menu->actions())
+                    if (item->isChecked()) selectedLanguage.store(item->data().toULongLong());
+    }, Qt::QueuedConnection);
+}
+extern "C" uint64_t ue_probe_selected_language() { return selectedLanguage.load(); }

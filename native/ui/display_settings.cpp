@@ -58,6 +58,10 @@ void editorFont(ScintillaEditBase *editor, const QFont &font) {
         editor->send(SCI_STYLESETSIZEFRACTIONAL, style, qRound(font.pointSizeF() * 100));
     }
     editor->setProperty("uniedit-display-font", font);
+    if (editor->property("uniedit-projection").toInt() == UE_WINDOWED)
+        sourceNumberMargin(editor, editor->property("uniedit-source-number-max").toULongLong());
+    else if (editor->property("uniedit-projection").toInt() == UE_FULL)
+        lineNumberMargin(editor, UE_FULL);
     scrollEditorViewport(editor, top, horizontal);
 }
 

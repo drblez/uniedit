@@ -596,6 +596,14 @@ TabState payload v2 сохраняет прежний 32-byte prefix и испо
 Native принимает прежний v1 с нулевым byte 6. Причина выключения остаётся в статусе
 вкладки после других действий. ABI query требует minor не ниже consumer headers.
 
+ABI 1.23 добавляет действие Language (63): arg1 задаёт выбор языка вкладки.
+TabState версии 3 содержит этот выбор в байте 7; версии 1 и 2 читаются с нулём.
+Ноль означает определение по имени файла, 1 — обычный текст; 2–19 соответствуют
+JSON, XML, C/C++, Go, Python, JavaScript/TypeScript, SQL, Shell/Bash, HTML, CSS,
+YAML, Markdown, INI, Makefile, Diff/Patch, Rust, Java и C#.
+Команды StylePalette, StyleRoles и StyleFolds используют arg1 для идентификатора
+фактического языка. Порции другого языка отвергаются с UE_STALE_REVISION.
+
 Один Go coordinator владеет одним активным и одним последним pending снимком.
 Root pin, readonly capabilities Viewport и файлы Bulk отделены от State/WAL.
 Поздние порции отвергаются по binding. Ошибка памяти/I/O/лексера выключает цвет;
@@ -790,8 +798,10 @@ saveGeometry/saveState из `Dialogs.$shell`; обычное применени�
 Dialog kind 13 — ввод запоминаемого неотрицательного числа строк контекста;
 kind 6 остаётся обычным вводом значения. Отмена не выполняет операцию.
 
-Manifest tag 101: 24 байта LE, uint32 schema=1, byte flags columns/follow/autoscroll,
-3 нулевых байта, uint64 xOffset≤MaxInt32, int32 zoom (-100..100), uint32 reserve=0.
+Поле манифеста 101: 24 байта LE, uint32 schema=2, байт признаков
+columns/follow/autoscroll, 3 нулевых байта, uint64 xOffset≤MaxInt32,
+int32 zoom (-100..100), байт выбора языка, 3 нулевых байта. Схема 1 читается
+с нулевым выбором языка и четырьмя нулевыми байтами после zoom.
 Отсутствующее поле означает прежние значения по умолчанию. WordWrap использует
 существующий бит BufferPreferences. Browse сохраняет стандартный SessionDocument
 с SourceRoot=true без Root/History/WAL; текст лога не копируется в checkpoint.

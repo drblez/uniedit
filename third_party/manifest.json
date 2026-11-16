@@ -26,6 +26,13 @@
           "source_file": "src/EditView.cxx",
           "original_source_sha256": "fa7e065466b5194b3adcde30c68f312ea47724b6a63fdae563aad108bd27b5fa",
           "reason": "Окончания строк с обозначениями ←, ↓ и ↵ рисуются линиями в одной символьной ячейке независимо от шрифта."
+        },
+        {
+          "file": "third_party/patches/scintilla-qt-buffer-dpi.diff",
+          "sha256": "33e73619081201ed114244bcc1cb12b24ebd8d2b40e78b57444a8cdf83969e40",
+          "source_file": "qt/ScintillaEditBase/PlatQt.cpp",
+          "original_source_sha256": "51392de4d3df3c6611c4074d9aed02652e2ece46bf703cd6efc6e9458b355f6f",
+          "reason": "Графический буфер наследует DPI окна: на macOS различие 96 и 72 DPI увеличивало шрифт и обрезало номера строк. Копирование ограничено заданной областью без неинициализированного края буфера."
         }
       ]
     },

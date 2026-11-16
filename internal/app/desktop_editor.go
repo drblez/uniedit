@@ -281,12 +281,12 @@ func (o *desktopOwner) tabMetadata(ctx context.Context, r *desktopRecord) error 
 	}
 	readonly := r.pendingProjection || r.editor == nil || state.Mode == document.Browse || r.source.Document.IsReadOnly()
 	line, column := r.browseCoordinates()
-	payload, err := (qt.TabState{Styling: r.styleStatus, Title: title, Format: state.Format, Mode: mode, Dirty: state.Dirty, ReadOnly: readonly, Line: line, Column: column}).Payload()
+	payload, err := (qt.TabState{Styling: r.styleStatus, Language: r.language, Title: title, Format: state.Format, Mode: mode, Dirty: state.Dirty, ReadOnly: readonly, Line: line, Column: column}).Payload()
 	if err != nil {
 		return err
 	}
 	req := o.request(r, qt.SetTabStateCommand)
-	for _, a := range []uint64{qt.RunScriptAction, qt.WrapAction, qt.JSONTreeAction, qt.XMLTreeAction, qt.StructureCursorAction, qt.XPathAction, qt.XMLValidateAction, qt.XMLTextAction, qt.XMLAttributesAction, qt.XMLFoldAction, qt.FoldBlockAction, qt.UnfoldAllAction, qt.JSONValidateAction, qt.JSONLValidateAction, qt.JSONKeysAction, qt.JSONValuesAction, qt.OnlyAction, qt.ContextAction, qt.ExcludeAction, qt.ResetFilterAction, qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction, qt.GoToLineAction} {
+	for _, a := range []uint64{qt.RunScriptAction, qt.WrapAction, qt.JSONTreeAction, qt.XMLTreeAction, qt.StructureCursorAction, qt.XPathAction, qt.XMLValidateAction, qt.XMLTextAction, qt.XMLAttributesAction, qt.XMLFoldAction, qt.FoldBlockAction, qt.UnfoldAllAction, qt.JSONValidateAction, qt.JSONLValidateAction, qt.JSONKeysAction, qt.JSONValuesAction, qt.OnlyAction, qt.ContextAction, qt.ExcludeAction, qt.ResetFilterAction, qt.CloseTabAction, qt.SelectAllAction, qt.CopyAction, qt.FindAction, qt.FindNextAction, qt.HighlightAction, qt.LanguageAction, qt.GoToLineAction} {
 		req.Arg0 |= 1 << a
 	}
 	if r.editor == nil && r.filter == nil {
@@ -888,7 +888,7 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 	if job.action == desktopStyleStatus {
 		styled := job.style
 		r := o.records[document.DocumentID(styled.binding.DocumentID)]
-		if r == nil {
+		if r == nil || uint64(r.styleLanguage) != styled.binding.Arg1 {
 			return DesktopEvent{Kind: "StyleStatus"}, nil
 		}
 		if styled.kind == "StyleDisabled" {
@@ -1079,6 +1079,9 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 			event.SearchRows = r.filter.visible.Stats().Visible
 		}
 		return event, err
+	}
+	if job.action == qt.LanguageAction {
+		return DesktopEvent{Kind: "Action", DocumentID: r.source.Document.Snapshot().ID}, o.selectLanguage(ctx, r, job.arg)
 	}
 	if r.filter != nil && (job.action == qt.NavigateAction || job.action == qt.NextPageAction || job.action == qt.PreviousPageAction || job.action == qt.SeekAction || job.action == qt.GoToLineAction) {
 		err := o.filterNavigation(ctx, r, job)

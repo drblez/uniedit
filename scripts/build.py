@@ -385,7 +385,11 @@ def main() -> int:
                 if binary == "uniedit":
                     linker += ["-X", "main.version=" + args.version]
                     if os.name == "nt":
-                        linker += ["-H=windowsgui"]
+                        resource = output / "lib/uniedit-icon.o"
+                        icons = ROOT / "native/ui/icons"
+                        run([str(Path(cc).with_name("windres.exe")), "-i", str(icons / "uniedit.rc"),
+                             "-o", str(resource), "-O", "coff"], cwd=icons, env=environment)
+                        linker += ["-H=windowsgui", "-linkmode=external", "-extldflags", "'\"" + resource.as_posix() + "\"'"]
                 if sys.platform.startswith("linux"):
                     # Worker исключает LD_LIBRARY_PATH из окружения. RPATH относительно
                     # собственного ELF сохраняет bundled C++ runtime без передачи env/секретов.

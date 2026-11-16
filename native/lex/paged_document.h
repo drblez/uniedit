@@ -115,10 +115,10 @@ class PagedDocument final : public Scintilla::IDocument {
 /** @param length Число styles от текущего cursor.
  * @param styles Заимствованные bytes, не короче length. @return true при успехе; ошибка даёт Failure. */
     bool SCI_METHOD SetStyles(Sci_Position length, const char *styles) override;
-/** @param indicator Не используется: decorations не поддержаны, всегда Failure(UE_LEX_UNSUPPORTED). */
+/** @param indicator Выбор индикатора; поддерживается только очистка без сохранения. */
     void SCI_METHOD DecorationSetCurrentIndicator(int indicator) override;
-/** @param position Не используется. @param value Не используется.
- * @param length Не используется; всегда Failure(UE_LEX_UNSUPPORTED). */
+/** @param position Начало диапазона; @param value Ноль очищает отсутствующие индикаторы.
+ * @param length Длина диапазона; ненулевое value даёт Failure(UE_LEX_UNSUPPORTED). */
     void SCI_METHOD DecorationFillRange(Sci_Position position, int value, Sci_Position length) override;
 /** @param start Первая byte позиция. @param end Конец полуоткрытого диапазона.
  * Сохраняет объединённый changed span без изменения текста; неверный диапазон даёт Failure. */

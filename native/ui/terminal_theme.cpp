@@ -8,6 +8,7 @@
 #include <QVariant>
 #include <QThreadPool>
 #include <QFontMetrics>
+#include <QIcon>
 #include <stdexcept>
 #include <utility>
 
@@ -143,6 +144,7 @@ void applyTerminalTheme(QApplication &application) {
     if (application.property("uniedit-terminal-theme").toBool())
         return;
     const auto font = terminalFont();
+    application.setWindowIcon(QIcon(QStringLiteral(":/uniedit/icons/uniedit.png")));
     application.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     // QStyleSheetStyle::updateStyleSheetFont сохраняет наследование шрифта с этим атрибутом.
     application.setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
@@ -194,6 +196,10 @@ void applyTerminalEditorStyle(ScintillaEditBase *editor) {
     if (!editor)
         throw std::runtime_error("нет виджета проекции");
     const auto font = terminalFont();
+#ifdef Q_OS_MACOS
+    // Прямой вывод длинных строк в QWidget на macOS задерживает навигацию.
+    editor->send(SCI_SETBUFFEREDDRAW, true);
+#endif
     editor->setFont(font);
     const auto family = font.family().toUtf8();
     editor->sends(SCI_STYLESETFONT, STYLE_DEFAULT, family.constData());

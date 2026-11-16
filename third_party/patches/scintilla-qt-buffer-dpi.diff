@@ -1,0 +1,50 @@
+--- a/qt/ScintillaEditBase/PlatQt.cpp
++++ b/qt/ScintillaEditBase/PlatQt.cpp
+@@ -181,6 +181,24 @@
+ 	return std::make_shared<FontAndCharacterSet>(fp);
+ }
+ 
++namespace {
++
++// Разрешение буфера совпадает с окном: QPixmap по умолчанию использует 96 DPI.
++class PixmapWithDpi final : public QPixmap {
++    int dpiX_, dpiY_;
++protected:
++    int metric(PaintDeviceMetric value) const override {
++        if (value == PdmDpiX) return dpiX_;
++        if (value == PdmDpiY) return dpiY_;
++        return QPixmap::metric(value);
++    }
++public:
++    PixmapWithDpi(const QPixmap &pixmap, const QPaintDevice &reference)
++        : QPixmap(pixmap), dpiX_(reference.logicalDpiX()), dpiY_(reference.logicalDpiY()) {}
++};
++
++}
++
+ SurfaceImpl::SurfaceImpl() = default;
+ 
+ SurfaceImpl::SurfaceImpl(int width, int height, SurfaceMode mode_, qreal scale_)
+@@ -289,7 +307,12 @@
+ 
+ std::unique_ptr<Surface> SurfaceImpl::AllocatePixMap(int width, int height)
+ {
+-	return std::make_unique<SurfaceImpl>(width, height, mode, scale);
++    auto surface = std::make_unique<SurfaceImpl>(width, height, mode, scale);
++    auto *pixmap = static_cast<QPixmap *>(surface->device);
++    auto *buffer = new PixmapWithDpi(*pixmap, *device);
++    delete pixmap;
++    surface->device = buffer;
++    return surface;
+ }
+ 
+ std::unique_ptr<Surface> SurfaceImpl_AllocatePixMap(int width, int height, SurfaceMode mode, qreal scale)
+@@ -593,7 +616,7 @@
+ 	SurfaceImpl *source = dynamic_cast<SurfaceImpl *>(&surfaceSource);
+ 	QPixmap *pixmap = static_cast<QPixmap *>(source->GetPaintDevice());
+ 
+-	GetPainter()->drawPixmap(rc.left, rc.top, *pixmap, from.x, from.y, -1, -1);
++	GetPainter()->drawPixmap(rc.left, rc.top, *pixmap, from.x, from.y, rc.Width(), rc.Height());
+ }
+ 
+ std::unique_ptr<IScreenLineLayout> SurfaceImpl::Layout(const IScreenLine *)

@@ -48,7 +48,9 @@ sptr_t prefixMarginWidth(ScintillaEditBase *editor) {
     return editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData());
 }
 
-/** lineNumberMargin показывает native номера только для полного root; Windowed использует глобальную шкалу Go. */
+} // namespace
+
+/** lineNumberMargin рассчитывает ширину номеров по текущему шрифту и числу строк. */
 void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode) {
     if (mode != UE_FULL) {
         editor->setProperty("uniedit-source-number-width", 0);
@@ -61,12 +63,12 @@ void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode) {
     editor->send(SCI_SETMARGINWIDTHN, 0, std::max(natural, prefixMarginWidth(editor)));
 }
 
-} // namespace
-
 void sourceNumberMargin(ScintillaEditBase *editor, quint64 widest) {
     // Ширина берётся по наибольшему пришедшему номеру: запас на 20 цифр показывал при открытии
     // широкое поле, которое затем сжималось. Поле только растёт, чтобы текст не сдвигался
     // при переходе к окну с меньшими номерами.
+    widest = std::max(widest, editor->property("uniedit-source-number-max").toULongLong());
+    editor->setProperty("uniedit-source-number-max", qulonglong(widest));
     const QByteArray sample(QByteArray::number(qulonglong(widest)).size() + 1, '9');
     const auto width = editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, sample.constData());
     const auto natural = std::max<sptr_t>(width, editor->property("uniedit-source-number-width").toLongLong());
@@ -1165,8 +1167,13 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
     if (request.kind == UE_CMD_STYLE_PALETTE) {
         StylePalette palette;
         const auto status = decodePalette(payload, palette);
-        return status == UE_OK ? applyEditorPalette(editor, palette) : status;
+        if (status != UE_OK) return status;
+        editor->setProperty("uniedit-style-language", qulonglong(request.arg1));
+        return applyEditorPalette(editor, palette);
     }
+    if ((request.kind == UE_CMD_STYLE_ROLES || request.kind == UE_CMD_STYLE_FOLDS) &&
+        request.arg1 != editor->property("uniedit-style-language").toULongLong())
+        return UE_STALE_REVISION;
     if (request.kind == UE_CMD_STYLE_ROLES)
         return applyEditorRoles(editor, request.arg0, payload, binding.length);
     if (request.kind == UE_CMD_STYLE_FOLDS)
@@ -1178,6 +1185,10 @@ ue_status NativeController::execute(const ue_request &request, const QByteArray 
         const int zoom=int(request.arg0)-100;
         editor->setProperty("uniedit-zoom",zoom);
         editor->send(SCI_SETZOOM,zoom);
+        if (document.mode == UE_FULL)
+            lineNumberMargin(editor, UE_FULL);
+        else
+            sourceNumberMargin(editor, editor->property("uniedit-source-number-max").toULongLong());
         return UE_OK;
     }
     if (request.kind == UE_CMD_CAPTURE_VIEW) {
@@ -1424,8 +1435,13 @@ ue_status NativeController::executeBrowse(const ue_request &request, const QByte
     if (request.kind == UE_CMD_STYLE_PALETTE) {
         StylePalette palette;
         const auto status = decodePalette(payload, palette);
-        return status == UE_OK ? widget->applyPalette(palette) : status;
+        if (status != UE_OK) return status;
+        widget->setProperty("uniedit-style-language", qulonglong(request.arg1));
+        return widget->applyPalette(palette);
     }
+    if (request.kind == UE_CMD_STYLE_ROLES &&
+        request.arg1 != widget->property("uniedit-style-language").toULongLong())
+        return UE_STALE_REVISION;
     if (request.kind == UE_CMD_STYLE_ROLES)
         return widget->applyRoles(request.arg0, payload);
     if (request.kind == UE_CMD_SHOW_VIEW) {

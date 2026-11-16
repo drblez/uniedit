@@ -47,7 +47,7 @@ def _checks(build: Path, reports: Path) -> list[dict]:
                 ("go-race", ["go", "test", "-count=1", "-race", "-json", "-timeout=20m", "./..."]),
                 ("go-vet", ["go", "vet", "./..."]),
                 ("qt-typing", ["go", "test", "-tags", "integration", "-count=1", "-json", "-failfast", "-timeout=5m",
-                               "-run", "^(TestDesktop(ExternalLaunch|FilesystemReadOnly|OpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors|TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|CopyRightBackspace|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt|QueuedActionsPreserveInputOrder|ClosedTabStaysClosed|PanelVisibilityPersists|WrapPersistsPerTab|LayoutAndPositionPersist|SearchSettingsPersist|BrowseSettingsPersist|ReadOnlyFormatPersists|LegacyDuplicateSession)|TestLuaNative(Base64SelectionAndUndo|FileRunAndUndo|WindowedWholeRoot)|TestJSONNativeFormatValidateQueryUndo|TestXMLNativeFormatQueryAndUndo|TestXMLNativeUnsafeAndXXE|TestStructureJSONLazyPathsNavigationAndStale|TestStructureXMLXPathSharedRoot)$", "./integration/qt"])]
+                               "-run", "^(TestDesktop(ExternalLaunch|FilesystemReadOnly|OpensCLIAndDropWithRealWorkersAndKeepsTabsAfterFileErrors|TypingKeepsNativeDocument|IMEBurst|ContinuousTypingPaint|CopyRightBackspace|WindowedTypingKeepsPage|ShutdownDuringSaveAsPrompt|QueuedActionsPreserveInputOrder|ClosedTabStaysClosed|PanelVisibilityPersists|WrapPersistsPerTab|LayoutAndPositionPersist|SearchSettingsPersist|BrowseSettingsPersist|ReadOnlyFormatPersists|LegacyDuplicateSession)|TestLuaNative(Base64SelectionAndUndo|FileRunAndUndo|WindowedWholeRoot)|TestJSONNativeFormatValidateQueryUndo|TestXMLNativeFormatQueryAndUndo|TestXMLNativeUnsafeAndXXE|TestStructureJSONLazyPathsNavigationAndStale|TestStructureXMLXPathSharedRoot|TestLanguageSelectionStylesAndRestores|TestLanguageChangeSurvivesPreviousLexerFailure|TestDevelopmentSettingsPersistAndFit)$", "./integration/qt"])]
     env = os.environ.copy()
     env.update(UNIEDIT_TEST_WORKER=str(build / "bin/uniedit-worker.exe"),
                UNIEDIT_TEST_LOCAL_DIR=str(build), QT_QPA_PLATFORM="offscreen",
@@ -82,6 +82,12 @@ def _checks(build: Path, reports: Path) -> list[dict]:
             item["settings_native"] = settings
             if settings["status"] != "PASS":
                 item.update(status="FAIL", exit_code=settings["exit_code"])
+            item["editor_native"] = []
+            for suite in ["interface_fonts", "language_menu", "buffer_dpi"]:
+                editor = _logged_check("qt-" + suite + "-native", [sys.executable, "scripts/test-native.py", "--build", str(build), "--suite", suite], command_env, reports)
+                item["editor_native"].append(editor)
+                if editor["status"] != "PASS":
+                    item.update(status="FAIL", exit_code=editor["exit_code"])
         checks.append(item)
     return checks
 

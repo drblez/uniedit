@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"git.drblez.ru/drblez/uniedit/internal/document"
+	"git.drblez.ru/drblez/uniedit/internal/highlight"
 )
 
 // TabState — metadata единственной Go-модели, не копия текста/истории в Qt.
@@ -14,6 +15,8 @@ import (
 type TabState struct {
 	// Styling остаётся видимым в статусе после других действий пользователя.
 	Styling StylingStatus
+	// Language — идентификатор выбора подсветки; ноль означает автоматический выбор.
+	Language uint8
 	// Title — пользовательский заголовок UTF-8 без NUL, не rich text.
 	Title string
 	// Format — encoding/BOM и EOL только нового ввода.
@@ -26,16 +29,20 @@ type TabState struct {
 	Line, Column document.Count
 }
 
-// Payload кодирует s в ABI metadata v2: UTF-8 title, uint64 позиции и статус цвета.
+// Payload кодирует s в ABI metadata v3: UTF-8 title, uint64 позиции и статус цвета.
 // Возвращает owned byte-срез либо Invalid при неверном формате, координатах,
 // строке/режиме/статусе; native payload handle этим методом не создаётся.
 func (s TabState) Payload() ([]byte, error) {
+	if _, err := highlight.LanguageFromID(s.Language); err != nil {
+		return nil, &Error{Status: Invalid}
+	}
 	if s.Styling > StyleUnavailable || s.Format.Validate() != nil || !s.Mode.Valid() || s.Line.Validate() != nil || s.Column.Validate() != nil || s.Line.Known && s.Line.Value == 0 || s.Column.Known && s.Column.Value == 0 || s.Mode == document.Browse && !s.ReadOnly || !utf8.ValidString(s.Title) || strings.ContainsRune(s.Title, 0) || len(s.Title) > MaxPayloadBytes-32 {
 		return nil, &Error{Status: Invalid}
 	}
 	data := make([]byte, 32+len(s.Title))
-	binary.LittleEndian.PutUint16(data, 2)
+	binary.LittleEndian.PutUint16(data, 3)
 	data[6] = byte(s.Styling)
+	data[7] = s.Language
 	if s.Dirty {
 		data[2] |= 1
 	}
@@ -93,7 +100,7 @@ func (s TabState) Payload() ([]byte, error) {
 // Возвращает маску либо Invalid для неизвестного действия/сдвига за границу.
 func ActionCapability(action uint64) (uint64, error) {
 	switch action {
-	case HighlightAction, SelectAllAction, UndoAction, RedoAction, SaveAction, NewAction, OpenAction, SaveAsAction, CopyAction, CutAction, PasteAction, FindAction, FindNextAction, ReplaceAction, CloseTabAction:
+	case LanguageAction, HighlightAction, SelectAllAction, UndoAction, RedoAction, SaveAction, NewAction, OpenAction, SaveAsAction, CopyAction, CutAction, PasteAction, FindAction, FindNextAction, ReplaceAction, CloseTabAction:
 		return uint64(1) << action, nil
 	default:
 		return 0, &Error{Status: Invalid}

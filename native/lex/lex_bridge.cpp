@@ -39,6 +39,20 @@ constexpr Property xmlProperties[] = {{"fold", "1"},
                                       {"lexer.xml.allow.scripts", "0"}};
 /** xmlWords оставляет внешние keyword списки пустыми для XML. */
 constexpr const char *xmlWords[] = {"", "", "", "", "", ""};
+constexpr Property developmentProperties[] = {{"fold", "1"}};
+constexpr Property goProperties[] = {{"fold", "1"}, {"lexer.cpp.backquoted.strings", "1"}};
+constexpr Property jsProperties[] = {{"fold", "1"}, {"lexer.cpp.backquoted.strings", "1"}, {"lexer.cpp.escape.sequence", "1"}};
+constexpr Property htmlProperties[] = {{"fold", "1"}, {"lexer.html.allow.asp", "0"}, {"lexer.html.allow.php", "0"}};
+constexpr const char *cppWords[] = {"alignas alignof asm auto bool break case catch char class const constexpr continue decltype default delete do double else enum explicit export extern false float for friend goto if inline int long namespace new noexcept nullptr operator private protected public register reinterpret_cast return short signed sizeof static static_assert struct switch template this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while"};
+constexpr const char *goWords[] = {"break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr"};
+constexpr const char *pythonWords[] = {"False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield"};
+constexpr const char *javascriptWords[] = {"abstract any as async await bigint boolean break case catch class const constructor continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let module namespace never new null number object of package private protected public readonly return set static string super switch symbol this throw true try type typeof undefined unique unknown var void while with yield"};
+constexpr const char *sqlWords[] = {"add all alter and any as asc begin between by case check column commit constraint create cross database default delete desc distinct drop else end except exists false foreign from full function grant group having in index inner insert intersect into is join key left like limit not null offset on or order outer primary procedure references returning right rollback schema select set table then top transaction trigger true union unique update using values view when where with"};
+constexpr const char *shellWords[] = {"alias bg break case cd command continue declare do done echo elif else esac eval exec exit export false fg fi for function getopts hash if in jobs kill let local printf pwd read readonly return set shift source test then time trap true type typeset ulimit umask unalias unset until wait while"};
+constexpr const char *yamlWords[] = {"false null true yes no on off"};
+constexpr const char *rustWords[] = {"Self as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while"};
+constexpr const char *javaWords[] = {"abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public record return sealed short static strictfp super switch synchronized this throw throws transient true false null try var void volatile while yield"};
+constexpr const char *csharpWords[] = {"abstract as async await base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly record ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while yield"};
 /** Configuration связывает имя статически доступного lexer и фиксированные свойства/списки с точными counts. */
 struct Configuration {
     const char *name;
@@ -47,13 +61,45 @@ struct Configuration {
     const char *const *words;
     uint32_t wordCount;
 };
-/** config выбирает только встроенный JSON/XML; неизвестный language даёт Failure. */
+/** config выбирает встроенный лексер; неизвестный язык даёт Failure. */
 Configuration config(uint32_t language) {
     switch (language) {
     case UE_LEX_JSON:
         return {"json", jsonProperties, 4, jsonWords, 2};
     case UE_LEX_XML:
         return {"xml", xmlProperties, 13, xmlWords, 6};
+    case UE_LEX_CPP:
+        return {"cpp", developmentProperties, 1, cppWords, 1};
+    case UE_LEX_GO:
+        return {"cpp", goProperties, 2, goWords, 1};
+    case UE_LEX_PYTHON:
+        return {"python", developmentProperties, 1, pythonWords, 1};
+    case UE_LEX_JAVASCRIPT:
+        return {"cpp", jsProperties, 3, javascriptWords, 1};
+    case UE_LEX_SQL:
+        return {"sql", developmentProperties, 1, sqlWords, 1};
+    case UE_LEX_SHELL:
+        return {"bash", developmentProperties, 1, shellWords, 1};
+    case UE_LEX_HTML:
+        return {"hypertext", htmlProperties, 3, nullptr, 0};
+    case UE_LEX_CSS:
+        return {"css", developmentProperties, 1, nullptr, 0};
+    case UE_LEX_YAML:
+        return {"yaml", developmentProperties, 1, yamlWords, 1};
+    case UE_LEX_MARKDOWN:
+        return {"markdown", developmentProperties, 1, nullptr, 0};
+    case UE_LEX_INI:
+        return {"props", developmentProperties, 1, nullptr, 0};
+    case UE_LEX_MAKEFILE:
+        return {"makefile", developmentProperties, 1, nullptr, 0};
+    case UE_LEX_DIFF:
+        return {"diff", developmentProperties, 1, nullptr, 0};
+    case UE_LEX_RUST:
+        return {"rust", developmentProperties, 1, rustWords, 1};
+    case UE_LEX_JAVA:
+        return {"cpp", developmentProperties, 1, javaWords, 1};
+    case UE_LEX_CSHARP:
+        return {"cpp", developmentProperties, 1, csharpWords, 1};
     default:
         throw Failure(UE_LEX_INVALID);
     }

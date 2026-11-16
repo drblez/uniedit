@@ -24,6 +24,9 @@ int ue_probe_line_mark(uint64_t line,const char *text,int submit);
 int ue_probe_line_marked();
 int ue_probe_command(const char *text);
 int ue_probe_command_submitted();
+int ue_probe_language(uint64_t id);
+int ue_probe_language_selection();
+uint64_t ue_probe_selected_language();
 int ue_probe_navigation(uint64_t view,uint32_t key,uint32_t modifiers);
 int ue_probe_sample_document(uint64_t view);
 uint64_t ue_probe_document(void);
@@ -366,3 +369,7 @@ func themeSnapshot(path string) bool {
 
 // themeSnapshotStatus возвращает 0 ожидания, 1 успеха либо -1 отказа glyph/рендера.
 func themeSnapshotStatus() int { return int(C.ue_probe_theme_snapshot_status()) }
+
+func chooseLanguage(id uint64) bool { return C.ue_probe_language(C.uint64_t(id)) != 0 }
+func sampleLanguage() bool          { return C.ue_probe_language_selection() != 0 }
+func currentLanguage() uint64       { return uint64(C.ue_probe_selected_language()) }

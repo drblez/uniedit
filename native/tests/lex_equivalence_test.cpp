@@ -50,6 +50,22 @@ private slots:
         << int(UE_LEX_XML);
     QTest::newRow("xml-standalone-cr")
         << QByteArray("<r>\r<x/>\r\n<y>z</y>\n</r>") << int(UE_LEX_XML);
+    QTest::newRow("cpp") << QByteArray("int main() { /* comment */ return 42; }\n") << int(UE_LEX_CPP);
+    QTest::newRow("go") << QByteArray("package main\n// comment\nfunc main() { println(`text`) }\n") << int(UE_LEX_GO);
+    QTest::newRow("python") << QByteArray("# comment\ndef greet():\n    return \"text\"\n") << int(UE_LEX_PYTHON);
+    QTest::newRow("javascript") << QByteArray("// comment\nconst text = `hello`;\n") << int(UE_LEX_JAVASCRIPT);
+    QTest::newRow("sql") << QByteArray("-- comment\nSELECT name FROM users WHERE id = 42;\n") << int(UE_LEX_SQL);
+    QTest::newRow("shell") << QByteArray("#!/bin/sh\nif true; then echo \"$HOME\"; fi\n") << int(UE_LEX_SHELL);
+    QTest::newRow("html") << QByteArray("<html><body class=\"x\">text</body></html>\n") << int(UE_LEX_HTML);
+    QTest::newRow("css") << QByteArray("/* comment */\nbody { color: \"red\"; }\n") << int(UE_LEX_CSS);
+    QTest::newRow("yaml") << QByteArray("# comment\nname: true\n") << int(UE_LEX_YAML);
+    QTest::newRow("markdown") << QByteArray("# Title\n**bold** and `code`\n") << int(UE_LEX_MARKDOWN);
+    QTest::newRow("ini") << QByteArray("; comment\n[section]\nkey=value\n") << int(UE_LEX_INI);
+    QTest::newRow("makefile") << QByteArray("# comment\nall: target\n\techo $(VALUE)\n") << int(UE_LEX_MAKEFILE);
+    QTest::newRow("diff") << QByteArray("--- old\n+++ new\n@@ -1 +1 @@\n-old\n+new\n") << int(UE_LEX_DIFF);
+    QTest::newRow("rust") << QByteArray("// comment\nfn main() { let x = \"text\"; }\n") << int(UE_LEX_RUST);
+    QTest::newRow("java") << QByteArray("// comment\npublic class Main { int value = 42; }\n") << int(UE_LEX_JAVA);
+    QTest::newRow("csharp") << QByteArray("// comment\npublic class Main { string value = \"text\"; }\n") << int(UE_LEX_CSHARP);
     QTest::newRow("empty") << QByteArray("") << int(UE_LEX_JSON);
     QTest::newRow("invalid-surrogate-triple")
         << QByteArray::fromHex("eda080") << int(UE_LEX_JSON);
@@ -82,7 +98,7 @@ private slots:
     DiskIO second("{}");
     uniedit::lex::PagedDocument unsupported(second, 2);
     QVERIFY_THROWS_EXCEPTION(uniedit::lex::Failure,
-                             unsupported.DecorationSetCurrentIndicator(0));
+                             unsupported.DecorationFillRange(0, 1, 1));
     QCOMPARE(unsupported.status(), UE_LEX_UNSUPPORTED);
   }
   /** Символы, ширины и относительные позиции у недопустимых байтов совпадают с

@@ -31,6 +31,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\uniedit.exe
+SetupIconFile=..\..\native\ui\icons\uniedit.ico
 OutputDir={#OutputDir}
 OutputBaseFilename=UniEdit-{#AppVersion}-windows-amd64-setup
 Compression=lzma2

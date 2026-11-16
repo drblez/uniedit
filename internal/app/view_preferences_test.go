@@ -8,7 +8,7 @@ import (
 
 // TestViewPreferencesRoundTrip проверяет границы zoom/scroll и независимость режимов.
 func TestViewPreferencesRoundTrip(t *testing.T) {
-	for _, p := range []desktopViewPreferences{{}, {XOffset: math.MaxInt32, Zoom: 100, Columns: true, Follow: true, AutoScroll: true}, {Zoom: -100, AutoScroll: true}} {
+	for _, p := range []desktopViewPreferences{{}, {XOffset: math.MaxInt32, Zoom: 100, Columns: true, Follow: true, AutoScroll: true}, {Zoom: -100, AutoScroll: true, Language: 19}} {
 		data, err := p.encode()
 		if err != nil {
 			t.Fatal(err)
@@ -46,5 +46,15 @@ func TestViewPreferencesRejectUnknownData(t *testing.T) {
 	}
 	if _, err := decodeViewPreferences(good[:23]); err == nil {
 		t.Fatal("truncated")
+	}
+}
+
+// TestViewPreferencesAcceptPreviousSchema сохраняет чтение сеансов без выбора языка.
+func TestViewPreferencesAcceptPreviousSchema(t *testing.T) {
+	data, _ := (desktopViewPreferences{Columns: true}).encode()
+	binary.LittleEndian.PutUint32(data[:4], 1)
+	p, err := decodeViewPreferences(data[:])
+	if err != nil || !p.Columns || p.Language != 0 {
+		t.Fatal(p, err)
 	}
 }

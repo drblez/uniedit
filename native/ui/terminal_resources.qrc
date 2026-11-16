@@ -2,4 +2,7 @@
   <qresource prefix="/uniedit/fonts">
     <file alias="3270-Regular.ttf">fonts/3270-Regular.ttf</file>
   </qresource>
+  <qresource prefix="/uniedit/icons">
+    <file alias="uniedit.png">icons/uniedit.png</file>
+  </qresource>
 </RCC>

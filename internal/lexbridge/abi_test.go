@@ -84,7 +84,11 @@ func requestFor(t *testing.T, language highlight.Language, text string) Request 
 	return Request{OperationID: 7, GenerationID: 1, Key: key, SourceBytes: uint64(len(text)), CacheBytes: 256 << 10, PageBytes: 17}
 }
 func TestNativeCatalogEqualsClosedGoCatalog(t *testing.T) {
-	for _, language := range []highlight.Language{highlight.JSON, highlight.XML} {
+	for id := uint8(2); id < 20; id++ {
+		language, err := highlight.LanguageFromID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := Configuration(language); err != nil {
 			t.Fatal(language, err)
 		}
@@ -188,5 +192,51 @@ func TestMalformedRequestIsRejectedBeforeNativeIO(t *testing.T) {
 		if _, err := Run(context.Background(), request, files); StatusOf(err) != Invalid || files.reads != 0 {
 			t.Fatal(err, files.reads)
 		}
+	}
+}
+
+// TestDevelopmentLanguagesProduceSemanticStyles выполняет настоящие лексеры на дисковых страницах.
+func TestDevelopmentLanguagesProduceSemanticStyles(t *testing.T) {
+	for _, item := range []struct {
+		language highlight.Language
+		text     string
+	}{
+		{highlight.CPP, "int main() { /* comment */ return 42; }\n"},
+		{highlight.Go, "package main\n// comment\nfunc main() { println(`text`) }\n"},
+		{highlight.Python, "# comment\ndef greet():\n    return \"text\"\n"},
+		{highlight.JavaScript, "// comment\nconst text = `hello`;\n"},
+		{highlight.SQL, "-- comment\nSELECT name FROM users WHERE id = 42;\n"},
+		{highlight.Shell, "#!/bin/sh\nif true; then echo \"$HOME\"; fi\n"},
+		{highlight.HTML, "<html><body class=\"x\">text</body></html>\n"},
+		{highlight.CSS, "/* comment */\nbody { color: \"red\"; }\n"},
+		{highlight.YAML, "# comment\nname: true\n"},
+		{highlight.Markdown, "# Title\n**bold** and `code`\n"},
+		{highlight.INI, "; comment\n[section]\nkey=value\n"},
+		{highlight.Makefile, "# comment\nall: target\n\techo $(VALUE)\n"},
+		{highlight.Diff, "--- old\n+++ new\n@@ -1 +1 @@\n-old\n+new\n"},
+		{highlight.Rust, "// comment\nfn main() { let x = \"text\"; }\n"},
+		{highlight.Java, "// comment\npublic class Main { int value = 42; }\n"},
+		{highlight.CSharp, "// comment\npublic class Main { string value = \"text\"; }\n"},
+	} {
+		t.Run(string(item.language), func(t *testing.T) {
+			files := newStreams(t, item.text)
+			if _, err := Run(context.Background(), requestFor(t, item.language, item.text), files); err != nil {
+				t.Fatal(err)
+			}
+			styles := make([]byte, len(item.text))
+			if _, err := files.files[Styles].ReadAt(styles, 0); err != nil {
+				t.Fatal(err)
+			}
+			colored := false
+			for _, style := range styles {
+				if highlight.RoleOf(item.language, style) != highlight.PlainText {
+					colored = true
+					break
+				}
+			}
+			if !colored {
+				t.Fatal("лексер не выделил ни одного синтаксического элемента")
+			}
+		})
 	}
 }

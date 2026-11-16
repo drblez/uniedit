@@ -11,6 +11,8 @@
 
 class ScintillaEditBase;
 namespace uniedit {
+/** lineNumberMargin пересчитывает поле номеров после смены шрифта или масштаба. */
+void lineNumberMargin(ScintillaEditBase *editor, ue_projection mode);
 /** sourceNumberMargin расширяет поле номеров исходных строк Windowed до ширины номера widest;
  * поле не сужается, чтобы прокрутка к меньшим номерам не сдвигала текст. */
 void sourceNumberMargin(ScintillaEditBase *editor, quint64 widest);

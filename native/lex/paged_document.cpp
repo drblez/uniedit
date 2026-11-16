@@ -484,10 +484,13 @@ bool SCI_METHOD PagedDocument::SetStyles(Sci_Position length, const char *styles
     return true;
 }
 void SCI_METHOD PagedDocument::DecorationSetCurrentIndicator(int) {
-    state_->fail(UE_LEX_UNSUPPORTED);
 }
-void SCI_METHOD PagedDocument::DecorationFillRange(Sci_Position, int, Sci_Position) {
-    state_->fail(UE_LEX_UNSUPPORTED);
+void SCI_METHOD PagedDocument::DecorationFillRange(Sci_Position, int value, Sci_Position) {
+    // LexerPython::Lex очищает индикатор до length+1 (StyleContext::endPos),
+    // даже при tab.timmy.whinge.level=0; индикаторы здесь не хранятся.
+    if (value)
+        state_->fail(UE_LEX_UNSUPPORTED);
+
 }
 void SCI_METHOD PagedDocument::ChangeLexerState(Sci_Position start, Sci_Position end) {
     if (start < 0 || end < start || uint64_t(end) > state_->length)

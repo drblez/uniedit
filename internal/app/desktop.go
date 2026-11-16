@@ -174,6 +174,10 @@ type desktopRecord struct {
 	pendingProjection bool
 	// hidden удерживает дополнительный native handle при неизвестном Dispose/swap.
 	hidden *desktopRecord
+	// language сохраняет выбор подсветки независимо от текста и истории.
+	language uint8
+	// styleLanguage связывает результат лексера с текущим языком подсветки.
+	styleLanguage uint8
 	// styleUsed позволяет сбросить прежнюю тему при Save As в обычный текст.
 	styleUsed   bool
 	styleStatus qt.StylingStatus

@@ -79,7 +79,7 @@ class MainWindow final : public QMainWindow {
     /** Проверяет полную metadata до изменения заголовка/меню/статуса.
      * @param handle Существующий native вид.
      * @param capabilities Bitmask разрешённых действий Go.
-     * @param payload Заимствованный TabState v1/v2 с uint64 координатами и UTF-8 title.
+     * @param payload Заимствованный TabState v1/v2/v3 с uint64 координатами и UTF-8 title.
      * @return UE_OK либо invalid/stale; ошибочный payload не применяется частично. */
     ue_status applyState(ue_handle handle, uint64_t capabilities, const QByteArray &payload);
     /** @param capabilities Маска New/Open/OpenEncoding/Cancel; прочие bits запрещены.
@@ -183,7 +183,7 @@ class MainWindow final : public QMainWindow {
         uint64_t document = 0, revision = 0, generation = 0, capabilities = 0;
         QString title, encoding, eol, position, mode;
         /** styling хранит безопасный enum состояния цвета до обновления вкладки. */
-        uint8_t styling = 0;
+        uint8_t styling = 0, language = 0;
         /** nativePosition допускает точные локальные координаты только полного root. */
         bool nativePosition = false;
         /** Глобальные raw координаты независимы от int координат Qt. */
@@ -231,6 +231,9 @@ class MainWindow final : public QMainWindow {
 /** views_ связывает только живые вкладки; actions_ — QObject menu actions, не команды ОС. */
     std::unordered_map<ue_handle, Tab> views_;
     std::unordered_map<uint64_t, QAction *> actions_;
+    QMenu *languageMenu_;
+    /** Создаёт меню встроенных языков подсветки. */
+    void languageActions();
 /** action создаёт QObject menu action и направляет его ID в общий Go dispatcher. */
     QAction *action(QMenu *menu, uint64_t id, const QString &title, const QKeySequence &key);
 /** active возвращает native handle текущей вкладки либо ноль. */
@@ -249,10 +252,10 @@ class MainWindow final : public QMainWindow {
     ue_status send(uint64_t action, ue_handle view = 0, uint64_t argument = 0) noexcept;
     /** Публикует действие пользователя; при UE_BUSY удерживает его до кредита очереди.
      * @param action ID действия; @param view Вкладка либо ноль для активной. */
-    void trigger(uint64_t action, ue_handle view = 0);
+    void trigger(uint64_t action, ue_handle view = 0, uint64_t argument = 0);
     /** actionRetry_ повторяет доставку одного удержанного heldAction_/heldView_. */
     QTimer actionRetry_;
-    uint64_t heldAction_ = 0;
+    uint64_t heldAction_ = 0, heldArgument_ = 0;
     ue_handle heldView_ = 0;
     bool actionHeld_ = false;
 };

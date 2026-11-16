@@ -24,8 +24,26 @@ typedef enum ue_lex_status {
     UE_LEX_FAILURE = 7,
     UE_LEX_UNSUPPORTED = 8
 } ue_lex_status;
-/** Только встроенные UE_LEX_JSON=1/UE_LEX_XML=2; plugin paths не принимаются. */
-typedef enum ue_lex_language { UE_LEX_JSON = 1, UE_LEX_XML = 2 } ue_lex_language;
+/** Встроенные лексеры; пути внешних модулей не принимаются. */
+typedef enum ue_lex_language {
+    UE_LEX_JSON = 1, UE_LEX_XML = 2,
+    UE_LEX_CPP = 3,
+    UE_LEX_GO = 4,
+    UE_LEX_PYTHON = 5,
+    UE_LEX_JAVASCRIPT = 6,
+    UE_LEX_SQL = 7,
+    UE_LEX_SHELL = 8,
+    UE_LEX_HTML = 9,
+    UE_LEX_CSS = 10,
+    UE_LEX_YAML = 11,
+    UE_LEX_MARKDOWN = 12,
+    UE_LEX_INI = 13,
+    UE_LEX_MAKEFILE = 14,
+    UE_LEX_DIFF = 15,
+    UE_LEX_RUST = 16,
+    UE_LEX_JAVA = 17,
+    UE_LEX_CSHARP = 18
+} ue_lex_language;
 /** SOURCE=0 readonly bytes; STYLES=1 byte styles, LINES=2 line starts,
  * STATES=3 line states и FOLDS=4 fold levels — отдельные производные потоки. */
 typedef enum ue_lex_stream {
@@ -62,7 +80,7 @@ typedef struct ue_lex_callbacks {
     ue_lex_write_fn write;
     ue_lex_check_fn check;
 } ue_lex_callbacks;
-/** Frozen запрос: size/major — layout, language — JSON/XML, page_bytes 1..64 КиБ;
+/** Frozen запрос: size/major — layout, language — встроенный лексер, page_bytes 1..64 КиБ;
  * operation_id/generation_id ненулевые, source_bytes — uint64 длина источника,
  * cache_bytes — заранее допущенный bounded credit не больше 32 МиБ. */
 typedef struct ue_lex_request {
@@ -88,13 +106,13 @@ typedef struct ue_lex_result {
 ue_lex_status ue_lex_run(const ue_lex_request *request, const ue_lex_callbacks *callbacks,
                          ue_lex_result *result) UE_LEX_NOEXCEPT;
 /** Возвращает размеры закрытой compile-time конфигурации, без plugins.
- * @param language JSON/XML enum. @param properties Выход числа свойств.
+ * @param language Значение ue_lex_language. @param properties Выход числа свойств.
  * @param wordlists Выход числа словарей. @return UE_LEX_OK либо INVALID/UNSUPPORTED/ошибка. */
 ue_lex_status ue_lex_config_counts(uint32_t language, uint32_t *properties,
                                    uint32_t *wordlists) UE_LEX_NOEXCEPT;
 // kind: 1 property name, 2 value, 3 wordlist. Копирование в caller-owned buffer.
 /** Копирует одну запись whitelist в caller-owned память.
- * @param language JSON/XML enum. @param kind 1 имя свойства, 2 значение, 3 словарь.
+ * @param language Значение ue_lex_language. @param kind 1 имя свойства, 2 значение, 3 словарь.
  * @param index Номер записи с нуля. @param out Выходной буфер capacity bytes.
  * @param capacity Размер буфера. @param written Результат числа bytes.
  * @return UE_LEX_OK либо INVALID/RESOURCE/UNSUPPORTED; borrowed указатель не возвращается. */

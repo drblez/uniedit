@@ -6,7 +6,7 @@ import (
 	"sort"
 )
 
-// Language выбирает встроенный JSON/XML lexer, простой Log либо нейтральный Plain.
+// Language выбирает встроенный лексер либо обычный текст без окраски.
 type Language string
 
 // JSON/XML используют закреплённую LexillaVersion=5.5.5; Log имеет
@@ -31,9 +31,8 @@ type Configuration struct {
 	WordLists      []string
 }
 
-// ConfigurationFor принимает language JSON/XML/Log/Plain и возвращает owned
-// Configuration с закрытым Lexer/Version, сортированными Properties и WordLists
-// либо ErrInvalid. Данные compile-time, внешние пути/расширения не загружаются.
+// ConfigurationFor возвращает встроенную конфигурацию языка либо ErrInvalid.
+// Свойства упорядочены по имени; внешние модули и словари не загружаются.
 func ConfigurationFor(language Language) (Configuration, error) {
 	c := Configuration{Language: language, Version: LexillaVersion}
 	switch language {
@@ -56,7 +55,7 @@ func ConfigurationFor(language Language) (Configuration, error) {
 		c.Lexer = "none"
 		c.Version = "1"
 	default:
-		return Configuration{}, ErrInvalid
+		return developmentConfiguration(language)
 	}
 	sort.Slice(c.Properties, func(i, j int) bool { return c.Properties[i].Name < c.Properties[j].Name })
 	return c, nil
@@ -150,7 +149,7 @@ func RoleOf(language Language, style uint8) Role {
 			return DebugRole
 		}
 	}
-	return PlainText
+	return developmentRole(language, style)
 }
 
 // Appearance задаёт Foreground native palette цвета и Bold/Italic/Underline

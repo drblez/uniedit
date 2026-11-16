@@ -324,14 +324,16 @@ const (
 	SwapViewCommand = C.UE_CMD_SWAP_VIEW
 	// NavigateLocalCommand — Выполнить навигацию и вернуть owned snapshot.
 	NavigateLocalCommand = C.UE_CMD_NAVIGATE_LOCAL
-	// StylePaletteCommand — Палитра общих ролей и сброс прежнего цвета.
+	// StylePaletteCommand задаёт палитру и язык подсветки в Arg1.
 	StylePaletteCommand = C.UE_CMD_STYLE_PALETTE
-	// StyleRolesCommand — Порция семантических ролей, arg0=локальный offset.
+	// StyleRolesCommand передаёт роли: Arg0 — смещение, Arg1 — идентификатор языка.
 	StyleRolesCommand = C.UE_CMD_STYLE_ROLES
-	// StyleFoldsCommand — Порция fold levels, arg0=первая локальная строка.
+	// StyleFoldsCommand передаёт уровни свёртки: Arg0 — первая строка, Arg1 — язык.
 	StyleFoldsCommand = C.UE_CMD_STYLE_FOLDS
 	// HighlightAction — Явный повтор/выключение подсветки после отказа.
 	HighlightAction = C.UE_ACTION_HIGHLIGHT
+	// LanguageAction выбирает язык подсветки текущей вкладки.
+	LanguageAction = C.UE_ACTION_LANGUAGE
 	// DialogCommand открывает неблокирующий диалог с correlation token.
 	// kind 13 запоминает число строк контекста; kind 6 — ввод текущей операции.
 	DialogCommand = C.UE_CMD_DIALOG

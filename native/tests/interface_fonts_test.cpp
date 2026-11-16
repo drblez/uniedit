@@ -7,8 +7,11 @@
 #include <QDialog>
 #include <QDockWidget>
 #include <QFontComboBox>
+#include <QElapsedTimer>
+#include <QDir>
 #include <QFontDatabase>
 #include <QJsonDocument>
+#include <QIcon>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
@@ -37,6 +40,152 @@ class InterfaceFontsTest final : public QObject {
 private slots:
     void initTestCase() { uniedit::applyTerminalTheme(*qApp); }
     void cleanup() { QApplication::setFont(uniedit::terminalFont()); }
+
+    void applicationIconUsesTerminalColors() {
+        const auto icon = QApplication::windowIcon().pixmap(256).toImage();
+        QVERIFY(!icon.isNull());
+        const auto colorAt = [&](int x, int y) {
+            return icon.pixelColor(x * icon.width() / 512, y * icon.height() / 512);
+        };
+        QCOMPARE(colorAt(150, 200), QColor("#39f578"));
+        QCOMPARE(colorAt(336, 160), QColor("#59deed"));
+        QCOMPARE(colorAt(0, 0).alpha(), 0);
+    }
+
+    void fullLineNumbersFollowFontSize_data() {
+        QTest::addColumn<bool>("fit");
+        QTest::newRow("fixed") << false;
+        QTest::newRow("fit") << true;
+    }
+
+    void fullLineNumbersFollowFontSize() {
+        QFETCH(bool, fit);
+        uniedit::MainWindow window([](ue_event) { return UE_OK; });
+        uniedit::NativeController controller({});
+        QCOMPARE(controller.attachShell(&window), UE_OK);
+        const auto text = QByteArray("line\n").repeated(230);
+        ue_request request{}; ue_event reply{};
+        request.kind = UE_CMD_CREATE_EDITOR; request.flags = UE_FULL;
+        request.document_id = 1; request.expected_revision = 1;
+        request.window_generation = 1; request.arg0 = 1;
+        QCOMPARE(controller.execute(request, {}, reply), UE_OK);
+        request.view_handle = reply.view_handle;
+        request.kind = UE_CMD_BEGIN_PROJECTION; request.window_generation = 2;
+        request.arg1 = text.size();
+        QCOMPARE(controller.execute(request, {}, reply), UE_OK);
+        request.kind = UE_CMD_APPEND_PROJECTION; request.arg0 = 0;
+        QCOMPARE(controller.execute(request, text, reply), UE_OK);
+        request.kind = UE_CMD_FINISH_PROJECTION;
+        QCOMPARE(controller.execute(request, {}, reply), UE_OK);
+        QCOMPARE(controller.syncShell(request.view_handle), UE_OK);
+        auto *editor = window.findChild<ScintillaEditBase *>(QStringLiteral("uniedit-editor-%1").arg(request.view_handle));
+        QVERIFY(editor);
+        auto display = settings(); display["size"] = 48; display["fit"] = fit;
+        display["columns"] = 132; display["rows"] = 50;
+        if (fit) {
+            display["family"] = QStringLiteral("IBM 3270 Semi-Narrow");
+            display["ui_match_text"] = true;
+        }
+        ue_request profileRequest{}; profileRequest.arg0 = 1;
+        window.resize(1800, 900); window.show();
+        QCOMPARE(window.profile(profileRequest, QJsonDocument(profile(display)).toJson()), UE_OK);
+        QTRY_VERIFY(editor->send(SCI_GETMARGINWIDTHN, 0) >= editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "9999"));
+        if (fit) {
+            const auto previous = editor->font().pointSizeF();
+            window.resize(2200, 900);
+            QTRY_VERIFY(editor->font().pointSizeF() > previous);
+            QTRY_VERIFY(editor->send(SCI_GETMARGINWIDTHN, 0) >= editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "9999"));
+        }
+        request.kind = UE_CMD_ZOOM; request.arg0 = 112; request.arg1 = 0;
+        QCOMPARE(controller.execute(request, {}, reply), UE_OK);
+        QTRY_VERIFY(editor->send(SCI_GETMARGINWIDTHN, 0) >= editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "9999"));
+        editor->send(SCI_SETFIRSTVISIBLELINE, 56);
+        QTest::qWait(100);
+        const auto rendered = editor->viewport()->grab().toImage();
+        const auto ratio = rendered.devicePixelRatio();
+        const int margin = int(editor->send(SCI_GETMARGINWIDTHN, 0) * ratio);
+        const int textWidth = int(editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "57") * ratio);
+        int firstInk = margin;
+        const int height = int(editor->send(SCI_TEXTHEIGHT, 56) * ratio);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < margin; ++x) {
+                const auto color = rendered.pixelColor(x, y);
+                if (color.green() > 60 && color.green() > color.red() && color.green() > color.blue())
+                    firstInk = std::min(firstInk, x);
+            }
+        QVERIFY(firstInk < margin);
+        QVERIFY2(firstInk >= margin - textWidth - int(4 * ratio), "Номер обрезан слева");
+        QVERIFY(rendered.save(QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+            QStringLiteral("../../../reports/full-line-numbers-%1.png").arg(fit ? "fit" : "fixed"))));
+    }
+
+    void longLinesRepaintWithinNavigationBudget() {
+        uniedit::MainWindow window([](ue_event) { return UE_OK; });
+        auto *editor = new ScintillaEditBase;
+        uniedit::applyTerminalEditorStyle(editor);
+        const auto line = QStringLiteral("{\"Device.SN\":\"12345678\",\"Сообщение\":\"") +
+                          QStringLiteral("Длинная строка журнала ").repeated(80) + QStringLiteral("\"}\n");
+        const auto text = line.repeated(230).toUtf8();
+        editor->sends(SCI_SETTEXT, 0, text.constData());
+        QCOMPARE(window.addView(1, 1, 1, 1, editor), UE_OK);
+        auto display = settings();
+        display["family"] = QStringLiteral("IBM 3270 Semi-Narrow");
+        display["size"] = 38; display["whitespace"] = true; display["endings"] = true;
+        ue_request request{}; request.arg0 = 1;
+        QCOMPARE(window.profile(request, QJsonDocument(profile(display)).toJson()), UE_OK);
+        window.resize(2600, 1000); window.show();
+        QTest::qWait(100);
+        qint64 longest = 0;
+        for (int i = 0; i < 5; ++i) {
+            editor->send(SCI_LINESCROLL, 0, 1);
+            QElapsedTimer elapsed; elapsed.start();
+            editor->viewport()->repaint();
+            longest = std::max(longest, elapsed.elapsed());
+        }
+        qInfo() << "Время перерисовки, мс:" << longest;
+        QVERIFY2(longest < 100, "Перерисовка длинных строк задерживает листание");
+        const auto screenshot = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+            QStringLiteral("../../../reports/long-lines.png"));
+        QVERIFY(editor->viewport()->grab().save(screenshot));
+    }
+
+    void filteredSourceNumbersFollowFontSize() {
+        uniedit::MainWindow window([](ue_event) { return UE_OK; });
+        auto *editor = new ScintillaEditBase;
+        editor->setProperty("uniedit-projection", int(UE_WINDOWED));
+        uniedit::applyTerminalEditorStyle(editor);
+        editor->sends(SCI_SETTEXT, 0, "first\nsecond");
+        editor->send(SCI_SETMARGINTYPEN, 0, SC_MARGIN_RTEXT);
+        editor->sends(SCI_MARGINSETTEXT, 0, "123456");
+        editor->send(SCI_MARGINSETSTYLE, 0, STYLE_LINENUMBER);
+        QCOMPARE(window.addView(1, 1, 1, 1, editor), UE_OK);
+        uniedit::sourceNumberMargin(editor, 123456);
+        const auto small = editor->send(SCI_GETMARGINWIDTHN, 0);
+        auto display = settings(); display["size"] = 48;
+        ue_request request{}; request.arg0 = 1;
+        QCOMPARE(window.profile(request, QJsonDocument(profile(display)).toJson()), UE_OK);
+        QTRY_VERIFY(editor->send(SCI_GETMARGINWIDTHN, 0) > small);
+        const auto needed = editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "9999999");
+        QVERIFY(editor->send(SCI_GETMARGINWIDTHN, 0) >= needed);
+        QCOMPARE(editor->send(SCI_GETMODIFY), sptr_t(1));
+        QCOMPARE(editor->send(SCI_GETLINECOUNT), sptr_t(2));
+        window.show(); QTest::qWait(20);
+        const auto rendered = editor->viewport()->grab().toImage();
+        const auto ratio = rendered.devicePixelRatio();
+        const int margin = int(editor->send(SCI_GETMARGINWIDTHN, 0) * ratio);
+        const int textWidth = int(editor->sends(SCI_TEXTWIDTH, STYLE_LINENUMBER, "123456") * ratio);
+        int firstInk = margin;
+        for (int y = 0; y < rendered.height(); ++y)
+            for (int x = 0; x < margin; ++x) {
+                const auto color = rendered.pixelColor(x, y);
+                if (color.green() > 60 && color.green() > color.red() && color.green() > color.blue())
+                    firstInk = std::min(firstInk, x);
+            }
+        QVERIFY(firstInk < margin);
+        QVERIFY2(firstInk >= margin - textWidth - int(4 * ratio), "Номер обрезан слева");
+        QVERIFY(rendered.save(QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+            QStringLiteral("../../../reports/filtered-line-numbers.png"))));
+    }
 
     void independentFontsReachExistingAndNewWidgets() {
         uniedit::MainWindow window([](ue_event) { return UE_OK; });

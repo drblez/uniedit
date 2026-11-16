@@ -61,6 +61,22 @@ class WindowsOriginGateTests(unittest.TestCase):
         self.assertEqual(gui["status"], "FAIL")
         self.assertEqual(gui["settings_native"]["status"], "FAIL")
 
+    def test_editor_failure_blocks_typing_gate(self):
+        """Отказ шрифтов, меню языка или графического буфера запрещает выпуск."""
+        for suite in ["interface_fonts", "language_menu", "buffer_dpi"]:
+            with self.subTest(suite=suite):
+                def run(name, command, env, reports):
+                    """Запускает проверки редактора в настоящей среде Windows."""
+                    if name.startswith("qt-") and name.endswith("-native"):
+                        self.assertEqual(env["QT_QPA_PLATFORM"], "windows")
+                    failure = name == "qt-" + suite + "-native"
+                    return {"id": name, "status": "FAIL" if failure else "PASS", "exit_code": int(failure)}
+                with tempfile.TemporaryDirectory() as temporary, patch.object(CI, "_logged_check", side_effect=run):
+                    checks = CI._checks(Path(temporary), Path(temporary))
+                gui = next(c for c in checks if c["id"] == "qt-typing")
+                self.assertEqual(gui["status"], "FAIL")
+                self.assertEqual(len(gui["editor_native"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,8 +7,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,7 +83,7 @@ type desktopStyles struct {
 	done                  chan error
 	cancel                context.CancelFunc
 	mu                    sync.Mutex
-	disabled              map[uint64]bool
+	disabled              map[uint64]uint64
 	operation, generation atomic.Uint64
 	held                  []*document.RootSnapshot
 }
@@ -96,7 +94,7 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 	// Срок coordinator завершается явным drain после durable checkpoint State.
 	// Отмена transport не должна обрывать cache RPC до сохранения recovery roots.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
-	s := &desktopStyles{pool: o.pool, client: o.client, governor: o.governor, statePath: o.options.StatePath, wake: make(chan struct{}, 1), closing: map[uint64]bool{}, cached: map[uint64]desktopStyleCache{}, results: results, done: make(chan error, 1), cancel: cancel, disabled: map[uint64]bool{}}
+	s := &desktopStyles{pool: o.pool, client: o.client, governor: o.governor, statePath: o.options.StatePath, wake: make(chan struct{}, 1), closing: map[uint64]bool{}, cached: map[uint64]desktopStyleCache{}, results: results, done: make(chan error, 1), cancel: cancel, disabled: map[uint64]uint64{}}
 	s.runLex = o.options.StyleRunner
 	if s.runLex == nil {
 		s.runLex = func(ctx context.Context, pool *worker.Pool, id uint64, request highlight.BaselineRequest, digest [32]byte, files [5]*worker.RemoteFile) (highlight.BaselineReply, error) {
@@ -129,7 +127,7 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 				s.mu.Lock()
 				job := s.pending
 				s.pending = nil
-				closed := job != nil && (s.closing[job.binding.DocumentID] || s.disabled[job.binding.DocumentID])
+				closed := job != nil && (s.closing[job.binding.DocumentID] || s.disabled[job.binding.DocumentID] == job.binding.Arg1)
 				s.mu.Unlock()
 				if job == nil {
 					continue
@@ -157,7 +155,7 @@ func newDesktopStyles(parent context.Context, o *desktopOwner, results chan desk
 						kind = "StyleDisabled"
 						status = qt.StyleFailure
 						s.mu.Lock()
-						s.disabled[job.binding.DocumentID] = true
+						s.disabled[job.binding.DocumentID] = job.binding.Arg1
 						s.mu.Unlock()
 						message := "Подсветка отключена: ошибка лексера или служебного кэша. Текст и история доступны."
 						if errors.Is(err, worker.ErrNoMemory) || errors.Is(err, worker.ErrStaleMemory) {
@@ -214,16 +212,16 @@ func (o *desktopOwner) scheduleStyling(ctx context.Context, r *desktopRecord, re
 	if o.styles == nil {
 		return nil
 	}
-	language := highlight.Plain
-	path := r.source.Source.Path
-	if r.editor != nil {
-		path = r.editor.SourcePath
+	language, err := highlight.LanguageFromID(r.language)
+	if err != nil {
+		return err
 	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".json", ".jsonl":
-		language = highlight.JSON
-	case ".xml", ".xsd", ".xhtml":
-		language = highlight.XML
+	if language == "" {
+		path := r.source.Source.Path
+		if r.editor != nil {
+			path = r.editor.SourcePath
+		}
+		language = highlight.DetectLanguage(path)
 	}
 	if language == highlight.Plain && !r.styleUsed {
 		return nil
@@ -238,6 +236,8 @@ func (o *desktopOwner) scheduleStyling(ctx context.Context, r *desktopRecord, re
 	// Сброс при изменении root не оставляет цвет прежней revision. Невозможность
 	// сбросить busy/stale вид не изменяет authoritative root и не отменяет правку.
 	binding := o.request(r, qt.StylePaletteCommand)
+	r.styleLanguage, _ = language.ID()
+	binding.Arg1 = uint64(r.styleLanguage)
 	if _, err := o.client.Call(ctx, binding, stylePalettePayload()); err != nil {
 		return err
 	}
@@ -246,7 +246,7 @@ func (o *desktopOwner) scheduleStyling(ctx context.Context, r *desktopRecord, re
 	}
 	s := o.styles
 	s.mu.Lock()
-	disabled := s.disabled[binding.DocumentID]
+	disabled := s.disabled[binding.DocumentID] == binding.Arg1
 	if retry {
 		delete(s.disabled, binding.DocumentID)
 		disabled = false
@@ -796,7 +796,7 @@ func (o *desktopOwner) tryStyling(ctx context.Context, r *desktopRecord, retry b
 	if err := o.scheduleStyling(ctx, r, retry); err != nil && !errors.Is(err, context.Canceled) && !qt.IsStatus(err, qt.Busy) && !qt.IsStatus(err, qt.StaleRevision) {
 		if o.styles != nil {
 			o.styles.mu.Lock()
-			o.styles.disabled[uint64(r.source.Document.Snapshot().ID)] = true
+			o.styles.disabled[uint64(r.source.Document.Snapshot().ID)] = uint64(r.styleLanguage)
 			o.styles.mu.Unlock()
 		}
 		notice, cancel := worker.Detached(ctx)

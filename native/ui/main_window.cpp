@@ -96,7 +96,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     });
     actionRetry_.setInterval(8);
     connect(&actionRetry_, &QTimer::timeout, this, [this] {
-        if (send(heldAction_, heldView_) == UE_BUSY)
+        if (send(heldAction_, heldView_, heldArgument_) == UE_BUSY)
             return;
         actionHeld_ = false;
         actionRetry_.stop();
@@ -141,6 +141,7 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     action(search, UE_ACTION_REPLACE, QStringLiteral("Заменить…"), QKeySequence::Replace);
     action(search, UE_ACTION_HIGHLIGHT, QStringLiteral("Обновить подсветку"), QKeySequence());
     action(search, UE_ACTION_GOTO_LINE, QStringLiteral("Перейти к строке…"), QKeySequence(Qt::CTRL | Qt::Key_G));
+    languageActions();
     auto *filter = menuBar()->addMenu(QStringLiteral("Фильтр"));
     action(filter, UE_ACTION_ONLY, QStringLiteral("Только строки с текстом…"), QKeySequence());
     action(filter, UE_ACTION_CONTEXT, QStringLiteral("Контекст…"), QKeySequence());
@@ -250,6 +251,21 @@ ue_status MainWindow::dialog(const ue_request &request, const QByteArray &payloa
     return dialogs_->open(request, payload);
 }
 void MainWindow::cancelDialog() { dialogs_->cancel(); }
+void MainWindow::languageActions() {
+    languageMenu_ = menuBar()->addMenu(QStringLiteral("Язык"));
+    languageMenu_->setObjectName(QStringLiteral("language-menu"));
+    const QString labels[]{QStringLiteral("Автоматически по имени файла"), QStringLiteral("Обычный текст"), QStringLiteral("JSON"), QStringLiteral("XML"), QStringLiteral("C / C++"), QStringLiteral("Go"), QStringLiteral("Python"), QStringLiteral("JavaScript / TypeScript"), QStringLiteral("SQL"), QStringLiteral("Shell / Bash"), QStringLiteral("HTML"), QStringLiteral("CSS"), QStringLiteral("YAML"), QStringLiteral("Markdown"), QStringLiteral("INI"), QStringLiteral("Makefile"), QStringLiteral("Diff / Patch"), QStringLiteral("Rust"), QStringLiteral("Java"), QStringLiteral("C#")};
+    for (uint64_t id = 0; id < std::size(labels); ++id) {
+        auto *item = languageMenu_->addAction(labels[id]);
+        item->setObjectName(QStringLiteral("language-%1").arg(id));
+        item->setCheckable(true);
+        item->setData(qulonglong(id));
+        connect(item, &QAction::triggered, this, [this, id] {
+            trigger(UE_ACTION_LANGUAGE, active(), id);
+            refresh();
+        });
+    }
+}
 QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
                             const QKeySequence &key) {
     auto *item = menu->addAction(title);
@@ -259,7 +275,7 @@ QAction *MainWindow::action(QMenu *menu, uint64_t id, const QString &title,
     connect(item, &QAction::triggered, this, [this, id] { trigger(id); });
     return item;
 }
-void MainWindow::trigger(uint64_t id, ue_handle view) {
+void MainWindow::trigger(uint64_t id, ue_handle view, uint64_t argument) {
     // Меню и сочетания используют тот же порядок, что ввод в Editor: Save/Undo
     // не должны обгонять буквы, ожидающие подтверждения предыдущей правки.
     if (id != UE_ACTION_CANCEL) {
@@ -271,7 +287,7 @@ void MainWindow::trigger(uint64_t id, ue_handle view) {
                     id == UE_ACTION_UNDO || id == UE_ACTION_REDO || id == UE_ACTION_CUT ||
                     id == UE_ACTION_COPY || id == UE_ACTION_SELECT_ALL || id == UE_ACTION_WRAP ||
                     (id >= UE_ACTION_RUN_SCRIPT && id <= UE_ACTION_BASE64_URL_DECODE);
-                if (queueEditorAction(editor, [this, id, handle] { return send(id, handle); }, barrier))
+                if (queueEditorAction(editor, [this, id, handle, argument] { return send(id, handle, argument); }, barrier))
                     return;
             }
     }
@@ -287,9 +303,10 @@ void MainWindow::trigger(uint64_t id, ue_handle view) {
         QApplication::beep();
         return;
     }
-    if (send(id, view) != UE_BUSY)
+    if (send(id, view, argument) != UE_BUSY)
         return;
     heldAction_ = id;
+    heldArgument_ = argument;
     heldView_ = view;
     actionHeld_ = true;
     actionRetry_.start();
@@ -586,13 +603,14 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
     if (found == views_.end())
         return UE_STALE_HANDLE;
     if (payload.size() < 32 || (qFromLittleEndian<quint16>(payload.constData()) != 1 &&
-                                qFromLittleEndian<quint16>(payload.constData()) != 2))
+                                qFromLittleEndian<quint16>(payload.constData()) != 2 &&
+                                qFromLittleEndian<quint16>(payload.constData()) != 3))
         return UE_INVALID;
     const auto *p = reinterpret_cast<const unsigned char *>(payload.constData());
     const auto flags = p[2], encoding = p[3], eol = p[4], mode = p[5];
     if ((flags & ~31) || encoding < 1 || encoding > 7 || eol < 1 || eol > 3 || mode < 1 ||
         mode > 3 || p[6] > 7 || (qFromLittleEndian<quint16>(payload.constData()) == 1 && p[6]) ||
-        p[7])
+        (qFromLittleEndian<quint16>(payload.constData()) < 3 ? p[7] != 0 : p[7] >= languageMenu_->actions().size()))
         return UE_INVALID;
     if (((flags & 16) && encoding > 3) || ((encoding == 2 || encoding == 3) && !(flags & 16)) ||
         (mode == 1 && !(flags & 2)))
@@ -609,6 +627,7 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
         if (entry.first != UE_ACTION_NEW && entry.first != UE_ACTION_OPEN &&
             entry.first != UE_ACTION_CLOSE)
             allowed |= bit(entry.first);
+    allowed |= bit(UE_ACTION_LANGUAGE);
     if (capabilities & ~allowed)
         return UE_INVALID;
     QStringDecoder decoder(QStringDecoder::Utf8);
@@ -618,6 +637,7 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
     auto next = found->second;
     next.title = title.isEmpty() ? QStringLiteral("Без имени") : title;
     next.styling = p[6];
+    next.language = p[7];
     next.nativePosition = mode == 2 && !(flags & (4 | 8));
     next.dirty = flags & 1;
     next.readOnly = flags & 2;
@@ -636,8 +656,9 @@ ue_status MainWindow::applyState(ue_handle handle, uint64_t capabilities,
     if (index >= 0) {
         auto caption = found->second.title;
         caption.replace(QStringLiteral("&"), QStringLiteral("&&"));
-        tabs_->setTabText(index,
-                          caption + (found->second.dirty ? QStringLiteral(" *") : QString()));
+        if (found->second.dirty) caption += QStringLiteral(" *");
+        if (tabs_->tabText(index) != caption)
+            tabs_->setTabText(index, caption);
         tabs_->setTabToolTip(index, QStringLiteral("<qt>") + found->second.title.toHtmlEscaped() +
                                         QStringLiteral("</qt>"));
     }
@@ -687,6 +708,11 @@ void MainWindow::refresh() {
 
     const auto found = views_.find(active());
     const Tab *tab = found == views_.end() ? nullptr : &found->second;
+    languageMenu_->setEnabled(tab && (tab->capabilities & bit(UE_ACTION_LANGUAGE)));
+    for (auto *item : languageMenu_->actions()) {
+        const QSignalBlocker blocker(item);
+        item->setChecked(tab && item->data().toUInt() == tab->language);
+    }
     actions_.at(UE_ACTION_WRAP)->setChecked(tab && tab->wrap);
     navigation_->metrics(active(), tab ? tab->total : 0, tab ? tab->offset : 0,
                          tab ? tab->normalized : 0, tab && tab->globalScroll);

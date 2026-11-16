@@ -15,7 +15,7 @@ extern "C" {
  * порцию 256 КиБ, UE_QUEUE_CAPACITY — pending+непрочитанные события четырьмя. */
 enum {
     UE_ABI_MAJOR = 1,
-    UE_ABI_MINOR = 22,
+    UE_ABI_MINOR = 23,
     /** SetSelection: явно раскрыть исходные строки выбранного диапазона. */
     UE_SELECTION_REVEAL = 1,
     UE_MAX_PAYLOAD_BYTES = 256 * 1024, /**< максимум одного owned C++ payload, 256 КиБ, не размер документа. */
@@ -75,9 +75,9 @@ typedef enum ue_command_kind {
     UE_CMD_SWAP_VIEW = 32,        /**< Заменить прежний вид готовой проекцией. */
     UE_CMD_NAVIGATE_LOCAL = 33,   /**< Выполнить навигацию и вернуть owned snapshot. */
     UE_CMD_DIALOG = 34,           /**< Открыть неблокирующий диалог с correlation token. */
-    UE_CMD_STYLE_PALETTE = 36,    /**< Палитра общих ролей и сброс прежнего цвета. */
-    UE_CMD_STYLE_ROLES = 37,      /**< Порция семантических ролей, arg0=локальный offset. */
-    UE_CMD_STYLE_FOLDS = 38,      /**< Порция fold levels, arg0=первая локальная строка. */
+    UE_CMD_STYLE_PALETTE = 36,    /**< Палитра и сброс цвета; arg1 — идентификатор языка. */
+    UE_CMD_STYLE_ROLES = 37,      /**< Порция ролей; arg0 — смещение, arg1 — идентификатор языка. */
+    UE_CMD_STYLE_FOLDS = 38,      /**< Уровни свёртки; arg0 — первая строка, arg1 — идентификатор языка. */
     UE_CMD_APPEND_FRAGMENTS = 39, /**< Пакет [uint32 size, fragment] в одном payload. */
     UE_CMD_FINISH_PROJECTION_STATE = 40, /**< Атомарный Finish + LE позиции; arg0 — допуск ввода. */
     UE_CMD_RESULTS_STATE = 41, /**< Metadata независимого набора, LE schema 1. */
@@ -213,6 +213,7 @@ typedef enum ue_action {
     UE_ACTION_BASE64_DECODE = 60, /**< Lua Base64 decode без частичной публикации ошибочного ввода. */
     UE_ACTION_BASE64_URL_ENCODE = 61, /**< Lua Base64 URL-safe с алфавитом -_. */
     UE_ACTION_BASE64_URL_DECODE = 62, /**< Lua Base64 URL-safe, включая канонический хвост без padding. */
+    UE_ACTION_LANGUAGE = 63, /**< Выбор языка подсветки; arg1 — идентификатор языка. */
     UE_ACTION_CANCEL = 20         /**< Отмена текущей операции без завершения приложения. */
 } ue_action;
 

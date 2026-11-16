@@ -68,6 +68,15 @@ class EditorStylingTest final : public QObject {
             QByteArray invalid(1, char(13));
             QCOMPARE(controller.execute(request, invalid, reply), UE_INVALID);
             QCOMPARE(edits, 0);
+            request.kind = UE_CMD_STYLE_PALETTE;
+            request.arg1 = 6;
+            QCOMPARE(controller.execute(request, theme, reply), UE_OK);
+            request.kind = UE_CMD_STYLE_ROLES;
+            request.arg1 = 4;
+            QCOMPARE(controller.execute(request, roles, reply), UE_STALE_REVISION);
+            QCOMPARE(editor->send(SCI_GETSTYLEAT, 1), sptr_t(0));
+            request.arg1 = 6;
+            QCOMPARE(controller.execute(request, roles, reply), UE_OK);
         }
         uniedit::BigFileView browse([](ue_event) { return UE_OK; });
         browse.beginPage();

@@ -152,21 +152,18 @@ type Result = highlight.BaselineResult
 // допустимость 1..MaxPageBytes и верхний предел проверяет Run. Память не выделяет.
 func MinimumCacheBytes(pageBytes uint32) uint64 { return 128*1024 + 4*(uint64(pageBytes)+512) }
 
-// languageID отображает закрытые JSON/XML в native enum, прочие языки отвергаются.
+// languageID переводит идентификатор меню во встроенный лексер C ABI.
 func languageID(language highlight.Language) (C.uint32_t, error) {
-	switch language {
-	case highlight.JSON:
-		return C.UE_LEX_JSON, nil
-	case highlight.XML:
-		return C.UE_LEX_XML, nil
-	default:
+	id, err := language.ID()
+	if err != nil || id < 2 {
 		return 0, &Error{Status: Unsupported}
 	}
+	return C.uint32_t(id - 1), nil
 }
 
 // Configuration копирует только закрытые compile-time свойства/wordlists;
 // никакой native borrowed memory не возвращается вызывающему.
-// Configuration принимает language JSON/XML, получает закрытые native
+// Configuration принимает встроенный язык, получает фиксированные native
 // properties/wordlists и сверяет их с Go whitelist. Возвращает owned
 // highlight.Configuration либо ошибку языка/ABI/несовпадения. Внешних свойств
 // и plugin путей не принимает, borrowed native bytes после возврата не остаются.

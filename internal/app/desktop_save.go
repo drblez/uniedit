@@ -422,6 +422,11 @@ func (o *desktopOwner) reloadDocument(ctx context.Context, r *desktopRecord) (ev
 		return event, errors.Join(err, o.index.RebindSource(id, r.source.Source))
 	}
 	if next := o.records[event.DocumentID]; next != nil {
+		if next.language != r.language {
+			if err = o.selectLanguage(ctx, next, uint64(r.language)); err != nil {
+				return event, err
+			}
+		}
 		req := o.request(next, qt.ShowViewCommand)
 		req.Arg0 = uint64(r.handle)
 		if _, err = o.client.Call(ctx, req, nil); err != nil {

@@ -11,13 +11,13 @@ type BaselineRequest struct {
 	PageBytes                 uint32
 }
 
-// Validate проверяет r: ненулевые operation/generation IDs, key JSON/XML,
+// Validate проверяет r: ненулевые operation/generation IDs, ключ встроенного лексера,
 // SourceBytes≤MaxInt64, PageBytes 1..64 КиБ и CacheBytes между conservative
 // minimum и 32 МиБ. Возвращает ErrInvalid либо nil; RAM admission и physical
 // owner/ComputeGate caller обеспечивает отдельно.
 func (r BaselineRequest) Validate() error {
 	if r.OperationID == 0 || r.GenerationID == 0 || r.Key.Validate() != nil || r.SourceBytes > math.MaxInt64 || r.PageBytes == 0 || r.PageBytes > 64<<10 ||
-		r.CacheBytes > 32<<20 || r.CacheBytes < 128*1024+4*(uint64(r.PageBytes)+512) || (r.Key.Language != JSON && r.Key.Language != XML) {
+		r.CacheBytes > 32<<20 || r.CacheBytes < 128*1024+4*(uint64(r.PageBytes)+512) || (r.Key.Language == Plain || r.Key.Language == Log) {
 		return ErrInvalid
 	}
 	return nil
