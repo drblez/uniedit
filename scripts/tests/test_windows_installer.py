@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from unittest.mock import Mock
 
 # CLI-файлы содержат дефис; импортируем без запуска их main.
 SCRIPTS = Path(__file__).parents[1]
@@ -24,6 +25,28 @@ def _module(name: str):
 
 INSTALLER = _module("build-windows-installer")
 PUBLISH = _module("publish-windows-release")
+import windows_typing
+
+
+class InstalledSaveTests(unittest.TestCase):
+    """Проверяет ожидание замены сохранённого файла в Windows."""
+
+    def test_access_denied_during_replace_does_not_abort_wait(self):
+        """Временный отказ чтения допускается до появления точных байтов."""
+        path = Mock()
+        path.read_bytes.side_effect = [PermissionError("замена файла"), b"text"]
+        with patch.object(windows_typing.time, "sleep"):
+            windows_typing._wait_saved(path, b"text")
+        self.assertEqual(path.read_bytes.call_count, 2)
+
+    def test_persistent_access_denied_still_fails(self):
+        """Постоянный отказ доступа не превращается в успешную проверку."""
+        path = Mock()
+        path.read_bytes.side_effect = PermissionError("нет доступа")
+        with patch.object(windows_typing.time, "monotonic", side_effect=[0, 0, 11]), \
+                patch.object(windows_typing.time, "sleep"):
+            with self.assertRaisesRegex(ValueError, "Ctrl\\+S"):
+                windows_typing._wait_saved(path, b"text")
 
 
 class InstallerGateTests(unittest.TestCase):

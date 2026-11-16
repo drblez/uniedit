@@ -198,6 +198,21 @@ def _cleanup_process(process: subprocess.Popen, base: Path, reports: Path) -> No
         shutil.copy2(log, target)
 
 
+def _wait_saved(path: Path, expected: bytes) -> None:
+    """Ожидает доступность и точное содержимое файла после Ctrl+S."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            if path.read_bytes() == expected:
+                return
+        except PermissionError:
+            # WindowsSaveBackend.Publish использует ReplaceFileW; во время замены
+            # чтение контрольного файла может завершиться отказом доступа.
+            pass
+        time.sleep(.02)
+    raise ValueError("Ctrl+S не сохранил весь введённый текст")
+
+
 def check_typing(binary: Path, reports: Path) -> bool:
     """Запускает поставочный exe и проверяет paced русский ввод/Backspace/Undo/Save.
 
@@ -266,13 +281,7 @@ def check_typing(binary: Path, reports: Path) -> bool:
             if not driver.copied(value):
                 raise ValueError("Undo не восстановил текст")
             driver.press(0x53, True)
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                if path.read_bytes() == value.encode("utf-8"):
-                    break
-                time.sleep(.02)
-            else:
-                raise ValueError("Ctrl+S не сохранил весь введённый текст")
+            _wait_saved(path, value.encode("utf-8"))
             driver.restore_layout()
             driver.user.PostMessageW(driver.window, 0x10, 0, 0)
             if process.wait(timeout=20) != 0:
