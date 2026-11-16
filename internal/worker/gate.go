@@ -195,7 +195,7 @@ func (g *WireGate) RunRegexp(ctx context.Context, action func() error) error {
 // и обязательный синхронный action одного syscall. Возвращает ошибку bindings/
 // permit/транспорта либо action. Вызов сериализован callMu, action начинается
 // только после parent permit; EndIO сохраняет PublicationEvidence даже при ошибке.
-// SystemInfo допускает handle=0; publishing/durability флаги ограничены видом syscall.
+// Запросы сведений об ОС, stat по имени и unlink допускают handle=0.
 func (g *WireGate) Do(ctx context.Context, call platform.IOCall, action func() error) error {
 	if call.Publishing && call.Kind != platform.RenameCall && call.Kind != platform.LinkCall && call.Kind != platform.ReplaceFileCall && call.Kind != platform.OpenCall && call.Kind != platform.WriteCall || call.ConfirmsDurability && call.Kind != platform.SyncCall {
 		return ErrProtocol
@@ -210,7 +210,7 @@ func (g *WireGate) Do(ctx context.Context, call platform.IOCall, action func() e
 		return err
 	}
 	g.mu.Lock()
-	if !g.files[call.Handle] && !(call.Handle == 0 && call.Kind == platform.SystemInfoCall) {
+	if !g.files[call.Handle] && !(call.Handle == 0 && (call.Kind == platform.SystemInfoCall || call.Kind == platform.StatCall || call.Kind == platform.UnlinkCall)) {
 		g.mu.Unlock()
 		return ErrProtocol
 	}

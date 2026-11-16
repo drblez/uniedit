@@ -17,8 +17,11 @@ concurrency:
 
 jobs:
   source-permissions:
-    name: Windows source permissions
-    runs-on: windows-2025
+    name: Файловые операции (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       CGO_ENABLED: '0'
@@ -31,8 +34,8 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: false
-      - name: ReadOnly attributes, DACL and known-path access without directory listing
-        run: go test -v -count=1 ./internal/platform -run '^TestWindowsSource' -timeout=2m
+      - name: Обычное открытие и сохранение файлов
+        run: go test -v -count=1 ./internal/platform -run '^Test(WindowsSource|Ordinary)' -timeout=2m
 
   windows:
     runs-on: windows-2025

@@ -151,6 +151,23 @@ func (b *ordinarySave) Publish(ctx context.Context, options SaveOptions) (public
 	if err != nil {
 		return SavePublished, safeError(err)
 	}
+	if err = output.Close(ctx); err != nil {
+		return SavePublished, err
+	}
+	// Windows гарантирует окончательное время записи после закрытия:
+	// https://learn.microsoft.com/windows/win32/sysinfo/file-times
+	err = b.gate.Do(ctx, IOCall{Kind: StatCall}, func() error {
+		info, statErr := os.Stat(b.path)
+		if statErr != nil {
+			return statErr
+		}
+		modified := info.ModTime()
+		b.version.Modified = source.Timestamp{Seconds: modified.Unix(), Nanoseconds: uint32(modified.Nanosecond())}
+		return nil
+	})
+	if err != nil {
+		return SavePublished, safeError(err)
+	}
 	b.version.HasFullHash = true
 	copy(b.version.FullHash[:], b.temp.digest.Sum(nil))
 	return SavePublished, nil
@@ -160,12 +177,17 @@ func (b *ordinarySave) copy(ctx context.Context, input, output *ordinarySaveFile
 	buffer := make([]byte, 256<<10)
 	for {
 		var n int
+		var eof bool
 		err := b.gate.Do(ctx, IOCall{Kind: ReadCall, Handle: input.token, Bytes: uint32(len(buffer))}, func() error {
 			var readErr error
 			n, readErr = input.file.Read(buffer)
+			eof = readErr == io.EOF
+			if eof {
+				return nil
+			}
 			return readErr
 		})
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil {
 			return safeError(err)
 		}
 		if n != 0 {
@@ -180,7 +202,7 @@ func (b *ordinarySave) copy(ctx context.Context, input, output *ordinarySaveFile
 				return safeError(writeErr)
 			}
 		}
-		if errors.Is(err, io.EOF) {
+		if eof {
 			return nil
 		}
 	}
@@ -196,10 +218,5 @@ func (b *ordinarySave) Close(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	token, err := b.gate.AcquireFile(ctx)
-	if err != nil {
-		return err
-	}
-	defer b.gate.ReleaseFile(token)
-	return safeError(b.gate.Do(ctx, IOCall{Kind: UnlinkCall, Handle: token}, func() error { return os.Remove(b.tempPath) }))
+	return safeError(b.gate.Do(ctx, IOCall{Kind: UnlinkCall}, func() error { return os.Remove(b.tempPath) }))
 }

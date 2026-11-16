@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,7 +44,8 @@ func TestSavedVersionAllowsNextSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for index, text := range []string{"first🙂\n", "second🙂\n"} {
+	for index := 0; index < 20; index++ {
+		text := strings.Repeat("сохранение ", index+1) + "🙂\n"
 		operation := uint64(901 + index)
 		saveCtx := worker.WithOperationID(ctx, operation)
 		options := platform.SaveOptions{Existing: true, Expected: version}
