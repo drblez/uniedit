@@ -1,5 +1,11 @@
 # Windows-сборка на GitHub Actions
 
+[Сборка от 16 ноября 2026 года](https://github.com/drblez/uniedit/actions/runs/43806784427)
+для коммита `ba6a73c` пройдена: запуск, Go, проверка гонок, vet, ввод текста,
+сохранение подсветки, шрифты, номера строк и графический буфер. Установка,
+удаление, ввод и открытие файлов установленной программой проверены.
+Иконка содержит девять размеров и включена в приложение и установщик.
+
 [Workflow Windows build and tests](https://github.com/drblez/uniedit/actions/workflows/windows.yml)
 использует стандартный GitHub-hosted runner `windows-2025` amd64. Это нативная
 Windows-среда, поэтому проверки DACL/ADS/ReplaceFileW выполняются вне Wine.
