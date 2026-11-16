@@ -1,7 +1,8 @@
 # Windows installer и GitHub Releases
 
-Версия задаётся файлом `VERSION`; первый согласованный выпуск —
-`v0.1.0-preview.1` (prerelease). `scripts/build.py` передаёт версию в Go linker,
+Базовая предварительная версия задаётся файлом `VERSION`. В GitHub Actions к ней
+добавляется номер запуска `windows.yml`: например, `0.1.0-preview.7.28`.
+`scripts/build.py` передаёт версию компоновщику Go,
 а редактор Windows собирается как GUI application. Worker сохраняет pipe IPC.
 
 `scripts/build-windows-installer.py` требует PASS build/runtime/Go/race/vet/Qt GUI typing
@@ -23,15 +24,18 @@ Installer включает оба exe, Qt DLL/plugins, MinGW runtime и лице
 обновление в тот же каталог. Минимальная версия Windows соответствует Qt 6.12
 (Windows 10 1809); целевой бинарь — x64.
 
-Сборка и проверка выполняются workflow `windows.yml`. После успешного CI тег
-той же версии и того же коммита запускает `release.yml`:
+Сборку и проверку выполняет `windows.yml`. После успешного завершения всех заданий
+основной ветки `release.yml` автоматически скачивает установщик этого запуска,
+создаёт тег его версии на проверенном коммите и публикует предварительный выпуск.
+Повторная сборка не требуется. Запросы на слияние и остальные ветки выпуска не создают.
+
+Для публикации по существующему тегу сохранён отдельный запуск:
 
 ```sh
-git tag v0.1.0-preview.1 <проверенный-коммит>
-git push github v0.1.0-preview.1
+gh workflow run release.yml --repo drblez/uniedit -f tag=v0.1.0-preview.7.28
 ```
 
-Publisher скачивает installer из успешного Windows CI точного SHA тега,
+Сценарий публикации использует установщик успешного запуска для точного коммита,
 дополнительно требует `installed_input=PASS`,
 сверяет версию/commit/gate/SHA-256, создаёт draft release, загружает `.exe` и
 `.exe.sha256`, проверяет серверные digest и публикует release. Уже опубликованные

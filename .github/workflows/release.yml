@@ -1,6 +1,9 @@
 name: Publish Windows installer
 
 on:
+  workflow_run:
+    workflows: ['Windows build and tests']
+    types: [completed]
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -15,22 +18,43 @@ permissions:
   actions: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.event.workflow_run.id || inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: windows-2025
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
       PYTHONUTF8: '1'
       UNIEDIT_RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      UNIEDIT_BUILD_RUN: ${{ github.event.workflow_run.id }}
+      UNIEDIT_BUILD_COMMIT: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.event.workflow_run.head_sha || inputs.tag || github.ref }}
           persist-credentials: false
-      - name: Publish installer tested at the exact tag commit
+      - name: Скачать установщик успешной сборки
+        if: github.event_name == 'workflow_run'
+        shell: pwsh
+        run: |
+          gh run download "$env:UNIEDIT_BUILD_RUN" --repo "$env:GITHUB_REPOSITORY" --name "uniedit-windows-installer-$env:UNIEDIT_BUILD_COMMIT" --dir release-dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Get-Content -Raw release-dist/installer.json | ConvertFrom-Json
+          "UNIEDIT_RELEASE_TAG=v$($report.version)" >> $env:GITHUB_ENV
+      - name: Опубликовать выпуск успешной сборки
+        if: github.event_name == 'workflow_run'
+        shell: pwsh
+        run: python scripts/publish-windows-release.py --repo "$env:GITHUB_REPOSITORY" --tag "$env:UNIEDIT_RELEASE_TAG" --commit "$env:UNIEDIT_BUILD_COMMIT" --directory release-dist
+      - name: Опубликовать выпуск по тегу
+        if: github.event_name != 'workflow_run'
         shell: pwsh
         run: python scripts/publish-windows-release.py --repo "$env:GITHUB_REPOSITORY" --tag "$env:UNIEDIT_RELEASE_TAG" --directory release-dist --download-tested-run

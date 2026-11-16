@@ -93,7 +93,7 @@ jobs:
 
       - name: Set application version
         run: |
-          $version = (Get-Content -Raw VERSION).Trim()
+          $version = (Get-Content -Raw VERSION).Trim() + '.${{ github.run_number }}'
           "UNIEDIT_BUILD_VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Build both applications and deploy DLLs

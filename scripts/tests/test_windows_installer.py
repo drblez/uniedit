@@ -89,6 +89,54 @@ class InstallerGateTests(unittest.TestCase):
 class ReleaseGateTests(unittest.TestCase):
     """Проверяет соответствие asset digest и запрет перезаписи готового выпуска."""
 
+    def _installer(self, root):
+        """Создаёт установщик и отчёт успешных испытаний одного коммита."""
+        version = "0.1.0-preview.7.28"
+        file = root / ("UniEdit-" + version + "-windows-amd64-setup.exe")
+        file.write_bytes(b"explicit installer unit fixture")
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        file.with_suffix(".exe.sha256").write_text(digest + "  " + file.name + "\n")
+        (root / "installer.json").write_text(json.dumps({"status": "PASS", "scope": "windows-installer",
+            "install_uninstall": "PASS", "installed_input": "PASS", "installed_open": "PASS",
+            "version": version, "installer": file.name, "commit": "abc", "sha256": digest}))
+        (root / "RELEASE-NOTES.md").write_text("Описание выпуска", encoding="utf-8")
+        return file
+
+    def test_automatic_release_creates_tag_at_tested_commit(self):
+        """Выпуск получает версию установщика и точный коммит успешной сборки."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            file = self._installer(root)
+            files = [file, file.with_suffix(".exe.sha256")]
+            tag = "v0.1.0-preview.7.28"
+            uploaded = {"id": 12, "assets": [{"name": p.name, "digest": "sha256:" + PUBLISH.builder.digest(p)} for p in files]}
+            with patch.object(sys, "argv", ["publish", "--repo", "owner/repo", "--tag", tag,
+                                           "--commit", "abc", "--directory", str(root)]), \
+                 patch.object(PUBLISH, "_api", side_effect=[{"sha": "abc"}, None, None,
+                     {"id": 12}, uploaded, {"html_url": "https://example.test/release"}]) as api, \
+                 patch.object(PUBLISH.subprocess, "run") as upload:
+                self.assertEqual(PUBLISH.main(), 0)
+                created = api.call_args_list[3]
+                self.assertEqual(created.args[1]["tag_name"], tag)
+                self.assertEqual(created.args[1]["target_commitish"], "abc")
+                self.assertTrue(created.args[1]["draft"])
+                self.assertTrue(created.args[1]["prerelease"])
+                self.assertFalse(api.call_args_list[-1].args[1]["draft"])
+                upload.assert_called_once()
+
+    def test_automatic_release_rejects_tag_for_another_commit(self):
+        """Занятый тег не позволяет опубликовать установщик другого коммита."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._installer(root)
+            with patch.object(sys, "argv", ["publish", "--repo", "owner/repo", "--tag", "v0.1.0-preview.7.28",
+                                           "--commit", "abc", "--directory", str(root)]), \
+                 patch.object(PUBLISH, "_api", side_effect=[{"sha": "abc"}, {}, {"sha": "other"}]) as api, \
+                 patch.object(PUBLISH.subprocess, "run") as upload:
+                self.assertEqual(PUBLISH.main(), 1)
+                upload.assert_not_called()
+                self.assertEqual(api.call_count, 3)
+
     def test_success_is_checked_in_run_metadata(self):
         """Queued/FAIL/другой SHA не проходят gate, даже если поиск API их вернул."""
         passed = {"id": 1, "head_sha": "abc", "status": "completed", "conclusion": "success", "event": "push"}
