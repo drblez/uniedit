@@ -30,7 +30,6 @@ func (f *LocalFile) RefreshMetadata(ctx context.Context) (source.Metadata, error
 type LocalFile struct {
 	mu       sync.Mutex
 	data     *StateFile
-	parent   *StateDir
 	metadata source.Metadata
 	ready    bool
 }
@@ -72,11 +71,6 @@ func (f *LocalFile) Close(ctx context.Context) error {
 	var failures []error
 	if f.data != nil {
 		if err := f.data.Close(ctx); err != nil {
-			failures = append(failures, err)
-		}
-	}
-	if f.parent != nil {
-		if err := f.parent.Close(ctx); err != nil {
 			failures = append(failures, err)
 		}
 	}

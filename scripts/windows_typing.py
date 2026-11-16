@@ -206,8 +206,7 @@ def _wait_saved(path: Path, expected: bytes) -> None:
             if path.read_bytes() == expected:
                 return
         except PermissionError:
-            # WindowsSaveBackend.Publish использует ReplaceFileW; во время замены
-            # чтение контрольного файла может завершиться отказом доступа.
+            # При проверке сохранения наблюдался временный отказ чтения файла.
             pass
         time.sleep(.02)
     raise ValueError("Ctrl+S не сохранил весь введённый текст")

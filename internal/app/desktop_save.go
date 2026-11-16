@@ -118,12 +118,8 @@ func (o *desktopOwner) saveAt(ctx context.Context, r *desktopRecord, path string
 		}
 	}
 	binding := session.SaveBinding{Document: e.Document.Snapshot(), Root: e.Root.Reference(), History: e.History.Reference(), Catalogue: e.Catalogue.Reference(), RecoveryGeneration: e.Generation, NewSourceID: newSource, Options: options}
-	r.pendingSave = platform.ObjectName{Kind: platform.SaveObject, ID: o.operation, Generation: e.Generation}
-	if err = o.checkpointRecord(ctx, r, false); err != nil {
-		_ = snapshot.Close()
-		return err
-	}
-	backend, err := o.state.BeginSave(ctx, path, r.pendingSave, binding)
+	name := platform.ObjectName{Kind: platform.SaveObject, ID: o.operation, Generation: e.Generation}
+	backend, err := o.state.BeginSave(ctx, path, name, binding)
 	if backend == nil {
 		_ = snapshot.Close()
 		return err
@@ -134,9 +130,6 @@ func (o *desktopOwner) saveAt(ctx context.Context, r *desktopRecord, path string
 		return err
 	}
 	result, saveErr := SaveFrozenRoot(ctx, o.operation, e.Document, snapshot, e.Resolver(), options, backend, newSource)
-	if result.Outcome == SaveNeedsRecovery || result.Outcome == SaveDurabilityUncertain {
-		return errors.Join(saveErr, session.ErrGenerationUncertain)
-	}
 	// До публикации ошибка не уничтожает root. Close с неизвестным результатом
 	// удерживает capability и pin; повтор Save запрещён до обследования владельца.
 	closeErr := backend.Close(ctx)

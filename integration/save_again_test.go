@@ -17,8 +17,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
 
-// TestSavedVersionAllowsNextSave проверяет, что второй Save сверяет опубликованный
-// inode/full hash первого, а не считает собственную прошлую замену внешним конфликтом.
+// TestSavedVersionAllowsNextSave проверяет повторное сохранение без замены файла.
 func TestSavedVersionAllowsNextSave(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -61,7 +60,7 @@ func TestSavedVersionAllowsNextSave(t *testing.T) {
 			t.Fatal(index, result, err)
 		}
 		published, known := backend.PublishedVersion()
-		if !known || published.Identity == version.Identity || published.FullHash != sha256.Sum256([]byte(text)) {
+		if !known || published.Identity != version.Identity || published.FullHash != sha256.Sum256([]byte(text)) {
 			t.Fatal("неверная published version", known, published)
 		}
 		version = published

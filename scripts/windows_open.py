@@ -144,10 +144,13 @@ def check_open(binary: Path, reports: Path) -> bool:
             driver = wait_text(primary, "Второй журнал")
             report["warm_handoff"] = "PASS"
             driver.press(0x27)
-            driver.text("Нельзя")
-            if not driver.copied("Второй журнал") or second.read_text(encoding="utf-8") != "Второй журнал":
-                raise ValueError("ReadOnly документ изменён вводом")
-            report["readonly_attribute_input_blocked"] = "PASS"
+            driver.text("Я")
+            if not driver.copied("Второй журналЯ"):
+                raise ValueError("Атрибут файла заблокировал редактирование")
+            driver.press(0x5A, True)
+            if not driver.copied("Второй журнал"):
+                raise ValueError("Отмена изменения не восстановила текст")
+            report["readonly_attribute_editable"] = "PASS"
             duplicate = start(first)
             if duplicate.wait(35) != 0:
                 raise ValueError("Повторное открытие не передано")

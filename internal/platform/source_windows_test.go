@@ -41,7 +41,7 @@ func (g *windowsSourceGate) Do(ctx context.Context, call IOCall, action func() e
 }
 
 // windowsReadSource проверяет чтение, readonly metadata и полное закрытие handles.
-func windowsReadSource(t *testing.T, path string, raw []byte, writable bool) {
+func windowsReadSource(t *testing.T, path string, raw []byte) {
 	t.Helper()
 	gate := &windowsSourceGate{t: t}
 	file, err := OpenLocalSource(t.Context(), gate, path)
@@ -58,7 +58,7 @@ func windowsReadSource(t *testing.T, path string, raw []byte, writable bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := file.Metadata(); !m.Permissions.Readable || m.Permissions.Writable != writable {
+	if m := file.Metadata(); !m.Permissions.Readable || !m.Permissions.Writable {
 		t.Fatal(m.Permissions)
 	}
 	b := make([]byte, len(raw))
@@ -104,7 +104,7 @@ func TestWindowsSourceReadOnlyAttribute(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	windowsReadSource(t, path, raw, true)
+	windowsReadSource(t, path, raw)
 	if err := os.Chmod(path, 0400); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestWindowsSourceReadOnlyAttribute(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	windowsReadSource(t, path, raw, false)
+	windowsReadSource(t, path, raw)
 }
 
 // TestWindowsSourceReadOnlyDACL проверяет реальную NTFS DACL; Wine её не эмулирует.
@@ -135,7 +135,7 @@ func TestWindowsSourceReadOnlyDACL(t *testing.T) {
 		file.Close()
 		t.Fatal("fixture допускает запись")
 	}
-	windowsReadSource(t, path, raw, false)
+	windowsReadSource(t, path, raw)
 }
 
 // TestWindowsSourceWithoutDirectoryListing читает известный путь без FILE_LIST_DIRECTORY.
@@ -167,5 +167,5 @@ func TestWindowsSourceWithoutDirectoryListing(t *testing.T) {
 	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, raw) {
 		t.Fatal("fixture не допускает прямое чтение", err)
 	}
-	windowsReadSource(t, path, raw, true)
+	windowsReadSource(t, path, raw)
 }

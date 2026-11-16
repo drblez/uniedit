@@ -149,7 +149,7 @@ func TestDesktopEditsWholeRootAndSavesTwice(t *testing.T) {
 	if err != nil || !bytes.Equal(raw, original) {
 		t.Fatal("Save As", raw, err)
 	}
-	// Existing Save As подтверждается отдельно и не должен перезаписать прежний source.
+	// Сохранение по выбранному имени не изменяет прежний файл документа.
 	external := filepath.Join(base, "existing.txt")
 	if err = os.WriteFile(external, []byte("external"), 0600); err != nil {
 		t.Fatal(err)
@@ -162,7 +162,6 @@ func TestDesktopEditsWholeRootAndSavesTwice(t *testing.T) {
 		t.Fatal("save as")
 	}
 	answer(1, external)
-	answer(3, "")
 	wait("Action", qt.SaveAsAction)
 	raw, err = os.ReadFile(external)
 	if err != nil || bytes.Equal(raw, []byte("external")) {

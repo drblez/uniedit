@@ -197,7 +197,7 @@ func (g *WireGate) RunRegexp(ctx context.Context, action func() error) error {
 // только после parent permit; EndIO сохраняет PublicationEvidence даже при ошибке.
 // SystemInfo допускает handle=0; publishing/durability флаги ограничены видом syscall.
 func (g *WireGate) Do(ctx context.Context, call platform.IOCall, action func() error) error {
-	if call.Publishing && call.Kind != platform.RenameCall && call.Kind != platform.LinkCall && call.Kind != platform.ReplaceFileCall || call.ConfirmsDurability && call.Kind != platform.SyncCall {
+	if call.Publishing && call.Kind != platform.RenameCall && call.Kind != platform.LinkCall && call.Kind != platform.ReplaceFileCall && call.Kind != platform.OpenCall && call.Kind != platform.WriteCall || call.ConfirmsDurability && call.Kind != platform.SyncCall {
 		return ErrProtocol
 	}
 	if action == nil || call.Bytes > MaxPayloadBytes || !validIOKind(string(call.Kind)) {

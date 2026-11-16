@@ -113,6 +113,12 @@ func desktopLogError(err error) string {
 		return "регулярное выражение: " + string(parse.Code)
 	}
 	text := desktopLogPaths.ReplaceAllString(err.Error(), "<путь>")
+	// Проверка источника скрывает причину в Error; RemoteError содержит
+	// только допустимый код и числовые идентификаторы запроса.
+	var remote *worker.RemoteError
+	if errors.As(err, &remote) {
+		text += "; " + remote.Error()
+	}
 	// Для перехваченной panic в журнал идут стек (функция, файл, строка) и текст
 	// ошибки среды выполнения Go: без них место panic по журналу не установить.
 	// Иная причина panic может содержать данные пользователя и не пишется.

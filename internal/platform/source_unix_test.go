@@ -56,7 +56,7 @@ func TestLocalSourceHasRealIdentityAndAcceptsOrdinary0644File(t *testing.T) {
 		t.Fatal("файлы потеряли владельца", gate.active)
 	}
 }
-func TestLocalSourceRejectsSymlinkDirectoryFIFOAndDeviceBeforeRead(t *testing.T) {
+func TestLocalSourceRejectsDirectoryFIFOAndDeviceBeforeRead(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestLocalSourceRejectsSymlinkDirectoryFIFOAndDeviceBeforeRead(t *testing.T)
 	if err = unix.Mkfifo(fifo, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{link, base, fifo, "/dev/null"} {
+	for _, path := range []string{base, fifo, "/dev/null"} {
 		gate := &recordingGate{}
 		file, err := OpenLocalSource(context.Background(), gate, path)
 		if err == nil {

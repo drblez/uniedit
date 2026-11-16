@@ -192,7 +192,7 @@ func (m *IOMonitor) begin(operation, request, step uint64, kind string, publishi
 	if m.state.Backpressured {
 		return ErrProtocol
 	}
-	if !compute && !validIOKind(kind) || compute && kind != "Regexp" || publishing && kind != "Rename" && kind != "Link" && kind != "ReplaceFile" {
+	if !compute && !validIOKind(kind) || compute && kind != "Regexp" || publishing && kind != "Rename" && kind != "Link" && kind != "ReplaceFile" && kind != "Open" && kind != "WriteAt" {
 		return ErrProtocol
 	}
 	m.state.Active = true

@@ -15,8 +15,7 @@ type NativeSave interface {
 	VerifyPublished(context.Context) error
 	SyncPublication(context.Context) error
 	Close(context.Context) error
-	// PublishedVersion возвращает наблюдаемую identity/mtime/full hash проверенного
-	// назначения и true только после durable journal. При false version нулевая;
-	// метод не выполняет I/O и не обещает CAS против последующего внешнего writer.
+	// PublishedVersion возвращает сведения о файле после записи и синхронизации.
+	// Метод не выполняет файловых операций.
 	PublishedVersion() (source.SourceVersion, bool)
 }

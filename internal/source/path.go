@@ -20,8 +20,7 @@ var (
 // NormalizePath не обращается к ОС: абсолютный base выдаёт проверенный инспектор.
 // Командные метасимволы не запрещаются: путь никогда не передаётся оболочке.
 func NormalizePath(base, input string) (string, error) {
-	if input == "" || !utf8.ValidString(input) || strings.ContainsRune(input, 0) || strings.Contains(input, "://") ||
-		strings.HasPrefix(input, `\\`) || strings.HasPrefix(input, "//") {
+	if input == "" || !utf8.ValidString(input) || strings.ContainsRune(input, 0) || strings.Contains(input, "://") {
 		return "", ErrInvalidPath
 	}
 	if filepath.IsAbs(input) {

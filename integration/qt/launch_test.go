@@ -85,9 +85,8 @@ func TestDesktopExternalLaunch(t *testing.T) {
 	h.stop()
 }
 
-// TestDesktopFilesystemReadOnly открывает обычный startup путь без --read-only,
-// проверяет запрет IME и Save, копирование и сохранность исходного файла.
-func TestDesktopFilesystemReadOnly(t *testing.T) {
+// TestDesktopExplicitReadOnly проверяет явно выбранный режим только для чтения.
+func TestDesktopExplicitReadOnly(t *testing.T) {
 	base := localDesktopDir(t)
 	path := filepath.Join(base, "только чтение.log")
 	text := "права чтения\r\n"
@@ -98,7 +97,7 @@ func TestDesktopFilesystemReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(path, 0600) })
-	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{Paths: []string{path}}})
+	h := startDesktop(t, app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state"), Startup: app.StartupOptions{ReadOnly: true, Paths: []string{path}}})
 	e := h.wait("Opened")
 	if !e.ReadOnly || e.Mode != document.EditFull {
 		t.Fatal(e)

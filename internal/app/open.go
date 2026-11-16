@@ -103,7 +103,7 @@ func (o *OpenDocuments) Begin(ctx context.Context, inspector source.Inspector, r
 		}
 		return OpenDecision{Existing: existing.document}, nil
 	}
-	ticket := &OpenTicket{owner: o, source: file, readOnly: request.ReadOnly || !file.Permissions.Writable}
+	ticket := &OpenTicket{owner: o, source: file, readOnly: request.ReadOnly}
 	o.identities[file.Version.Identity] = ticket
 	return OpenDecision{Ticket: ticket}, nil
 }

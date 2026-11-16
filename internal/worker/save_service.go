@@ -11,12 +11,8 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 )
 
-// SaveOpenCommand создаёт scoped State capability, SaveCreateCommand temp;
-// SaveWriteCommand дописывает порцию, SaveTempSyncCommand/SaveTempCloseCommand
-// подтверждают её I/O; SaveStageCommand журналирует фазу. SaveCheckCommand
-// проверяет назначение, SaveArmCommand готовит backup, SavePublishCommand
-// меняет имя, SaveVerifyCommand проверяет результат, SaveSyncCommand закрепляет
-// публикацию, SaveCloseCommand закрывает owner без удаления участников.
+// Команды сохранения передают подготовленный текст и результат обычной записи
+// между интерфейсом и рабочим процессом. Промежуточные этапы сохраняют порядок RPC.
 const (
 	SaveOpenCommand      = "SaveOpen"
 	SaveCreateCommand    = "SaveCreate"
@@ -51,7 +47,7 @@ type saveOpenArgs struct {
 	Binding     session.SaveBinding
 }
 
-// saveStepArgs передаёт одну проверяемую Stage durable save journal.
+// saveStepArgs передаёт этап операции сохранения.
 type saveStepArgs struct{ Stage platform.SaveStage }
 
 // saveStepReply разделяет безопасный Code, фактическую Publication, Written
@@ -64,12 +60,11 @@ type saveStepReply struct {
 	Version source.SourceVersion
 }
 
-// saveCapability удерживает id/operation, backend, manifest/temp и options
+// saveCapability удерживает id/operation, backend/temp и options
 // одного State owner; closeAttempted запрещает повтор неизвестного Close.
 type saveCapability struct {
 	id, operation  uint64
 	backend        platform.NativeSave
-	manifest       *platform.StateFile
 	temp           platform.SaveTemp
 	options        platform.SaveOptions
 	closeAttempted bool
@@ -128,24 +123,11 @@ func (s *SaveService) Handle(ctx context.Context, request Frame, gate platform.I
 		if decodeReply(request.Payload, &args) != nil || args.Binding.Validate() != nil || args.Manifest.Kind != platform.SaveObject || args.Manifest.ID != request.Header.OperationID || args.Manifest.Generation != args.Binding.RecoveryGeneration || uint64(args.Binding.Document.ID) != request.Header.DocumentID || uint64(args.Binding.Document.RootID) != request.Header.RootID || uint64(args.Binding.Document.Revision) != request.Header.ExpectedRevision {
 			return Frame{}, platform.ErrInvalid
 		}
-		dir, err := s.IO.StateDirectory(args.Directory)
-		if err != nil {
-			return Frame{}, err
-		}
-		manifest, err := dir.OpenObject(ctx, args.Manifest, platform.CreateNew)
-		if manifest == nil {
-			return saveReply(0, platform.SaveNotPublished, 0, err)
-		}
 		s.next++
-		c := &saveCapability{id: s.next, operation: request.Header.OperationID, manifest: manifest, options: args.Binding.Options}
-		s.active = c // В том числе после потерянного результата Open/Sync.
-		if err != nil {
-			return saveReply(c.id, platform.SaveNotPublished, 0, err)
-		}
-		journal, err := session.CreateSaveJournal(ctx, manifest, c.operation, args.Binding, dir.Sync)
-		if err == nil {
-			c.backend, err = platform.OpenNativeSave(ctx, gate, args.Destination, c.operation, journal)
-		}
+		c := &saveCapability{id: s.next, operation: request.Header.OperationID, options: args.Binding.Options}
+		s.active = c
+		var err error
+		c.backend, err = platform.OpenNativeSave(ctx, gate, args.Destination)
 		return saveReply(c.id, platform.SaveNotPublished, 0, err)
 	}
 	c := s.active
@@ -162,7 +144,6 @@ func (s *SaveService) Handle(ctx context.Context, request Frame, gate platform.I
 		if c.backend != nil {
 			failure = c.backend.Close(ctx)
 		}
-		failure = errors.Join(failure, c.manifest.Close(ctx))
 		if failure == nil {
 			s.active = nil
 		}
