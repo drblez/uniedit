@@ -74,6 +74,25 @@ ReadOnly или без права записи по NTFS ACL открывает�
 [Проверки Windows Shell и прав](docs/validation/explorer-open.md).
 `--index` явно запрашивает необязательный индекс; обычное открытие его не требует.
 
+### Редактор сообщений коммита Git
+
+Укажите `--wait` в `core.editor`, чтобы Git дождался закрытия отдельного окна
+UniEdit. Сохраните сообщение коммита и закройте окно, чтобы Git продолжил работу.
+
+```sh
+# Если uniedit доступен в PATH
+git config --global core.editor "uniedit --wait --"
+```
+
+```powershell
+# Git for Windows, путь установки UniEdit по умолчанию
+$editor = "$env:LOCALAPPDATA/Programs/UniEdit/uniedit.exe".Replace('\', '/')
+git config --global core.editor "'$editor' --wait --"
+```
+
+Замените путь на фактический, если UniEdit установлен в другом каталоге.
+Подробности режима и совместимые флаги описаны в [эксплуатации](docs/operations.md#отдельный-сеанс-с-ожиданием).
+
 ## Проверки и поставка
 
 ```sh

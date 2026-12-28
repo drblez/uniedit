@@ -101,6 +101,8 @@ type desktopJob struct {
 	line uint64
 	// browseOnly запрашивает SourceRoot без подготовки Edit.
 	browseOnly bool
+	// startupFile отличает исходный аргумент CLI от последующего открытия.
+	startupFile bool
 	// follow включает живое наблюдение при явном открытии журнала редактора.
 	follow bool
 	// wrapOnOpen сохраняет настройку существующей вкладки при перечитывании.
@@ -946,7 +948,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 		}
 	}
 	closing, busy, transportFailed := false, false, false
-	initial := 0
+	initial, initialFinished := 0, 0
 	var pending *desktopJob
 	var pendingCancel *desktopJob
 	var pendingCommand *desktopJob
@@ -1081,9 +1083,18 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			contextDone = nil
 		case err := <-stopped:
 			failure = errors.Join(failure, err)
+			if options.Startup.Wait && initialFinished < len(options.Startup.Paths) {
+				failure = errors.Join(failure, context.Canceled)
+			}
 			observe(DesktopEvent{Kind: "Stopped"})
 			return failure
 		case result := <-results:
+			if result.job.startupFile {
+				initialFinished++
+				if options.Startup.Wait {
+					failure = errors.Join(failure, result.failure)
+				}
+			}
 			if result.job.action == desktopFollowTick {
 				// Долгий тик не может сразу запустить следующий и вытеснить
 				// накопленные клавиши: период отсчитывается от завершения.
@@ -1540,6 +1551,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			case initial < len(options.Startup.Paths):
 				job.path = options.Startup.Paths[initial]
 				job.browseOnly = options.Startup.Browse
+				job.startupFile = true
 				initial++
 			case external != nil:
 				job.path = external.Paths[externalIndex]

@@ -33,7 +33,19 @@ func run(arguments []string) int {
 	}
 	switch options.Mode {
 	case app.StartupHelp:
-		fmt.Fprintln(os.Stdout, "UniEdit\nИспользование: uniedit [--read-only] [--browse] [--index] [--memory=МиБ] [--] [файл ...]\n  --index      Построить необязательный индекс после первого экрана\n  --browse     Просмотр без автономной копии; доступно наблюдение за файлом\n  --read-only  Открывать только для чтения\n  --memory=МиБ Предел памяти редактора, по умолчанию 4096; сверх него документ\n               правится и просматривается по частям\n  --           Завершить разбор опций\n  --help       Показать справку\n  --version    Показать версию")
+		fmt.Fprintln(os.Stdout, `UniEdit
+Использование: uniedit [--wait] [--read-only] [--browse] [--index] [--memory=МиБ] [--] [файл ...]
+  --wait       Открыть отдельный временный сеанс и ждать закрытия окна
+  -multiInst, -nosession
+               Синонимы --wait для команд в стиле Notepad++
+  --index      Построить необязательный индекс после первого экрана
+  --browse     Просмотр без автономной копии; доступно наблюдение за файлом
+  --read-only  Открывать только для чтения
+  --memory=МиБ Предел памяти редактора, по умолчанию 4096; сверх него документ
+               правится и просматривается по частям
+  --           Завершить разбор опций
+  --help       Показать справку
+  --version    Показать версию`)
 		return app.ExitOK
 	case app.StartupVersion:
 		fmt.Fprintln(os.Stdout, "UniEdit "+version)
@@ -70,7 +82,32 @@ func runUI(options app.StartupOptions) (result error) {
 		desktop.LogPath = paths.Logs
 		desktop.StatePath = paths.State
 	}
-	if options.Mode == app.StartupGUI && runtime.GOOS == "windows" {
+	exited := false
+	if options.Wait {
+		// Worker открывает State без symlink, включая компоненты пути к TMPDIR.
+		tempRoot, err := filepath.Abs(os.TempDir())
+		if err != nil {
+			return err
+		}
+		tempRoot, err = filepath.EvalSymlinks(tempRoot)
+		if err != nil {
+			return err
+		}
+		sessionDir, err := os.MkdirTemp(tempRoot, "uniedit-session-")
+		if err != nil {
+			return err
+		}
+		defer func() {
+			// После ошибки сохраняем данные для восстановления. Штатный выход
+			// уже подтвердил закрытие Qt и всех workers, включая владельца State.
+			if exited && result == nil {
+				result = os.RemoveAll(sessionDir)
+			}
+		}()
+		// Worker сам создаёт State с приватной ACL на Windows и правами 0700 на Unix.
+		desktop.StatePath = filepath.Join(sessionDir, "state")
+		desktop.LogPath = filepath.Join(sessionDir, "logs")
+	} else if options.Mode == app.StartupGUI && runtime.GOOS == "windows" {
 		request, err := (launch.Request{Paths: options.Paths, ReadOnly: options.ReadOnly, Browse: options.Browse}).Absolute(base)
 		if err != nil {
 			return err
@@ -118,5 +155,6 @@ func runUI(options app.StartupOptions) (result error) {
 	if code != 0 {
 		return &qt.Error{Status: qt.Exception}
 	}
+	exited = true
 	return nil
 }

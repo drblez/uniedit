@@ -42,6 +42,8 @@ type StartupOptions struct {
 	Browse bool
 	// Index явно запрашивает необязательный bounded индекс после первого экрана.
 	Index bool
+	// Wait запускает отдельный временный сеанс и ждёт закрытия его окна.
+	Wait bool
 	// MemoryLimitBytes — заданный --memory=<МиБ> предел памяти редактора;
 	// ноль выбирает значение по умолчанию worker.DefaultMemoryLimit.
 	MemoryLimitBytes uint64
@@ -81,6 +83,9 @@ func ParseArguments(arguments []string) (StartupOptions, error) {
 				continue
 			case "--read-only":
 				result.ReadOnly = true
+				continue
+			case "--wait", "-multiInst", "-nosession":
+				result.Wait = true
 				continue
 			}
 			if value, found := strings.CutPrefix(argument, "--memory="); found {

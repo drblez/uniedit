@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from windows_typing import _WindowsInput, _cleanup_process
+from windows_typing import _WindowsInput, _cleanup_process, _wait_saved
 
 
 class _ShellProcess:
@@ -80,7 +80,7 @@ def check_open(binary: Path, reports: Path) -> bool:
         reports: Каталог JSON и синтетических логов тестового профиля.
     Returns:
         True только после cold/warm открытия Unicode-путей, сохранения dirty
-        вкладки, запрета ввода в ReadOnly и штатного повторного старта/выхода.
+        вкладки, отдельного запуска с ожиданием и штатного повторного старта.
     """
     reports.mkdir(parents=True, exist_ok=True)
     report = {"status": "FAIL", "scope": "installed-windows-shell-open", "delivery": "ShellExecuteExW/Open with"}
@@ -118,7 +118,7 @@ def check_open(binary: Path, reports: Path) -> bool:
                 cleanup.callback(_cleanup_process, process, base, reports)
                 return process
 
-            def wait_text(process: _ShellProcess, expected: str) -> _WindowsInput:
+            def wait_text(process: _ShellProcess | subprocess.Popen, expected: str) -> _WindowsInput:
                 """Ждёт настоящий текст active tab через clipboard собственного HWND."""
                 input_driver = _WindowsInput(process.pid)
                 deadline = time.monotonic() + 30
@@ -158,6 +158,25 @@ def check_open(binary: Path, reports: Path) -> bool:
             if first.read_text(encoding="utf-8") != "Первый журнал":
                 raise ValueError("Dirty текст записан без Save")
             report["duplicate_keeps_dirty"] = "PASS"
+
+            message = base / "сообщение коммита.txt"
+            message.write_text("Сообщение", encoding="utf-8")
+            waiting = subprocess.Popen([str(binary / "uniedit.exe"), "--wait", "--", message.name], cwd=base)
+            cleanup.callback(_cleanup_process, waiting, base, reports)
+            driver = wait_text(waiting, "Сообщение")
+            driver.press(0x27)
+            driver.text("Я")
+            if not driver.copied("СообщениеЯ"):
+                raise ValueError("Отдельное окно не приняло ввод")
+            driver.press(0x53, True)
+            _wait_saved(message, "СообщениеЯ".encode())
+            if waiting.poll() is not None:
+                raise ValueError("Запуск с --wait завершился до закрытия окна")
+            driver.user.PostMessageW(driver.window, 0x10, 0, 0)
+            if waiting.wait(20) != 0 or primary.poll() is not None:
+                raise ValueError("--wait не завершился независимо от обычного окна")
+            report["wait_isolated"] = "PASS"
+            driver = wait_text(primary, "Первый журналЯ")
             driver.press(0x53, True)
             deadline = time.monotonic() + 10
             while first.read_text(encoding="utf-8") != "Первый журналЯ":
