@@ -12,6 +12,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/launch"
 	"git.drblez.ru/drblez/uniedit/internal/platform"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
+	"git.drblez.ru/drblez/uniedit/internal/update"
 )
 
 // main первой операцией закрепляет исходный поток для QApplication и завершает процесс кодом run.
@@ -62,6 +63,21 @@ func run(arguments []string) int {
 // runUI связывает Qt event loop на M0 с отдельным Go controller/worker lifecycle,
 // дожидаясь штатного shutdown до освобождения Application.
 func runUI(options app.StartupOptions) (result error) {
+	var installer *update.Installer
+	exited := false
+	defer func() {
+		if installer == nil {
+			return
+		}
+		if exited && result == nil {
+			result = installer.Start()
+			if result == nil {
+				return
+			}
+			update.NotifyLaunchFailure()
+		}
+		result = errors.Join(result, installer.Discard())
+	}()
 	// Bootstrap процесса до QWidget: только имя собственного бинаря и стартовый
 	// каталог. Пользовательские файлы после этого обслуживает изолированный worker.
 	base, err := os.Getwd()
@@ -79,13 +95,13 @@ func runUI(options app.StartupOptions) (result error) {
 	desktop := app.DesktopOptions{Startup: options, BasePath: base, WorkerExecutable: filepath.Join(filepath.Dir(executable), workerName), MemoryLimitBytes: options.MemoryLimitBytes}
 	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
 		desktop.UpdateVersion = version
+		desktop.InstallUpdate = func(ready *update.Installer) { installer = ready }
 	}
 	// Журнал редактора лежит в каталоге журналов ОС; без каталога журнал не ведётся.
 	if paths, err := platform.DefaultPaths(runtime.GOOS, os.Getenv("HOME"), os.Getenv("LOCALAPPDATA"), os.Getenv("XDG_STATE_HOME"), os.Getenv("XDG_CACHE_HOME")); err == nil {
 		desktop.LogPath = paths.Logs
 		desktop.StatePath = paths.State
 	}
-	exited := false
 	if options.Wait {
 		// Worker открывает State без symlink, включая компоненты пути к TMPDIR.
 		tempRoot, err := filepath.Abs(os.TempDir())

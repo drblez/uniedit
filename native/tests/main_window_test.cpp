@@ -3,7 +3,6 @@
 #include "main_window.h"
 #include <QAction>
 #include <QApplication>
-#include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMenu>
@@ -11,9 +10,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
-#include <QScopeGuard>
 #include <QTabWidget>
-#include <QUrl>
 #include <QtEndian>
 #include <QtTest/QTest>
 #include <vector>
@@ -101,11 +98,9 @@ QByteArray state() {
 } // namespace
 class MainWindowTest final : public QObject {
     Q_OBJECT
-    QUrl openedUpdate_;
-    Q_INVOKABLE void captureUpdateUrl(const QUrl &url) { openedUpdate_ = url; }
   private slots:
-    /** Принимает только тег, открывая официальный выпуск после выбора пользователя. */
-    void updateDialogOpensOfficialRelease() {
+    /** Отмена сохраняет очередь пустой, подтверждение запрашивает установку. */
+    void updateDialogRequiresConfirmation() {
         Harness h;
         QCOMPARE(ue_app_create(1, &h.app), UE_OK);
         QCOMPARE(ue_app_show(h.app), UE_OK);
@@ -128,14 +123,18 @@ class MainWindowTest final : public QObject {
         QCOMPARE(event.status, uint32_t(UE_OK));
         auto *dialog = window->findChild<QMessageBox *>(QStringLiteral("uniedit-update-dialog"));
         QVERIFY(dialog);
-        auto *open = dialog->findChild<QPushButton *>(QStringLiteral("update-open-release"));
-        QVERIFY(open);
-        openedUpdate_.clear();
-        QDesktopServices::setUrlHandler(QStringLiteral("https"), this, "captureUpdateUrl");
-        const auto reset = qScopeGuard([] { QDesktopServices::unsetUrlHandler(QStringLiteral("https")); });
-        QVERIFY(openedUpdate_.isEmpty());
-        open->click();
-        QCOMPARE(openedUpdate_, QUrl(QStringLiteral("https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.7.28")));
+        QTest::keyClick(dialog, Qt::Key_Escape);
+        QTRY_VERIFY(!window->findChild<QMessageBox *>(QStringLiteral("uniedit-update-dialog")));
+        QCOMPARE(ue_poll_event(h.app, &event), UE_EMPTY);
+        QVERIFY(h.call(request, event, "v0.1.0-preview.7.28"));
+        QCOMPARE(event.status, uint32_t(UE_OK));
+        dialog = window->findChild<QMessageBox *>(QStringLiteral("uniedit-update-dialog"));
+        QVERIFY(dialog);
+        auto *install = dialog->findChild<QPushButton *>(QStringLiteral("update-install"));
+        QVERIFY(install);
+        install->click();
+        QVERIFY(h.poll(event));
+        QCOMPARE(event.kind, uint32_t(UE_EVENT_INSTALL_UPDATE));
     }
     void closeTabRequestsConfirmationAndKeepsOtherDocument() {
         Harness h;

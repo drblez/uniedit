@@ -21,6 +21,7 @@ import (
 	"git.drblez.ru/drblez/uniedit/internal/source"
 	"git.drblez.ru/drblez/uniedit/internal/structured"
 	"git.drblez.ru/drblez/uniedit/internal/ui/qt"
+	"git.drblez.ru/drblez/uniedit/internal/update"
 	"git.drblez.ru/drblez/uniedit/internal/view"
 	"git.drblez.ru/drblez/uniedit/internal/worker"
 )
@@ -59,6 +60,8 @@ type DesktopOptions struct {
 	Observe func(DesktopEvent)
 	// UpdateVersion задаёт версию установленной Windows-сборки для запроса обновлений.
 	UpdateVersion string
+	// InstallUpdate принимает установщик только после штатного закрытия редактора.
+	InstallUpdate func(*update.Installer)
 }
 
 // События не содержат текста или путей и пригодны для локальных метрик/приёмки.
@@ -105,6 +108,8 @@ type desktopJob struct {
 	browseOnly bool
 	// startupFile отличает исходный аргумент CLI от последующего открытия.
 	startupFile bool
+	// installUpdate отличает обычный выход от закрытия ради установки.
+	installUpdate bool
 	// follow включает живое наблюдение при явном открытии журнала редактора.
 	follow bool
 	// wrapOnOpen сохраняет настройку существующей вкладки при перечитывании.
@@ -994,11 +999,17 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	budgetUpdates := options.BudgetUpdates
 	var updates <-chan desktopUpdate
 	var pendingUpdate *desktopUpdate
+	var offeredUpdate update.Candidate
+	var installer *update.Installer
+	updateNotice := ""
+	installQueued, installExit := false, false
 	defer func() {
 		if updates != nil {
 			cancel()
-			<-updates
+			result := <-updates
+			_ = result.installer.Discard()
 		}
+		_ = installer.Discard()
 	}()
 	var pendingBudget *uint64
 	// pendingPanels — последнее не записанное в профиль состояние панелей.
@@ -1020,8 +1031,15 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 		select {
 		case result := <-updates:
 			updates = nil
-			pendingUpdate = &result
-			logger.Info("проверка обновлений", "status", result.status)
+			updateNotice = ""
+			if result.installer != nil {
+				installer = result.installer
+				installQueued = !closing
+				logger.Info("установщик обновления проверен")
+			} else if !closing {
+				pendingUpdate = &result
+				logger.Info("обновление", "status", result.status)
+			}
 		case request, ok := <-incoming:
 			if !ok {
 				launchRequests = nil
@@ -1100,6 +1118,10 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			if options.Startup.Wait && initialFinished < len(options.Startup.Paths) {
 				failure = errors.Join(failure, context.Canceled)
 			}
+			if failure == nil && installExit {
+				options.InstallUpdate(installer)
+				installer = nil
+			}
 			observe(DesktopEvent{Kind: "Stopped"})
 			return failure
 		case result := <-results:
@@ -1132,6 +1154,13 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			if result.job.token != 0 {
 				token = result.job.token
 			}
+			if result.job.installUpdate {
+				installExit = result.failure == nil && result.event.Kind == "Exit"
+				if !installExit {
+					_ = installer.Discard()
+					installer = nil
+				}
+			}
 			if errors.Is(result.failure, context.Canceled) && !errors.Is(result.failure, worker.ErrIOStalled) && !errors.Is(result.failure, worker.ErrResourceBlocked) {
 				result.event.Kind = "Cancelled"
 			} else if result.failure != nil {
@@ -1163,6 +1192,8 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			notice = "Готово"
 			if failedCount != 0 {
 				notice = fmt.Sprintf("Вкладок: %d. Ошибок: %d. %s", openedCount, failedCount, lastFailure)
+			} else if updateNotice != "" {
+				notice = updateNotice
 			}
 			// Журнал после присвоения Kind: исход задания записывается вместе с ошибкой.
 			desktopLogResult(logger, result)
@@ -1205,9 +1236,20 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						break
 					}
 					if event.Kind == qt.CheckUpdateEvent {
-						if !closing && options.UpdateVersion != "" && updates == nil && pendingUpdate == nil {
+						if !closing && options.InstallUpdate != nil && options.UpdateVersion != "" && updates == nil && pendingUpdate == nil && installer == nil {
+							offeredUpdate = update.Candidate{}
 							updates = startUpdateCheck(workCtx, options.UpdateVersion)
-							notice = "Проверка обновлений UniEdit…"
+							updateNotice = "Проверка обновлений UniEdit…"
+							notice = updateNotice
+						}
+						continue
+					}
+					if event.Kind == qt.InstallUpdateEvent {
+						if !closing && updates == nil && offeredUpdate.Tag() != "" {
+							updates = startUpdateDownload(workCtx, offeredUpdate)
+							offeredUpdate = update.Candidate{}
+							updateNotice = "Скачивание установщика UniEdit…"
+							notice = updateNotice
 						}
 						continue
 					}
@@ -1508,7 +1550,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 				kind = 3
 			case pendingUpdate != nil:
 				request = qt.Request{Kind: qt.UpdateResultCommand, Arg0: pendingUpdate.status}
-				payload = []byte(pendingUpdate.tag)
+				payload = []byte(pendingUpdate.candidate.Tag())
 				kind = 5
 			case notice != "":
 				request = qt.Request{Kind: qt.NoticeCommand}
@@ -1528,6 +1570,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					case 4:
 						notice = ""
 					case 5:
+						offeredUpdate = pendingUpdate.candidate
 						pendingUpdate = nil
 						notice = "Готово"
 					}
@@ -1570,6 +1613,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			case len(controls) > 0:
 				job = controls[0]
 				controls = controls[1:]
+			case installQueued:
+				job = desktopJob{action: qt.CloseAction, installUpdate: true}
+				installQueued = false
 			case activateRequested:
 				job.action = desktopActivate
 				activateRequested = false

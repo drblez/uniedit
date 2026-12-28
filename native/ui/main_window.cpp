@@ -20,7 +20,6 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
-#include <QDesktopServices>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QLabel>
@@ -36,7 +35,6 @@
 #include <QStringDecoder>
 #include <QTabWidget>
 #include <QToolBar>
-#include <QUrl>
 #include <QtEndian>
 #include <limits>
 
@@ -412,6 +410,9 @@ ue_status MainWindow::updateResult(uint64_t status, const QByteArray &payload) {
     case UE_UPDATE_UNAVAILABLE:
         message = QStringLiteral("Не удалось проверить обновления в GitHub Releases.");
         break;
+    case UE_UPDATE_DOWNLOAD_FAILED:
+        message = QStringLiteral("Не удалось скачать или проверить установщик UniEdit. Повторите проверку обновлений.");
+        break;
     case UE_UPDATE_AVAILABLE: {
         if (payload.size() > 96)
             return UE_INVALID;
@@ -419,7 +420,7 @@ ue_status MainWindow::updateResult(uint64_t status, const QByteArray &payload) {
         static const QRegularExpression releaseTag(QStringLiteral(R"(\Av[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z)"));
         if (!releaseTag.match(tag).hasMatch())
             return UE_INVALID;
-        message = QStringLiteral("Доступен UniEdit %1. На странице выпуска можно скачать установщик Windows x64.").arg(tag);
+        message = QStringLiteral("Доступен UniEdit %1. После скачивания редактор предложит сохранить изменения и закроется перед запуском установщика.").arg(tag);
         break;
     }
     default:
@@ -428,19 +429,24 @@ ue_status MainWindow::updateResult(uint64_t status, const QByteArray &payload) {
     if (status != UE_UPDATE_AVAILABLE && !payload.isEmpty())
         return UE_INVALID;
 
+    const auto cancel = tag.isEmpty() ? QMessageBox::Close : QMessageBox::Cancel;
     auto *dialog = new QMessageBox(QMessageBox::Information, QStringLiteral("Обновления UniEdit"),
-                                  message, QMessageBox::Close, this);
+                                  message, cancel, this);
+    dialog->button(cancel)->setText(tag.isEmpty() ? QStringLiteral("Закрыть") : QStringLiteral("Отмена"));
     dialog->setObjectName(QStringLiteral("uniedit-update-dialog"));
     dialog->setTextFormat(Qt::PlainText);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowModality(Qt::WindowModal);
     if (!tag.isEmpty()) {
-        auto *open = dialog->addButton(QStringLiteral("Открыть выпуск"), QMessageBox::AcceptRole);
-        open->setObjectName(QStringLiteral("update-open-release"));
-        const QUrl release(QStringLiteral("https://github.com/drblez/uniedit/releases/tag/") + tag);
-        connect(open, &QPushButton::clicked, this, [this, release] {
-            if (!QDesktopServices::openUrl(release))
-                notice(QStringLiteral("Не удалось открыть страницу выпуска в браузере.").toUtf8());
+        auto *install = dialog->addButton(QStringLiteral("Скачать и установить"), QMessageBox::AcceptRole);
+        install->setObjectName(QStringLiteral("update-install"));
+        dialog->setDefaultButton(QMessageBox::Cancel);
+        dialog->setEscapeButton(QMessageBox::Cancel);
+        connect(install, &QPushButton::clicked, this, [this] {
+            ue_event event{};
+            event.kind = UE_EVENT_INSTALL_UPDATE;
+            if (sink_(event) != UE_OK)
+                notice(QStringLiteral("Не удалось начать обновление. Повторите проверку.").toUtf8());
         });
     }
     dialog->show();

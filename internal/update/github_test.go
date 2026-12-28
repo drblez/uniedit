@@ -47,8 +47,8 @@ func TestCheckSelectsVersionAndVerifiedInstaller(t *testing.T) {
 		{"9.0.0", ""},
 	} {
 		got, err := check(context.Background(), client, releasesURL, scenario.installed)
-		if err != nil || got != scenario.want {
-			t.Errorf("версия %s: получено %q, ожидалось %q, ошибка %v", scenario.installed, got, scenario.want, err)
+		if err != nil || got.Tag() != scenario.want {
+			t.Errorf("версия %s: получено %q, ожидалось %q, ошибка %v", scenario.installed, got.Tag(), scenario.want, err)
 		}
 	}
 }
@@ -66,8 +66,8 @@ func TestCheckRejectsInvalidResponses(t *testing.T) {
 		client := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: scenario.status, Body: io.NopCloser(strings.NewReader(scenario.body))}, nil
 		})}
-		if tag, err := check(context.Background(), client, releasesURL, "0.1.0"); tag != "" || err == nil {
-			t.Errorf("ответ принят: %q, %v", tag, err)
+		if candidate, err := check(context.Background(), client, releasesURL, "0.1.0"); candidate.Tag() != "" || err == nil {
+			t.Errorf("ответ принят: %q, %v", candidate.Tag(), err)
 		}
 	}
 }

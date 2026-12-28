@@ -132,13 +132,15 @@ typedef enum ue_event_kind {
     UE_EVENT_COMMAND = 10, /**< request_id token, arg0 UTF-8 upper, arg1 native blocks. */
     UE_EVENT_SEARCH_QUERY = 9, /**< request_id token, arg0 0 Cancel/1 Budget, arg1 UTF-8 upper. */
     UE_EVENT_PANEL_STATE = 13, /**< payload — JSON запомненных значений панелей для профиля. */
-    UE_EVENT_CHECK_UPDATE = 14 /**< Пользователь запросил проверку обновлений. */
+    UE_EVENT_CHECK_UPDATE = 14, /**< Пользователь запросил проверку обновлений. */
+    UE_EVENT_INSTALL_UPDATE = 15 /**< Пользователь подтвердил скачивание и установку. */
 } ue_event_kind;
 /** Для UE_UPDATE_AVAILABLE payload содержит проверенный тег выпуска. */
 typedef enum ue_update_status {
     UE_UPDATE_CURRENT = 0,
     UE_UPDATE_AVAILABLE = 1,
-    UE_UPDATE_UNAVAILABLE = 2
+    UE_UPDATE_UNAVAILABLE = 2,
+    UE_UPDATE_DOWNLOAD_FAILED = 3
 } ue_update_status;
 /** Results event arg0; arg1 — глобальный ordinal для Page/Navigate. */
 typedef enum ue_results_action {

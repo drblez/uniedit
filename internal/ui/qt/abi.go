@@ -289,6 +289,8 @@ const (
 	PanelStateEvent = C.UE_EVENT_PANEL_STATE
 	// CheckUpdateEvent — пользовательский запрос проверки обновлений.
 	CheckUpdateEvent = C.UE_EVENT_CHECK_UPDATE
+	// InstallUpdateEvent подтверждает загрузку и запуск установщика.
+	InstallUpdateEvent = C.UE_EVENT_INSTALL_UPDATE
 	// FinishPageCommand — публикует готовую Browse страницу без изменения источника.
 	FinishPageCommand = C.UE_CMD_FINISH_PAGE
 	// AcceptEditCommand — принимает подтверждённый Go Commit и обновляет native revision/window binding.
@@ -400,9 +402,10 @@ const (
 
 // Статусы UpdateResultCommand, для UpdateAvailable payload содержит тег выпуска.
 const (
-	UpdateCurrent     = C.UE_UPDATE_CURRENT
-	UpdateAvailable   = C.UE_UPDATE_AVAILABLE
-	UpdateUnavailable = C.UE_UPDATE_UNAVAILABLE
+	UpdateCurrent        = C.UE_UPDATE_CURRENT
+	UpdateAvailable      = C.UE_UPDATE_AVAILABLE
+	UpdateUnavailable    = C.UE_UPDATE_UNAVAILABLE
+	UpdateDownloadFailed = C.UE_UPDATE_DOWNLOAD_FAILED
 )
 
 // Error хранит Status native вызова; Error() выдаёт безопасный числовой код.

@@ -3,6 +3,7 @@ package update
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,10 +17,26 @@ import (
 )
 
 const (
-	releasesURL = "https://api.github.com/repos/drblez/uniedit/releases?per_page=100"
-	maxResponse = 4 << 20
-	maxTagBytes = 96
+	releasesURL      = "https://api.github.com/repos/drblez/uniedit/releases?per_page=100"
+	maxResponse      = 4 << 20
+	maxTagBytes      = 96
+	maxInstallerSize = 256 << 20
 )
+
+// Candidate связывает проверенный тег с размером и дайджестом установщика.
+type Candidate struct {
+	tag    string
+	size   int64
+	digest [sha256.Size]byte
+}
+
+// Tag возвращает тег выпуска либо пустую строку, если обновления нет.
+func (c Candidate) Tag() string { return c.tag }
+
+// installerName возвращает ожидаемое имя установщика из процесса публикации.
+func installerName(tag string) string {
+	return "UniEdit-" + strings.TrimPrefix(tag, "v") + "-windows-amd64-setup.exe"
+}
 
 type release struct {
 	Tag        string  `json:"tag_name"`
@@ -35,9 +52,9 @@ type asset struct {
 	Digest string `json:"digest"`
 }
 
-// Check возвращает тег доступного Windows x64 обновления или пустую строку.
+// Check возвращает установщик доступного Windows x64 обновления или нулевое значение.
 // Единственный запрос идёт к публичному API GitHub без токена и перенаправлений.
-func Check(ctx context.Context, installed string) (string, error) {
+func Check(ctx context.Context, installed string) (Candidate, error) {
 	client := &http.Client{
 		Timeout: 8 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -48,40 +65,41 @@ func Check(ctx context.Context, installed string) (string, error) {
 }
 
 // check ограничивает размер ответа и выбирает совместимый опубликованный выпуск.
-func check(ctx context.Context, client *http.Client, endpoint, installed string) (string, error) {
+func check(ctx context.Context, client *http.Client, endpoint, installed string) (Candidate, error) {
 	current := "v" + installed
 	if !validTag(current) {
-		return "", errors.New("неизвестная версия UniEdit")
+		return Candidate{}, errors.New("неизвестная версия UniEdit")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return Candidate{}, err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "UniEdit-Update")
 	response, err := client.Do(request)
 	if err != nil {
-		return "", err
+		return Candidate{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitHub Releases: HTTP %d", response.StatusCode)
+		return Candidate{}, fmt.Errorf("GitHub Releases: HTTP %d", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
 	if err != nil {
-		return "", err
+		return Candidate{}, err
 	}
 	if len(data) > maxResponse {
-		return "", errors.New("ответ GitHub Releases превышает предел размера")
+		return Candidate{}, errors.New("ответ GitHub Releases превышает предел размера")
 	}
 	var releases []release
 	if err = json.Unmarshal(data, &releases); err != nil {
-		return "", err
+		return Candidate{}, err
 	}
 	if releases == nil {
-		return "", errors.New("GitHub Releases вернул некорректный список выпусков")
+		return Candidate{}, errors.New("GitHub Releases вернул некорректный список выпусков")
 	}
 	best := current
+	var selected Candidate
 	stable := semver.Prerelease(current) == ""
 	for _, candidate := range releases {
 		if candidate.Draft || !validTag(candidate.Tag) || semver.Compare(candidate.Tag, best) <= 0 {
@@ -90,15 +108,15 @@ func check(ctx context.Context, client *http.Client, endpoint, installed string)
 		if stable && (candidate.Prerelease || semver.Prerelease(candidate.Tag) != "") {
 			continue
 		}
-		name := "UniEdit-" + candidate.Tag[1:] + "-windows-amd64-setup.exe"
-		if candidate.hasAsset(name) && candidate.hasAsset(name+".sha256") {
+		name := installerName(candidate.Tag)
+		digest, size := candidate.verifiedAsset(name)
+		_, checksumSize := candidate.verifiedAsset(name + ".sha256")
+		if size > 0 && size <= maxInstallerSize && checksumSize > 0 {
 			best = candidate.Tag
+			selected = Candidate{tag: best, size: size, digest: digest}
 		}
 	}
-	if best == current {
-		return "", nil
-	}
-	return best, nil
+	return selected, nil
 }
 
 // validTag принимает только полную версию в формате тегов издателя.
@@ -106,18 +124,19 @@ func validTag(tag string) bool {
 	return len(tag) <= maxTagBytes && semver.Canonical(tag) == tag && tag != ""
 }
 
-// hasAsset требует загруженный файл с SHA-256, подтверждённым GitHub Releases.
-func (r release) hasAsset(name string) bool {
+// verifiedAsset возвращает SHA-256 и размер опубликованного файла.
+func (r release) verifiedAsset(name string) ([sha256.Size]byte, int64) {
 	for _, file := range r.Assets {
 		if file.Name != name || file.State != "uploaded" || file.Size <= 0 {
 			continue
 		}
 		digest, found := strings.CutPrefix(file.Digest, "sha256:")
-		if found && len(digest) == 64 {
-			if _, err := hex.DecodeString(digest); err == nil {
-				return true
+		if found && len(digest) == hex.EncodedLen(sha256.Size) {
+			var decoded [sha256.Size]byte
+			if _, err := hex.Decode(decoded[:], []byte(digest)); err == nil {
+				return decoded, file.Size
 			}
 		}
 	}
-	return false
+	return [sha256.Size]byte{}, 0
 }
