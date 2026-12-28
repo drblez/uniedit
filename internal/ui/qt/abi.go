@@ -26,6 +26,8 @@ type Status uint32
 const (
 	// ActivateWindowCommand поднимает существующее окно без изменения документов.
 	ActivateWindowCommand = C.UE_CMD_ACTIVATE_WINDOW
+	// UpdateResultCommand показывает исход проверки обновлений.
+	UpdateResultCommand = C.UE_CMD_UPDATE_RESULT
 	// OK — синхронный ABI вызов принят; результат queued команды подтверждается отдельным ACK.
 	OK Status = C.UE_OK
 	// Invalid — неверные параметры/схема без разрешения публиковать частичный результат.
@@ -285,6 +287,8 @@ const (
 	SearchQueryEvent = C.UE_EVENT_SEARCH_QUERY
 	// PanelStateEvent — payload с JSON запомненных значений панелей для профиля.
 	PanelStateEvent = C.UE_EVENT_PANEL_STATE
+	// CheckUpdateEvent — пользовательский запрос проверки обновлений.
+	CheckUpdateEvent = C.UE_EVENT_CHECK_UPDATE
 	// FinishPageCommand — публикует готовую Browse страницу без изменения источника.
 	FinishPageCommand = C.UE_CMD_FINISH_PAGE
 	// AcceptEditCommand — принимает подтверждённый Go Commit и обновляет native revision/window binding.
@@ -392,6 +396,13 @@ const (
 	SaveAction = C.UE_ACTION_SAVE
 	// CloseAction — запрашивает закрытие приложения с сохранением/защитой dirty документов.
 	CloseAction = C.UE_ACTION_CLOSE
+)
+
+// Статусы UpdateResultCommand, для UpdateAvailable payload содержит тег выпуска.
+const (
+	UpdateCurrent     = C.UE_UPDATE_CURRENT
+	UpdateAvailable   = C.UE_UPDATE_AVAILABLE
+	UpdateUnavailable = C.UE_UPDATE_UNAVAILABLE
 )
 
 // Error хранит Status native вызова; Error() выдаёт безопасный числовой код.

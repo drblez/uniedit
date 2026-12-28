@@ -3,13 +3,17 @@
 #include "main_window.h"
 #include <QAction>
 #include <QApplication>
+#include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTabWidget>
+#include <QUrl>
 #include <QtEndian>
 #include <QtTest/QTest>
 #include <vector>
@@ -97,7 +101,42 @@ QByteArray state() {
 } // namespace
 class MainWindowTest final : public QObject {
     Q_OBJECT
+    QUrl openedUpdate_;
+    Q_INVOKABLE void captureUpdateUrl(const QUrl &url) { openedUpdate_ = url; }
   private slots:
+    /** Принимает только тег, открывая официальный выпуск после выбора пользователя. */
+    void updateDialogOpensOfficialRelease() {
+        Harness h;
+        QCOMPARE(ue_app_create(1, &h.app), UE_OK);
+        QCOMPARE(ue_app_show(h.app), UE_OK);
+        auto *window = shell();
+        QVERIFY(window);
+        ue_event event{};
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+        auto *check = window->findChild<QAction *>(QStringLiteral("action-check-update"));
+        QVERIFY(check && check->isEnabled());
+        check->trigger();
+        QVERIFY(h.poll(event));
+        QCOMPARE(event.kind, uint32_t(UE_EVENT_CHECK_UPDATE));
+#endif
+        ue_request request{};
+        request.kind = UE_CMD_UPDATE_RESULT;
+        request.arg0 = UE_UPDATE_AVAILABLE;
+        QVERIFY(h.call(request, event, "v0.1.0/../../other"));
+        QCOMPARE(event.status, uint32_t(UE_INVALID));
+        QVERIFY(h.call(request, event, "v0.1.0-preview.7.28"));
+        QCOMPARE(event.status, uint32_t(UE_OK));
+        auto *dialog = window->findChild<QMessageBox *>(QStringLiteral("uniedit-update-dialog"));
+        QVERIFY(dialog);
+        auto *open = dialog->findChild<QPushButton *>(QStringLiteral("update-open-release"));
+        QVERIFY(open);
+        openedUpdate_.clear();
+        QDesktopServices::setUrlHandler(QStringLiteral("https"), this, "captureUpdateUrl");
+        const auto reset = qScopeGuard([] { QDesktopServices::unsetUrlHandler(QStringLiteral("https")); });
+        QVERIFY(openedUpdate_.isEmpty());
+        open->click();
+        QCOMPARE(openedUpdate_, QUrl(QStringLiteral("https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.7.28")));
+    }
     void closeTabRequestsConfirmationAndKeepsOtherDocument() {
         Harness h;
         QCOMPARE(ue_app_create(1, &h.app), UE_OK);
@@ -284,7 +323,11 @@ class MainWindowTest final : public QObject {
                                                      QStringLiteral("Вид>"), QStringLiteral("Структура>"),
                                                      QStringLiteral("Скрипты>"),
                                                      QStringLiteral("Просмотр>"), QStringLiteral("Справка>")}));
-        QCOMPARE(items(bar->actions().at(8)->menu()->actions()), (QStringList{QStringLiteral("action-help"), id(UE_ACTION_SHOW_LOG)}));
+        QStringList helpItems{QStringLiteral("action-help"), id(UE_ACTION_SHOW_LOG)};
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+        helpItems << QStringLiteral("action-check-update");
+#endif
+        QCOMPARE(items(bar->actions().at(8)->menu()->actions()), helpItems);
         const auto *structure = bar->actions().at(5)->menu();
         QCOMPARE(items(structure->actions()),
                  (QStringList{QStringLiteral("JSON>"), QStringLiteral("JSON Lines>"), QStringLiteral("XML>"),

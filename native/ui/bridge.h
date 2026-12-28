@@ -103,6 +103,7 @@ typedef enum ue_command_kind {
     UE_CMD_WRAP = 71, /**< Перенос вкладки: arg0=0/1, остальные args/payload пусты. */
     UE_CMD_ZOOM = 72, /**< Масштаб Scintilla: arg0=zoom+100 (0..200), остальные args/payload пусты. */
     UE_CMD_ACTIVATE_WINDOW = 73, /**< Поднять существующее окно; binding, flags, args и payload пусты. */
+    UE_CMD_UPDATE_RESULT = 74, /**< Показать результат проверки обновлений; arg0 — ue_update_status. */
     UE_CMD_RESULT_CONTEXT = 68, /**< Bounded JSON context preview, checked set identity. */
     UE_CMD_PROFILE = 67, /**< UI settings, arg0=validate/apply/snapshot; snapshot arg1=tab offset. */
     UE_CMD_LINE_CLEAR = 66, /**< Очистить session marks после drain. */
@@ -130,8 +131,15 @@ typedef enum ue_event_kind {
     UE_EVENT_LINE_COMMAND = 11, /**< Token, upper bytes, marks count; binding текущего root. */
     UE_EVENT_COMMAND = 10, /**< request_id token, arg0 UTF-8 upper, arg1 native blocks. */
     UE_EVENT_SEARCH_QUERY = 9, /**< request_id token, arg0 0 Cancel/1 Budget, arg1 UTF-8 upper. */
-    UE_EVENT_PANEL_STATE = 13 /**< payload — JSON запомненных значений панелей для профиля. */
+    UE_EVENT_PANEL_STATE = 13, /**< payload — JSON запомненных значений панелей для профиля. */
+    UE_EVENT_CHECK_UPDATE = 14 /**< Пользователь запросил проверку обновлений. */
 } ue_event_kind;
+/** Для UE_UPDATE_AVAILABLE payload содержит проверенный тег выпуска. */
+typedef enum ue_update_status {
+    UE_UPDATE_CURRENT = 0,
+    UE_UPDATE_AVAILABLE = 1,
+    UE_UPDATE_UNAVAILABLE = 2
+} ue_update_status;
 /** Results event arg0; arg1 — глобальный ordinal для Page/Navigate. */
 typedef enum ue_results_action {
     UE_RESULTS_PAGE = 1, /**< запрашивает bounded окно preview независимого набора. */

@@ -57,6 +57,8 @@ type DesktopOptions struct {
 	BudgetUpdates <-chan uint64
 	// Observe синхронно принимает счётчики без текста/путей; callback должен быстро возвращаться.
 	Observe func(DesktopEvent)
+	// UpdateVersion задаёт версию установленной Windows-сборки для запроса обновлений.
+	UpdateVersion string
 }
 
 // События не содержат текста или путей и пригодны для локальных метрик/приёмки.
@@ -990,6 +992,14 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	var stopped <-chan error = finished
 	contextDone := ctx.Done()
 	budgetUpdates := options.BudgetUpdates
+	var updates <-chan desktopUpdate
+	var pendingUpdate *desktopUpdate
+	defer func() {
+		if updates != nil {
+			cancel()
+			<-updates
+		}
+	}()
 	var pendingBudget *uint64
 	// pendingPanels — последнее не записанное в профиль состояние панелей.
 	var pendingPanels []byte
@@ -1008,6 +1018,10 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			incoming = nil
 		}
 		select {
+		case result := <-updates:
+			updates = nil
+			pendingUpdate = &result
+			logger.Info("проверка обновлений", "status", result.status)
 		case request, ok := <-incoming:
 			if !ok {
 				launchRequests = nil
@@ -1189,6 +1203,13 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					}
 					if !ok {
 						break
+					}
+					if event.Kind == qt.CheckUpdateEvent {
+						if !closing && options.UpdateVersion != "" && updates == nil && pendingUpdate == nil {
+							updates = startUpdateCheck(workCtx, options.UpdateVersion)
+							notice = "Проверка обновлений UniEdit…"
+						}
+						continue
 					}
 					if event.Kind == qt.Acknowledged {
 						if closeQuestion != 0 && event.RequestID == closeQuestion && event.Status != qt.OK {
@@ -1485,6 +1506,10 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 			case openDialog:
 				request = qt.Request{Kind: qt.OpenDialogCommand}
 				kind = 3
+			case pendingUpdate != nil:
+				request = qt.Request{Kind: qt.UpdateResultCommand, Arg0: pendingUpdate.status}
+				payload = []byte(pendingUpdate.tag)
+				kind = 5
 			case notice != "":
 				request = qt.Request{Kind: qt.NoticeCommand}
 				payload = []byte(notice)
@@ -1502,6 +1527,9 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						openDialog = false
 					case 4:
 						notice = ""
+					case 5:
+						pendingUpdate = nil
+						notice = "Готово"
 					}
 				} else if !qt.IsStatus(err, qt.Busy) {
 					failure = errors.Join(failure, err)

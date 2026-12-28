@@ -146,6 +146,13 @@ void execute(const std::shared_ptr<ApplicationRecord> &record, const ue_request 
             event.arg0 = uint64_t(payload.size());
             return UE_OK;
         }
+        if (request.kind == UE_CMD_UPDATE_RESULT) {
+            if (request.view_handle || request.document_id || request.expected_revision ||
+                request.window_generation || request.arg1 || !record->shell)
+                return UE_INVALID;
+            auto *window = static_cast<uniedit::MainWindow *>(record->shell.data());
+            return window->updateResult(request.arg0, payload);
+        }
         if (request.kind == UE_CMD_GLOBAL_ACTIONS || request.kind == UE_CMD_OPEN_DIALOG ||
             request.kind == UE_CMD_NOTICE || request.kind == UE_CMD_OPEN_PATH_DONE ||
             request.kind == UE_CMD_CANCEL_OPEN || request.kind == UE_CMD_ACTIVATE_WINDOW) {
@@ -532,7 +539,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
         if (request->major != UE_ABI_MAJOR)
             return UE_ABI_MISMATCH;
         if (!request->request_id || request->kind < UE_CMD_BARRIER ||
-            request->kind > UE_CMD_ACTIVATE_WINDOW)
+            request->kind > UE_CMD_UPDATE_RESULT)
             return UE_INVALID;
         if (request->kind == UE_CMD_BARRIER && (request->flags || request->view_handle))
             return UE_INVALID;
@@ -543,7 +550,7 @@ extern "C" ue_status ue_submit(ue_handle handle, const ue_request *request) noex
             request->kind != UE_CMD_APPEND_FRAGMENT && request->kind != UE_CMD_APPEND_FRAGMENTS &&
             request->kind != UE_CMD_FINISH_PROJECTION_STATE &&
             request->kind != UE_CMD_ACCEPT_EDIT && request->kind != UE_CMD_SET_TAB_STATE &&
-            request->kind != UE_CMD_NOTICE && request->kind != UE_CMD_CLIPBOARD_CHUNK &&
+            request->kind != UE_CMD_NOTICE && request->kind != UE_CMD_UPDATE_RESULT && request->kind != UE_CMD_CLIPBOARD_CHUNK &&
             request->kind != UE_CMD_DIALOG && request->kind != UE_CMD_STYLE_PALETTE &&
             request->kind != UE_CMD_STYLE_ROLES && request->kind != UE_CMD_STYLE_FOLDS &&
             request->kind != UE_CMD_STRUCTURE_PAGE && request->kind != UE_CMD_RESULT_CONTEXT && request->kind != UE_CMD_PROFILE && request->kind != UE_CMD_LINE_RESOLVE && request->kind != UE_CMD_LINE_ROWS && request->kind != UE_CMD_COMMAND_RESOLVE && request->kind != UE_CMD_LINE_LABELS && request->kind != UE_CMD_RESULTS_STATE && request->kind != UE_CMD_RESULTS_PAGE &&

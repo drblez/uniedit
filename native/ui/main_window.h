@@ -97,6 +97,8 @@ class MainWindow final : public QMainWindow {
     /** @param payload Заимствованный UTF-8 plain-text статус без NUL.
      * @return UE_OK либо UE_INVALID; документ и история не изменяются. */
     ue_status notice(const QByteArray &payload);
+    /** Показывает результат проверки и предлагает открыть официальный выпуск. */
+    ue_status updateResult(uint64_t status, const QByteArray &payload);
     /** Открывает один неблокирующий запрос пользователя.
      * @param request Binding документа/окна и request_id для correlation результата.
      * @param payload Заимствованный UTF-8 текст/имя; файлового I/O здесь нет.

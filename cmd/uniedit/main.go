@@ -77,6 +77,9 @@ func runUI(options app.StartupOptions) (result error) {
 		workerName += ".exe"
 	}
 	desktop := app.DesktopOptions{Startup: options, BasePath: base, WorkerExecutable: filepath.Join(filepath.Dir(executable), workerName), MemoryLimitBytes: options.MemoryLimitBytes}
+	if runtime.GOOS == "windows" && runtime.GOARCH == "amd64" {
+		desktop.UpdateVersion = version
+	}
 	// Журнал редактора лежит в каталоге журналов ОС; без каталога журнал не ведётся.
 	if paths, err := platform.DefaultPaths(runtime.GOOS, os.Getenv("HOME"), os.Getenv("LOCALAPPDATA"), os.Getenv("XDG_STATE_HOME"), os.Getenv("XDG_CACHE_HOME")); err == nil {
 		desktop.LogPath = paths.Logs

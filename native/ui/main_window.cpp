@@ -20,18 +20,23 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDesktopServices>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMimeData>
+#include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QStringDecoder>
 #include <QTabWidget>
 #include <QToolBar>
+#include <QUrl>
 #include <QtEndian>
 #include <limits>
 
@@ -191,6 +196,16 @@ MainWindow::MainWindow(NativeEventSink sink) : sink_(std::move(sink)) {
     installHelpKey(this, [this] { contextHelp(); });
     // Журнал открывает Go: путь к нему знает только он.
     action(helpMenu, UE_ACTION_SHOW_LOG, QStringLiteral("Журнал редактора"), {});
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    auto *updates = helpMenu->addAction(QStringLiteral("Проверить обновления…"));
+    updates->setObjectName(QStringLiteral("action-check-update"));
+    connect(updates, &QAction::triggered, this, [this] {
+        ue_event event{};
+        event.kind = UE_EVENT_CHECK_UPDATE;
+        if (sink_(event) != UE_OK)
+            QApplication::beep();
+    });
+#endif
     format_ = new QLabel(this);
     format_->setObjectName(QStringLiteral("document-format"));
     position_ = new QLabel(this);
@@ -385,6 +400,50 @@ ue_status MainWindow::notice(const QByteArray &payload) {
     if (decoder.hasError() || message.contains(QChar(0)))
         return UE_INVALID;
     statusBar()->showMessage(message);
+    return UE_OK;
+}
+ue_status MainWindow::updateResult(uint64_t status, const QByteArray &payload) {
+    QString message;
+    QString tag;
+    switch (status) {
+    case UE_UPDATE_CURRENT:
+        message = QStringLiteral("Новых выпусков для вашей версии UniEdit нет.");
+        break;
+    case UE_UPDATE_UNAVAILABLE:
+        message = QStringLiteral("Не удалось проверить обновления в GitHub Releases.");
+        break;
+    case UE_UPDATE_AVAILABLE: {
+        if (payload.size() > 96)
+            return UE_INVALID;
+        tag = QString::fromLatin1(payload);
+        static const QRegularExpression releaseTag(QStringLiteral(R"(\Av[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z)"));
+        if (!releaseTag.match(tag).hasMatch())
+            return UE_INVALID;
+        message = QStringLiteral("Доступен UniEdit %1. На странице выпуска можно скачать установщик Windows x64.").arg(tag);
+        break;
+    }
+    default:
+        return UE_INVALID;
+    }
+    if (status != UE_UPDATE_AVAILABLE && !payload.isEmpty())
+        return UE_INVALID;
+
+    auto *dialog = new QMessageBox(QMessageBox::Information, QStringLiteral("Обновления UniEdit"),
+                                  message, QMessageBox::Close, this);
+    dialog->setObjectName(QStringLiteral("uniedit-update-dialog"));
+    dialog->setTextFormat(Qt::PlainText);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::WindowModal);
+    if (!tag.isEmpty()) {
+        auto *open = dialog->addButton(QStringLiteral("Открыть выпуск"), QMessageBox::AcceptRole);
+        open->setObjectName(QStringLiteral("update-open-release"));
+        const QUrl release(QStringLiteral("https://github.com/drblez/uniedit/releases/tag/") + tag);
+        connect(open, &QPushButton::clicked, this, [this, release] {
+            if (!QDesktopServices::openUrl(release))
+                notice(QStringLiteral("Не удалось открыть страницу выпуска в браузере.").toUtf8());
+        });
+    }
+    dialog->show();
     return UE_OK;
 }
 void MainWindow::dragEnterEvent(QDragEnterEvent *event) {
