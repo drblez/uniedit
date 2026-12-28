@@ -7,11 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 )
+
+var errDownloadStalled = errors.New("сервер перестал передавать установщик")
+
+const downloadIdle = 25 * time.Second
 
 // Installer владеет проверенным установщиком в отдельном временном каталоге.
 // Вызывающий код удаляет каталог при отмене или передаёт его запущенному Setup.
@@ -23,15 +28,31 @@ type Installer struct {
 // Download скачивает точный файл из выпуска в приватный временный каталог.
 // Перенаправления разрешены только на HTTPS-сервер файлов GitHub Releases.
 func (c Candidate) Download(ctx context.Context) (*Installer, error) {
-	// Для крупных файлов CDN HTTP/1.1 избегает наблюдавшихся зависаний
-	// потока HTTP/2. Проверка сертификата остаётся штатной.
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10 * time.Second, Protocols: protocols}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 3 * time.Minute, CheckRedirect: installerRedirect}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
 	url := "https://github.com/drblez/uniedit/releases/download/" + c.tag + "/" + installerName(c.tag)
-	return c.download(ctx, client, url, createInstallerDir)
+	var failure error
+	// При обрыве потока один раз открываем новое HTTPS-соединение с HTTP/1.1.
+	for _, allowHTTP2 := range []bool{true, false} {
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		protocols.SetHTTP2(allowHTTP2)
+		transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10 * time.Second,
+			ResponseHeaderTimeout: 20 * time.Second, Protocols: protocols}
+		client := &http.Client{Transport: transport, CheckRedirect: installerRedirect}
+		installer, err := c.download(ctx, client, url, createInstallerDir)
+		transport.CloseIdleConnections()
+		if err == nil {
+			return installer, nil
+		}
+		failure = err
+		var networkError net.Error
+		if ctx.Err() != nil || !(errors.Is(err, errDownloadStalled) || errors.Is(err, io.EOF) ||
+			errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &networkError) && networkError.Timeout()) {
+			break
+		}
+	}
+	return nil, failure
 }
 
 // installerRedirect разрешает только штатное перенаправление с GitHub на хранилище релизов.
@@ -48,7 +69,9 @@ func (c Candidate) download(ctx context.Context, client *http.Client, url string
 	if !validTag(c.tag) || c.size <= 0 || c.size > maxInstallerSize {
 		return nil, errors.New("некорректные метаданные установщика")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	attempt, cancel := context.WithCancel(ctx)
+	defer cancel()
+	request, err := http.NewRequestWithContext(attempt, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -79,18 +102,42 @@ func (c Candidate) download(ctx context.Context, client *http.Client, url string
 			_ = installer.Discard()
 		}
 	}()
-	file, err := os.OpenFile(installer.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	partial := installer.path + ".partial"
+	file, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, err
 	}
-	if err = c.verify(response.Body, file); err == nil {
+	idle := time.AfterFunc(downloadIdle, cancel)
+	err = c.verify(installerReader{Reader: response.Body, idle: idle}, file)
+	idle.Stop()
+	if attempt.Err() != nil && ctx.Err() == nil {
+		err = errDownloadStalled
+	}
+	if err == nil {
 		err = file.Sync()
 	}
 	if err = errors.Join(err, file.Close(), ctx.Err()); err != nil {
 		return nil, err
 	}
+	if err = os.Rename(partial, installer.path); err != nil {
+		return nil, err
+	}
 	verified = true
 	return installer, nil
+}
+
+// installerReader продлевает срок ожидания, пока сервер передаёт данные.
+type installerReader struct {
+	io.Reader
+	idle *time.Timer
+}
+
+func (r installerReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.idle.Reset(downloadIdle)
+	}
+	return n, err
 }
 
 // verify копирует не более опубликованного размера плюс один байт и сверяет SHA-256.
