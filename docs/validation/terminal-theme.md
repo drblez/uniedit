@@ -10,11 +10,11 @@
 [rbanffy/3270font](https://github.com/rbanffy/3270font/releases/tag/v3.0.1).
 Файл `native/ui/fonts/3270-Regular.ttf` не изменён. SHA-256 файла/архива и URL
 записаны в `SOURCE.json`, исходная BSD-3-Clause — в `LICENSE.txt`. Шрифт находится
-в Qt resource статического native архива; Q_INIT_RESOURCE удерживает object
+в Qt resource статического архива C++; Q_INIT_RESOURCE удерживает object
 при cgo link. Сеть и системная установка шрифтов при запуске не нужны.
 
 Qt проверяет собственный face через QRawFont: все А–Я/а–я и Ё/ё должны быть
-доступны без font fallback. Выбран Regular 12 pt с учётом DPI и полной hinting;
+доступны без шрифта fallback. Выбран Regular 12 pt с учётом DPI и полной hinting;
 латиница/кириллица имеют одну ширину. Для остальных письменностей сохраняется
 обычный Qt font fallback. Все видимые режимы используют этот же face.
 
@@ -22,7 +22,7 @@ Fusion, QPalette и прямоугольные Qt поля создают общ
 Тёмный фон `#000904`, обычный текст `#66ff66`; cyan `#78dce8`, синий, белый,
 жёлтый, красный и magenta различают подписи, значения, синтаксис и статусы.
 Scintilla использует блочный курсор, инверсное выделение, тёмные margins и
-приглушённую строку курсора. Никаких изменений root/history или повторного
+приглушённую строку курсора. Никаких изменений корня и истории или повторного
 Lex для одной смены палитры не требуется.
 
 Цвета текста **не ограничены семью цветами 3270**: StylePalette по-прежнему
@@ -31,7 +31,7 @@ Lex для одной смены палитры не требуется.
 предупреждение жёлтое, строки magenta, числовые значения жёлтые, теги cyan.
 Пользовательская тема/редактор настройки палитры этим изменением не добавляются.
 
-Удалены две дублирующие панели действий Open/Save/Find/Undo/Browse под главным
+Удалены две дублирующие панели действий открытие, сохранение, поиск, отмена и просмотр под главным
 меню и дополнительный декоративный заголовок. Действия/сочетания остались в
 общем меню; поле Command включается профилем ISPF Enhanced и остаётся рабочим
 полем, а не дополнительным меню. Qt file pickers наследуют оформление
@@ -39,9 +39,9 @@ Lex для одной смены палитры не требуется.
 
 ## Проверка реального окна
 
-`TestDesktop3270RussianTypeface` запускает реальный Go/Qt/worker маршрут
-для Full, Windowed и Browse. QRawFont подтверждает 66 русских букв и семью
-IBM 3270 без fallback, QFontMetrics — одинаковую ширину Latin/Cyrillic.
+`TestDesktop3270RussianTypeface` запускает сквозной сценарий Go и Qt с рабочим процессом
+для полного буфера, Windowed и Browse. QRawFont подтверждает 66 русских букв и семью
+IBM 3270 без запасного варианта, QFontMetrics — одинаковую ширину Latin/Cyrillic.
 После применения реальной semantic подсветки PNG захватывает **только своё
 окно**; SelectAll и оформление не меняют исходный файл. Три случая PASS,
 общая длительность предварительного прогона 4,58 с.
@@ -70,8 +70,8 @@ build/bin/terminal-qt.test -test.v -test.run '^TestDesktop3270RussianTypeface$'
   Close вызывал panic. Общий адаптер открытия теперь возвращает nil interface
   при отсутствии capability и сохраняет настоящий owner даже вместе с ошибкой.
   Адаптер используется редактированием, поиском и подсветкой. Детерминированный
-  `TestRemoteStoreCancelledOpenHasNoTypedNil` с реальным worker: PASS.
-- После Cancel readonly reader мог удерживать fence общего тома к началу
+  `TestRemoteStoreCancelledOpenHasNoTypedNil` с рабочим процессом: PASS.
+- После отмены readonly reader мог удерживать fence общего тома к началу
   shutdown. До State checkpoint/Close теперь выполняется существующий
   RecoverReadOnly с физическим Wait/inspection; здоровый фон не отменяется
   перед сохранением документов. Ошибки Wait/обследования остаются ошибками.
@@ -93,14 +93,14 @@ MD backend установленного clang-doc не содержит шабл
 
 ## Итоговая приёмка
 
-Полный quality gate **PASS**: 17 шагов, исходники не менялись во время
-проверок. Go test/vet/Staticcheck 0.8.2/race, Python, реальные workers,
-Qt-регрессия (247,128 с), upstream XPath и четыре fuzz цели прошли.
-Все 22 native набора в normal/ASan/UBSan: по 129 passed, 0 failed, 0 skipped.
+Все 17 шагов полной проверки прошли. Исходники не менялись во время
+проверок. тесты Go, `go vet` и Staticcheck 0.8.2/race, Python, рабочие процессы,
+Qt-регрессия (247,128 с), upstream XPath и четыре цели фаззинга прошли.
+Все 22 набора тестов C++ в normal/ASan/UBSan: по 129 успешных, 0 ошибок, 0 skipped.
 Leak sanitizer не заявляется (`detect_leaks=0`). T150 выполнена.
 
 Source SHA-256: `369322ace32379093c970253dad6a08dc20e26aa1c9f86d733d00c32587e19c6`.
-Linux package manifest SHA-256:
+Linux package SHA-256 манифеста:
 `d0f6626f15ad95927639bd6194349e255fcc194e3137cd718507c7c93ce35928`.
 Пакет содержит 443 файла; подпись NOT_CONFIGURED.
 
@@ -111,11 +111,11 @@ Linux package manifest SHA-256:
 бинарей: `build/reports/terminal-theme-performance.json`. Это повтор затронутых
 визуальных режимов; остальные исторические performance профили не переизмерялись.
 
-- 64 МиБ, 100 вводов, root/history и Full→Windowed→Full: PASS; p95
+- 64 МиБ, 100 вводов, корень и история и переход с полного буфера на частичный и обратно: PASS; p95
   **32,555 мс**, максимум **40,280 мс**. Sampled RSS дерева **524,5 МиБ**;
-  этот E0 профиль не является Browse-профилем с бюджетом 512 МиБ.
-- Browse, включая поиск в строке 100 МиБ с дальним hit: PASS.
-- Девять сочетаний Full/Windowed/Browse и slow/error/memory подсветки: PASS,
+  этот E0 профиль не является прогоном просмотра с бюджетом 512 МиБ.
+- Просмотр, включая поиск в строке 100 МиБ с дальним hit: PASS.
+- Девять сочетаний трёх режимов с задержкой, ошибкой или нехваткой памяти при подсветке: PASS,
   по 100 UI проб; наибольший GUI gap **98,948 мс**.
 
 | Browse | Первый экран, с | Полный поиск, с | Cancel, мс | UI p95, мс | RSS дерева, МиБ |
@@ -128,16 +128,16 @@ Linux package manifest SHA-256:
 Новый пакет находится в `build/packages/uniedit`; предыдущий сохранён как
 `build/packages/uniedit-before-3270`. Шесть запусков launcher/прямого ELF
 `--help`, `--version`, `--check-runtime` из отдельного каталога без SDK env:
-PASS, `package-standalone.json`. Все 443 файла manifest проверены перед
-native приёмкой. Linux GUI: пять сценариев PASS, **19,233 с**, 33 наблюдённых
-процесса, после выхода живых **0**, sampled RSS **145,38 МиБ**.
+PASS, `package-standalone.json`. Все 443 файла манифеста проверены перед
+нативной приёмкой. Linux GUI: пять сценариев PASS, **19,233 с**, 33 наблюдённых
+процесса, после выхода живых **0**, замеры RSS **145,38 МиБ**.
 `terminal-theme-native.json` отдельно подтверждает русский face/равную ширину
 и PNG трёх режимов на реальном дисплее.
 
-T151 выполнена. Физическая клавиатура, системный IME daemon и native
+T151 выполнена. Физическая клавиатура, системный IME и native
 Windows/macOS остаются NOT_RUN; SC-001 остаётся NOT_RUN по решению владельца.
 Текущий прогон не повторял seccomp/ptrace и crash-профили: их прежние результаты
-сохранены как исторические, а отмена/завершение повторены текущим quality gate.
+сохранены в архиве. В этом прогоне повторно проверены отмена и завершение работы.
 
 Старые отчёты до изменения оформления сохранены отдельно в
 `build/history/pre-3270/reports`; их числа не выдаются за новые измерения.
@@ -162,12 +162,12 @@ Windows/macOS остаются NOT_RUN; SC-001 остаётся NOT_RUN по р�
 
 - Сборка `python scripts/build.py --output build --mode release --jobs 4
   --emit-env powershell`: PASS, оба приложения собраны.
-- Native-наборы, все 27 файлов `native/tests/*_test.cpp`, `QT_QPA_PLATFORM=offscreen`:
-  200 passed, 0 failed, 1 skipped. Пропуск — `FilePanelTests::longPath`:
+- Наборы тестов C++, все 27 файлов `native/tests/*_test.cpp`, `QT_QPA_PLATFORM=offscreen`:
+  200 успешных, 0 ошибок, 1 skipped. Пропуск — `FilePanelTests::longPath`:
   в системе выключен `LongPathsEnabled`.
-- Native-наборы, все 27 файлов, `QT_QPA_PLATFORM=windows`: 200 passed, 0 failed,
-  1 skipped (`FilePanelTests::longPath`, та же причина). `terminal_theme` на этой
-  платформе: 4 passed; до переноса `setFont` тот же набор давал 2 failed и
+- Наборы тестов C++, все 27 файлов, `QT_QPA_PLATFORM=windows`: 200 успешных, 0 ошибок,
+  1 пропусков (`FilePanelTests::longPath`, та же причина). `terminal_theme` на этой
+  платформе: 4 успешных; до переноса `setFont` тот же набор давал 2 ошибок и
   57 виджетов со шрифтом Segoe UI.
 - Qt-интеграция `go test -a -tags integration ./integration/qt`, временные
   каталоги на томе D:: `QT_QPA_PLATFORM=offscreen` — 70 PASS, 0 FAIL, 8 SKIP;

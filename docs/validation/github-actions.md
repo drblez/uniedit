@@ -31,7 +31,7 @@ Windows-среда, поэтому проверки DACL/ADS/ReplaceFileW вып
    Core5Compat собирается с обязательными исправлениями. Создаётся отдельный
    Windows inventory; Linux inventory не заменяется.
 4. `scripts/build.py` собирает оба приложения и раскладывает Qt/MinGW DLL/plugins.
-5. `scripts/test-windows-ci.py` проверяет runtime без DLL SDK в PATH и IPC Hello
+5. `scripts/test-windows-ci.py` проверяет среду выполнения без DLL SDK в PATH и IPC Hello
    трёх ролей worker. Затем независимо выполняются `go test ./...`,
    `go test -race ./...` и `go vet ./...`. Тестовый кэш отключён через `-count=1`.
 6. Сохраняются бинарные файлы с лицензиями и фактическими отчётами тестов.
@@ -43,10 +43,10 @@ Go-тесты включают шесть Windows-сценариев сохра�
 `GIT_CEILING_DIRECTORIES`, чтобы пути staging не пропускались молча.
 После четырёх исправлений байты исходников и тестов сверены с проверенным
 результатом GNU patch на Linux; различались только резервные `.orig` файлы GNU patch.
-Запуск CI не объявляет выполненным полный quality gate `scripts/check.py`:
-отдельные Qt integration suites, fuzzing и sanitizer-профили остаются за его рамками.
+Полный набор проверок выполняется отдельно командой `scripts/check.py`. Он
+включает интеграционные тесты Qt, фаззинг и прогоны с санитайзерами.
 
-Внутри runner после подготовки SDK те же действия можно выполнить вручную:
+Внутри средства запуска после подготовки SDK те же действия можно выполнить вручную:
 
 ```powershell
 python scripts/setup-windows.py --output build/ci/windows --github-env
@@ -83,7 +83,7 @@ GitHub Actions аккаунта. Настройки оплаты и лимиты
 | --- | --- |
 | SDK и исправленный Core5Compat | PASS |
 | Сборка обоих `.exe` и deployment | PASS |
-| Runtime без DLL SDK в PATH; три worker Hello | PASS |
+| Runtime без DLL SDK в PATH; три сообщения `Hello` от рабочих процессов | PASS |
 | Обычные Go-тесты | 385 PASS, 2 FAIL, 2 SKIP |
 | Go-тесты с `-race` | 385 PASS, 2 FAIL, 2 SKIP |
 | `go vet ./...` | PASS |
@@ -125,14 +125,14 @@ WindowsSaveBackend; Qt и production-код не изменялись.
 Контрольный запуск не означает, что два исходных теста или весь CI уже исправлены.
 Подробный лог: `build/windows/github-save-probe.log`.
 
-## Исправление и installer/release
+## Исправление, установщик и выпуск
 
 [Windows CI 43157510942](https://github.com/drblez/uniedit/actions/runs/43157510942)
-для `5a8e1ca`: **PASS**, Go/race — 392 PASS, 0 FAIL, 2 SKIP каждый, runtime/vet — PASS.
+для `5a8e1ca`: **PASS**, обычные тесты Go и тесты с проверкой гонок — 392 PASS, 0 FAIL, 2 SKIP каждый, runtime/vet — PASS.
 Оба отказавших теста исправлены с сохранением исходного владельца; inherited и
-protected DACL, ADS, смена owner и ошибки до/после публикации проверены нативно.
+protected DACL, ADS, смена владельца и ошибки до/после публикации проверены нативно.
 
-Добавлена нативная проверка installer install/runtime/uninstall, тоже PASS.
+Добавлена нативная проверка установщика install/runtime/uninstall, тоже PASS.
 Артефакт `uniedit-windows-installer-<commit>` содержит setup exe, SHA-256,
 installer.json и release notes. Workflow `release.yml` использует successful
 run точного SHA тега, сверяет digest и публикует готовый draft.

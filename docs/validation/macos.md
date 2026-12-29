@@ -1,4 +1,4 @@
-# macOS: контракты и границы подтверждения
+# Проверки на macOS и их границы
 
 Сборка с установленным Qt описана в [инструкции macOS](../build-macos.md).
 На macOS 13.5.1 x86_64 с Qt 6.7.3 и Go 1.27.3 проверены сборка приложения,
@@ -14,14 +14,14 @@ APFS, системные меню/IME/clipboard: **NOT_RUN**. Отдельный
 
 28 Python contract tests прошли (`quality-python.log`): SDK/patch hashes,
 согласованный macx-clang kit, несовпадающие targets, безопасное окружение,
-оба бинаря/runtime/лицензии в manifest и отказ при коллизии файлов.
+оба бинаря/runtime/лицензии в манифесте и отказ при коллизии файлов.
 
 `cmd/uniedit/main.go` вызывает runtime.LockOSThread первой операцией main;
 жизнь QApplication остаётся на этом потоке. `native/ui/bridge.cpp` проверяет
 QThread и на Darwin pthread_main_np. Контракт ABI WrongThread проверяется
-native-наборами текущего хоста. Это не доказательство поведения AppKit на macOS.
+тестами C++ на текущем хосте. Это не доказательство поведения AppKit на macOS.
 
-Save/WAL/export модели проверяют сохранность подтверждённых данных при ошибках
+модели сохранения, WAL и экспорта проверяют сохранность подтверждённых данных при ошибках
 Write/Sync/Close, конфликте и неизвестном исходе. Unix capability/no-follow,
 приватные права, Unicode пути и no-clobber фактически проверяются на Btrfs.
 `resilience.json` явно отделяет APFS contract-only от actual Btrfs.
@@ -29,20 +29,20 @@ APFS durability/metadata и системные права этими теста�
 
 Проба CGO=0 cross-compile (`macos-cross.log`) выявила несовпадение uint16/uint32
 у stat.Mode; исправление приводит mode к общему uint32 перед сравнением прав.
-Darwin CollectMemory использует Mach/libproc/sysctl и требует CGO/native SDK.
+Darwin CollectMemory использует Mach/libproc/sysctl и требует CGO и SDK целевой платформы.
 Поэтому CGO=0 сборка всей platform не объявляется PASS. Отдельный
 `GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o build/cross/macos/source.test ./internal/source`
 успешно создаёт source.test (`macos-source-cross.log`). Это только Go codec/source
-граница, без исполнения Mach/AppKit/Qt и без готового native продукта.
+граница, без исполнения Mach/AppKit/Qt и без готового приложения для macOS.
 
 ## Bundle и интерфейс
 
 `packaging/macos/package.sh --build build --output build/packages/uniedit`
 вызывает общий упаковщик. На macOS он создаёт UniEdit.app с Info.plist,
 главным executable и helper в Contents/MacOS. macdeployqt включает frameworks
-и Qt plugins; дополнительный helper передаётся явно. Проверенный Core5Compat
+и плагины Qt; дополнительный helper передаётся явно. Проверенный Core5Compat
 копируется из SDK, его load commands переводятся в bundle paths, окончательные
-hash сохраняются в manifest. Абсолютные зависимости на build SDK отвергаются.
+контрольная сумма сохраняются в manifest. Абсолютные зависимости на build SDK отвергаются.
 
 Механизм deployment следует [Qt macOS Deployment](https://doc.qt.io/qt-6/macos-deployment.html).
 Подпись codesign/verify выполняется только с локально заданным

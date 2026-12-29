@@ -16,9 +16,9 @@ FR-007, FR-008, FR-012, FR-013, FR-019, FR-021.
   -count=1`: PASS во всех пакетах.
 - `go test ./internal/source -run '^$' -fuzz '^FuzzDecoderProjection$' -fuzztime 60s`:
   PASS, 664 375 запусков, 162 образца корпуса. Отказов декодера, кроме BOM, нет;
-  сумма raw-ширин равна длине входа; для UTF-8 проекция равна входу.
+  сумма ширин в исходных байтах равна длине входа; для UTF-8 проекция равна входу.
 
-## Integration с uniedit-worker
+## Интеграционные тесты с `uniedit-worker`
 
 `go test -tags integration ./integration -run '^(TestBinaryFiles|TestUTF16InvalidUnits|TestRecoveryBase|TestOpenedSource|TestSearchScope|TestGroupedSearch)' -count=1`,
 `UNIEDIT_TEST_WORKER=build\bin\uniedit-worker.exe`: PASS, 24,2 с.
@@ -35,12 +35,12 @@ FR-007, FR-008, FR-012, FR-013, FR-019, FR-021.
 | TestSearchScopeSearchesFilesWithInvalidBytes | Файл с недопустимыми байтами обрабатывается целиком, текст строк передаётся без изменений | PASS |
 | TestSearchScopeReadFailureKeepsConfirmedPrefixAndContinues, TestGroupedSearchReadFailureDiscardsOnlyDraftMetadata | Отказ чтения посреди файла сохраняет подтверждённый префикс | PASS |
 
-## Native
+## Тесты C++ и Qt
 
 Наборы на платформе windows, все PASS: byte_display 20, projection 11,
 big_file_view 8, results 9, edit_events 12, lex_equivalence 20, json_styles 4,
 xml_styles 4. Проверяются мнемоники NUL, ESC, DEL, C1, LS/PS и блоки `xHH`
-в Scintilla (вид Blob), Browse и панели результатов; границы и hit-test по
+в Scintilla (вид `Blob`), режиме просмотра и панели результатов; границы и hit-test по
 правилам Go; отклонение внутреннего перетаскивания недопустимых байтов;
 эквивалентность подсветки с эталонной Scintilla на `eda080`, `f09f`, `ff`,
 `efbfbe` и JSON-строке с тройкой UTF-16.

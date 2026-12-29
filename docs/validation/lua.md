@@ -9,43 +9,43 @@
   отдельная установка интерпретатора/демона не нужна.
 - `internal/scripting/builtin/json.lua` и `xml.lua` определяют прежние команды
   JSON/JSONL/XML, tree и XPath. Старые Go menu dispatchers удалены, ID и подписи
-  сохранены. Парсеры, formatters, XPath, XXE-защита и работа с root остаются API ядра.
+  сохранены. Парсеры, formatters, XPath, XXE-защита и работа с корнем остаются API ядра.
 - Base64/URL-safe алгоритм написан на Lua. Строки до 3 КиБ обрабатываются раздельно
   с общим immutable bytecode и отдельными VM; переносится только хвост/padding.
   Decode принимает канонические хвосты без '=' и проверяет остаточные биты.
 - Явный запуск внешнего `.lua` использует отдельную ISPF-панель и controlled
-  worker чтение с metadata fence. Lua read/write заменяют выделение, без него —
+  чтение в рабочем процессе с проверкой метаданных. Lua read/write заменяют выделение, без него —
   весь root. Запись готовит один PreparedEdit, Commit только после успешного Lua.
 - Нет запуска скриптов при открытии/старте/restore. Не подключены OS/network/file
-  библиотеки, native modules и неуправляемые coroutine. Выделения VM допускаются
+  библиотеки, нативные модули и неуправляемые сопрограммы. Выделения интерпретатора ограничиваются
   governor, CPU/time/memory ограничиваются. Ошибка сообщает номер строки без
   исходного пользовательского error()-текста в журнале.
 - Руководство `docs/scripting/lua.md`, примеры `examples/lua`, лицензия и описание
   локальных расширений попадают в поставку рядом с приложением.
 
-## Проверки до полного gate
+## Предварительные проверки
 
 - Unit: реальные yield/resume, syntax/runtime error, невозможность обойти memory
-  через host strings, infinite loop, Cancel, медленный host I/O, sandbox/noquotas,
+  через host strings, infinite loop, Cancel, медленный ввод-вывод в приложении, sandbox/noquotas,
   маршрутизация всех прежних structured ID — PASS.
 - Lua Base64 против stdlib oracle/RFC 4648: пустой ввод, ASCII, русский, NUL,
-  invalid UTF-8 bytes, CR/LF/CRLF, standard/URL-safe, канонические неполные группы,
+  invalid UTF-8 байт, CR/LF/CRLF, standard/URL-safe, канонические неполные группы,
   invalid padding/алфавит/хвост, все границы 1..9 байт и writer failure — PASS.
-- Editor: Full range/selection, UTF-8/UTF-16LE/UTF-16BE/CP1251, одна группа Undo/Redo,
+- Editor: Full range/selection, UTF-8/UTF-16LE/UTF-16BE/CP1251, одна группа отмена и повтор,
   ошибка после частичного write, отмена, ReadOnly, ошибка кодировки и запланированная
-  структура после ошибки Lua — PASS; без autosave/частичного root commit.
-- Последний targeted race: scripting 12,925 с, app 3,093 с — PASS. Включены
+  структура после ошибки Lua — PASS; без автоматического сохранения и частичной фиксации корня.
+- Последний целевая проверка гонок: scripting 12,925 с, app 3,093 с — PASS. Включены
   параллельные независимые VM с общим immutable bytecode.
-- Qt headless: три Lua сценария — PASS (11,201 с): selection/whole, Undo/Redo,
+- Qt headless: три Lua сценария — PASS (11,201 с): selection/whole, отмена и повтор,
   внешний UTF-8 BOM script через настоящую панель, Windowed whole root.
-- Wayland/GTK3 на текущем Linux-хосте: Lua/Base64, JSON Full/Windowed,
+- Wayland/GTK3 на текущем Linux-хосте: Lua/Base64, JSON полный и частичный буферы,
   XML Full UTF-16/Windowed UTF-8 и XPath — PASS (27,945 с).
 - Native Lua menu/picker: 4 PASS в headless и Wayland, включая Enter, неверный
   extension, F12 и контекстную справку. Python — 41 PASS.
 - `go test ./...`, vet и Staticcheck — PASS; upstream runtime/stringlib — PASS.
 - Probe поставки: Lua license, patch notes, guide и examples — PASS.
 
-## Подтверждённые исправления embedding
+## Исправления интеграции Lua
 
 Первоначальный CallContext вокруг каждого resume вызывал panic учёта памяти:
 frames создавались до yield, а освобождались уже в другом контексте. Теперь весь
@@ -58,13 +58,14 @@ Race выявил ReleaseBytes после terminal reply у coroutine; осво�
 условие пустого builder. Все изменения и исходные hashes перечислены в
 `third_party/golua/UNIEDIT-PATCH.md`; исходники остальных файлов не менялись.
 
-## Итоговый Linux quality gate
+## Итоговая проверка на Linux
 
-Коммит `c80ab790b882f3ec4d9f87c4ccd6ee33c863d6a1`, полный application build
-версии 0.1.0-preview.4 — PASS. Повторный quality gate использовал эту сборку
-(`--skip-build`); после сборки изменено только ожидание состава меню в тесте.
+Полная сборка версии `0.1.0-preview.4` прошла на коммите
+`c80ab790b882f3ec4d9f87c4ccd6ee33c863d6a1`. Повторная проверка использовала эту
+сборку с `--skip-build`. Между сборкой и повтором изменилось только ожидание
+состава меню в тесте.
 `build/reports/quality.json`: **PASS**, все 16 шагов, исходники во время проверок
-не менялись. Go test/race/vet/Staticcheck, Python (41), integration, полный Qt,
+не менялись. тесты Go, проверка гонок, `go vet` и Staticcheck, Python (41), integration, полный Qt,
 upstream XPath и четыре fuzz harness — PASS. Полный Qt: 394,231 с.
 Native none/address/undefined: каждый из трёх прогонов — **33 набора, 284 PASS,
 0 FAIL, 0 SKIP**. Wayland-проверки перечислены выше.
@@ -77,14 +78,14 @@ SHA-256 `build/bin/uniedit`:
 [Run 43360483769](https://github.com/drblez/uniedit/actions/runs/43360483769)
 на том же коммите — **SUCCESS**. `windows-ci.json`: runtime, go-test, go-race,
 go-vet и qt-typing — PASS. В Qt JSON-логе фактически присутствуют три
-`TestLuaNative*` с PASS, JSON Full/Windowed и XML/tree/XPath-сценарии.
-Вложенные gates: native Lua menu/picker — 4 PASS; settings audit — 47 PASS;
-шесть origin-профилей Windows11/Fusion × 100/125/150% — PASS.
+`TestLuaNative*` с PASS, JSON полный и частичный буферы и XML/tree/XPath-сценарии.
+Отдельные проверки: тесты меню Lua и выбора файла на C++ — 4 PASS; проверка настроек — 47 PASS;
+шесть профилей исходного окружения Windows11/Fusion × 100/125/150% — PASS.
 
 `installer.json`: version 0.1.0-preview.4, status/install_uninstall/installed_input —
 PASS, commit `c80ab790b882f3ec4d9f87c4ccd6ee33c863d6a1`. Проверены установленный
-runtime, 100 Unicode и 100 русских символов через SendInput, clipboard,
-Backspace, Undo, Save и Exit. Физическая клавиатура и OS IME — NOT_RUN.
+среда выполнения, 100 Unicode и 100 русских символов через SendInput, буфер обмена,
+Backspace, отмену, сохранение и выход. Физическая клавиатура и OS IME — NOT_RUN.
 
 Скачанный из этого CI installer: `UniEdit-0.1.0-preview.4-windows-amd64-setup.exe`,
 22 711 248 байт; SHA-256 совпадает с installer.json и checksum-файлом:
@@ -95,8 +96,8 @@ Backspace, Undo, Save и Exit. Физическая клавиатура и OS I
 Тег `v0.1.0-preview.4` указывает на проверенный выше code commit и отправлен
 в origin и github. [Release workflow 43362787812](https://github.com/drblez/uniedit/actions/runs/43362787812)
 — **SUCCESS**. [Предварительный выпуск](https://github.com/drblez/uniedit/releases/tag/v0.1.0-preview.4)
-опубликован (не draft), содержит installer и `.sha256`; GitHub asset digest
-установщика совпадает с локальным и CI SHA-256. Повторной сборки перед публикацией
-не было: загружен installer успешного CI точного коммита тега.
+содержит установщик и файл `.sha256`. SHA-256 установщика на GitHub совпал с
+локальной контрольной суммой и отчётом CI. Опубликован установщик из успешной
+сборки точного коммита тега.
 
-Физическая Windows 11 владельца и нативная macOS не проверены этим изменением.
+Физическая Windows 11 владельца и нативный запуск на macOS не проверены этим изменением.

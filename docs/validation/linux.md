@@ -6,28 +6,29 @@
 
 Конституция 3.1.0, FR-060/SC-010. Хост: Omarchy/Arch, Linux
 7.2.15-1-omarchy x86_64, glibc 2.44, GCC 16.2.1, Go 1.27.3,
-Qt 6.12.0 с проверенным Core5Compat patch, Python 3.14.8,
+Qt 6.12.0 с проверенным исправление Core5Compat, Python 3.14.8,
 четыре логических CPU, около 8 ГБ ОЗУ, локальная Btrfs.
 Другой дистрибутив, второй display backend или матрица архитектур не требуются.
 
 `quality.json`, `package.json`, `package-standalone.json`, `linux-native.json`,
 `resilience.json` и `offline-security.json`: **PASS**. T142 выполнена на этом хосте.
-В ordinary/ASan/UBSan по 22 native набора: 129 passed, 0 failed, 0 skipped.
+В обычная сборка, ASan и UBSan по 22 набора тестов C++: 129 успешных, 0 ошибок, 0 skipped.
 
 ## Проверяемая граница
 
-Общий gate проверяет Go test/vet/Staticcheck/race, реальные процессы worker,
-Qt integration, четыре fuzz цели и все 22 собственных native набора в normal,
-ASan и UBSan. Leak sanitizer не заявляется: `detect_leaks=0`.
-Отдельный `resilience.json` подтверждает Btrfs Save/export/no-clobber,
+Полная проверка включает тесты Go, `go vet`, Staticcheck, проверку гонок, запуск
+рабочих процессов, интеграционные тесты Qt и четыре цели фаззинга. Все 22 набора
+тестов C++ запускаются в обычной сборке, с ASan и с UBSan. Проверка утечек памяти
+отключена через `detect_leaks=0`.
+Отдельный `resilience.json` подтверждает сохранение и экспорт без перезаписи на Btrfs,
 short write/ENOSPC/Sync/Close, WAL/recovery, IOStalled/Wait и неизвестные схемы.
-`performance.json` хранит реальные UI/RSS пробы, fixture hashes, тёплый cache
-и исходы больших Browse/search/filters/index/color/Full/Windowed сценариев.
+`performance.json` хранит реальные UI/RSS пробы, контрольные суммы контрольных файлов, тёплый cache
+и результаты просмотра, поиска, фильтрации, индексирования, подсветки и смены буферов на больших файлах сценариев.
 
-Пакет включает `bin/uniedit`, `bin/uniedit-worker`, `qt/lib`, Qt plugins,
+Пакет включает `bin/uniedit`, `bin/uniedit-worker`, `qt/lib`, плагины Qt,
 `qt.conf`, launcher, лицензии и `package-manifest.json`. Оба ELF имеют
-относительный **DT_RPATH `$ORIGIN/../qt/lib`**. Worker использует минимальное
-окружение; bundled runtime доступен и после исключения LD_LIBRARY_PATH.
+относительный **DT_RPATH `$ORIGIN/../qt/lib`**. Рабочий процесс использует минимальное
+окружение; bundled среда выполнения доступен и после исключения LD_LIBRARY_PATH.
 Пакет применим к совместимому с этим хостом glibc/display стеку, он не объявляется
 универсальным бинарником для всех Linux. Подпись — только настроенным ключом.
 
@@ -36,23 +37,23 @@ short write/ENOSPC/Sync/Close, WAL/recovery, IOStalled/Wait и неизвест�
 python3 scripts/scenarios/linux.py --build build --package build/packages/uniedit --binary build/bin/acceptance-qt.test
 ```
 
-Сценарий проверяет все hashes manifest, запуск packaged CLI `--help/--version`,
+Сценарий проверяет все hashes манифест, запуск командная строка установленного приложения `--help/--version`,
 Qt `--check-runtime` из отдельного рабочего каталога и собственного XDG-профиля,
 а затем пять GUI-сценариев в доступном оконном окружении:
 
-- Открытие/редактирование, clipboard, Undo/Redo, полный Save дважды.
+- Открытие/редактирование, буфер обмена, отмена и повтор, сохранение всего документа дважды.
 - CLI/drop/выбор локальных файлов и сохранение вкладок при ошибке файла.
-- Close Cancel/Discard/Save без потери dirty данных.
-- Qt IME commit и защита WAL во время открытого modal dialog.
-- Завершение во время производной стилизации и точное dirty recovery.
+- отмена закрытия, сброс правок и сохранение с сохранением несохранённых правок.
+- Qt подтверждённый ввод IME и защита WAL во время открытого modal dialog.
+- Завершение во время производной стилизации и точное восстановление несохранённых правок.
 
-Наблюдаются PID/start ticks GUI и workers, sampled RSS всего дерева и
+Наблюдаются PID/start ticks GUI и рабочие процессы, замеры RSS всего дерева и
 физическое завершение всех наблюдённых owners; после выхода не должно остаться
 живых процессов с файловыми ресурсами. Группа чужих процессов не завершается.
 
 Реальный display с Qt input/clipboard/drop/QInputMethodEvent подтверждает общий
-GUI маршрут. **Физическая клавиатура и системный IME daemon: NOT_RUN**.
-Это не аппаратная приёмка и не native запуск другой ОС. Default sandbox не
+GUI маршрут. **Физическая клавиатура и системный IME: NOT_RUN**.
+Это не аппаратная приёмка и не нативный запуск на другой ОС. Среда с ограничениями по умолчанию не
 разрешал доступ к display; для собственного тестового окна требуется доступ
 к оконному сокету. Неподтверждённый запуск не считается PASS.
 
@@ -73,35 +74,36 @@ JSONL diagnostics. Права private state Unix 0700/0600 и no-follow пров
 Modal Qt IME→WAL на реальном display: **1,547903 с**.
 `package-help/version/check-runtime` также прошли в этом оконном окружении.
 
-Все 441 файла manifest перечитаны с проверкой SHA-256. Отдельный
+Все 441 файла манифеста перечитаны с проверкой SHA-256. Отдельный
 `package-standalone.json` подтверждает launcher и прямой ELF без SDK env
 (шесть запусков), `package-*-ldd.txt` — разрешённые зависимости. Пакет
 не зависит от Qt/CGO переменных build/env.sh; системные glibc/display драйверы
 остаются зависимостью хоста. Подпись **NOT_CONFIGURED**.
 
-Финальные crash-профили восстановили малый fixture за 0,404671/0,396242 с
+Финальные crash-профили восстановили небольшой контрольный файл за 0,404671/0,396242 с
 с точным текстом и Undo. Финальная offline trace: ноль внешних сетевых
-обращений и ноль XXE sentinel open; Qt/worker open/search/JSON/XML/recovery
+обращений и ноль XXE sentinel open; открытие, поиск, JSON, XML и восстановление в Qt с рабочими процессами
 выполнены под запретом IPv4/IPv6. Эти измерения не превращают физическую
-клавиатуру и системный IME daemon из NOT_RUN в PASS.
+клавиатуру и системный IME из NOT_RUN в PASS.
 
 ## Повтор после оформления 3270
 
-Текущий quality gate **PASS**, 17 шагов; normal/ASan/UBSan — по 22 набора,
-129 passed, 0 failed/skipped. Новый пакет по прежнему пути
-`build/packages/uniedit`: **443** файла, manifest SHA-256
+Все 17 шагов полной проверки прошли. В обычной сборке, с ASan и с UBSan прошли
+по 22 набора, в каждом прогоне 129 успешных тестов, 0 ошибок и пропусков.
+Новый пакет по прежнему пути
+`build/packages/uniedit`: **443** файла, SHA-256 манифеста
 `d0f6626f15ad95927639bd6194349e255fcc194e3137cd718507c7c93ce35928`.
-Шесть standalone запусков без SDK env и native проверка всех hashes: PASS.
+Шесть standalone запусков без SDK env и проверка всех контрольных сумм на целевой платформе: PASS.
 
 Повтор пяти GUI сценариев: **19,233 с**, **33** наблюдённых процесса,
-**0** живых после выхода, sampled RSS **145,38 МиБ**.
-Три font/glyph/моноширинность проверки Full/Windowed/Browse на реальном дисплее:
+**0** живых после выхода, замеры RSS **145,38 МиБ**.
+Три font/glyph/моноширинность проверки полного и частичного буферов и режима просмотра на реальном дисплее:
 **PASS**, **4,824 с**; PNG только собственных синтетических окон находятся в
-`build/reports/3270-native`. Новые измерения Browse/UI/отказов цвета —
+`build/reports/3270-native`. Новые измерения просмотра, интерфейса и отключения подсветки при сбоях —
 `build/reports/terminal-theme-performance.json` и отдельный каталог
 `build/theme-validation/reports`. Обычная регрессия и 10+10 повторов отмены
 проверили исправления typed nil StoreFile и финального readonly fence.
 
 Полный повтор crash/offline профилей не выполнялся. Их базовые результаты
-остаются в историческом каталоге. Физическая клавиатура, системный IME daemon,
+остаются в историческом каталоге. Физическая клавиатура, системный IME,
 другие ОС и подпись сохраняют прежние явно указанные ограничения.

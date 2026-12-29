@@ -1,14 +1,16 @@
 # Локальная поправка XPath 1.0
 
-Основа: github.com/antchfx/xpath v1.3.9, commit
-b3db067dea99596bc51ca5daf4751ba2e67c44d0, модульный SHA-256
-h1:muXJSod6jRzhsiUjvduNSxsRSptFZ2GOJ1oMD1QkPSA=.
-Лицензия MIT сохранена в LICENSE. Исходники взяты из проверенного Go module cache.
+Исходный проект — [antchfx/xpath](https://github.com/antchfx/xpath), версия
+`v1.3.9`, коммит `b3db067dea99596bc51ca5daf4751ba2e67c44d0`.
+Контрольная сумма модуля — `h1:muXJSod6jRzhsiUjvduNSxsRSptFZ2GOJ1oMD1QkPSA=`.
+Лицензия MIT сохранена в `LICENSE`. Исходники взяты из проверенного кэша модулей Go.
 
-Единственное изменение в build.go / axisPredicate: при реализации NamespaceURL
-сопоставляются expanded names. Для p:* LocalName может быть пустым wildcard,
-для unprefixed QName пространство имён XPath 1.0 пустое. Исходные prefix и name()
-не меняются. Доступные функции по-прежнему ограничиваются allowlist UniEdit.
+Изменение в `build.go`, функция `axisPredicate`: если узел реализует
+`NamespaceURL`, сравниваются развёрнутые имена. В выражении `p:*` пустое
+`LocalName` означает любое локальное имя. Для квалифицированного имени без
+префикса пространство имён XPath 1.0 пустое. Исходные префиксы и результат
+`name()` сохраняются. UniEdit разрешает только функции из своего списка.
 
-Проверки: internal/structured/TestXPathExpandedNamesAreExact, upstream module tests.
-Go require закрепляет v1.3.9; replace указывает на эти проверяемые исходники.
+Проверка — `TestXPathExpandedNamesAreExact` в `internal/structured` и тесты
+исходного модуля. Версию `v1.3.9` закрепляет директива `require` в `go.mod`,
+а `replace` указывает на эти исходники.

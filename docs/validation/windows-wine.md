@@ -38,7 +38,7 @@ Linux inventory `third_party/qt-build.json` сохранён.
 
 Для Qt выбран именно GCC 15.1: документация и установленный `qconfig.pri`
 указывают эту версию. `Updates.xml` того же Qt-архива по-прежнему содержит
-зависимость от MinGW 13.1; поэтому одной записи installer metadata недостаточно.
+зависимость от MinGW 13.1; поэтому одной записи установщика metadata недостаточно.
 Скрипт сборки сохраняет прежнюю проверку 13.1 для старых inventory и требует
 точного совпадения версии для нового SDK.
 
@@ -63,7 +63,7 @@ python3 scripts/wine.py build/windows/product/bin/uniedit.exe --check-runtime
 
 Launcher задаёт Windows PATH, пути CGO/pkgconf, UTF-8 для Python и отдельный
 inventory через `UNIEDIT_QT_SDK`. Он также выбирает Windows GOOS/GOARCH и Qt
-platform, исключая унаследованные пути Linux Qt plugins и `.so`.
+platform, исключая унаследованные пути Linux плагины Qt и `.so`.
 Он не требует загрузки Linux `build/env.sh`.
 Песочница агента блокирует локальный сокет wineserver; при работе из агента
 команда запускается с разрешённым выходом из песочницы. В обычном терминале
@@ -87,13 +87,13 @@ Core5Compat заменён именно проверенной исправле�
 
 Проверка загрузки с PATH, содержащим только каталог результата и Windows
 system directories: **PASS**. `uniedit.exe --check-runtime` завершился с кодом 0.
-Worker отдельно запущен с `--role Bulk`, `--role Viewport`, `--role State`:
+Рабочий процесс запущен отдельно с `--role Bulk`, `--role Viewport`, `--role State`:
 каждый выдал IPC `Hello` с ожидаемой ролью и штатно завершился по EOF с кодом 0.
 Протокол и результаты записаны в `build/windows/runtime-smoke.json`;
 сводный inventory установки — `build/windows/installation.json`.
 Это проверка загрузки и старта, без полного сценария редактирования/сохранения.
 
-Свежие Windows test binaries собраны из текущего checkout и запущены в Wine:
+Свежие Windows тестовые программы собраны из текущего checkout и запущены в Wine:
 
 | Пакет | Верхнеуровневые проверки |
 | --- | --- |
@@ -109,9 +109,9 @@ production-защита и тесты не ослаблялись. В после
 [нативном Windows CI](github-actions.md) четыре из этих шести сценариев прошли,
 два теста сохранения отказали с ErrSaveAsRequired.
 
-В подготовке исходников исправлены явное UTF-8 чтение/запись manifest/lock и
-единый порядок компонентов имён для source hash. Последний проверен отдельным
-тестом на Linux и Windows/Wine; существующие Linux source hashes сохраняются.
+В подготовке исходников исправлены явное UTF-8 чтение/запись манифеста/lock и
+единый порядок компонентов имён для источника hash. Последний проверен отдельным
+тестом на Linux и Windows/Wine; существующие Linux source контрольные суммы сохраняются.
 Python-контракты сборки/упаковки: 31 PASS на Linux.
 
 Полная Windows-приёмка, системный IME и Windows desktop: **NOT_RUN**.
