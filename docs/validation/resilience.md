@@ -2,7 +2,7 @@
 
 Проверки с резервной копией и журналом операции сохранения в этом отчёте
 относятся к адаптеру, который предшествовал прямой записи в `42d584a`.
-[Текущее сохранение](../file-operations.md).
+[Текущее сохранение](../storage/windows-save.md).
 
 `build/reports/resilience.json`: PASS на текущей локальной Btrfs.
 
@@ -49,3 +49,61 @@ SC-008 ограничивает возраст защищённой копии �
 Btrfs publication/права/Unicode paths проверены фактически. Различия NTFS,
 ext4 и APFS представлены общими fault/исход-моделями и проверкой контрактов;
 отдельные файловые системы не монтировались.
+
+## Проверки хранилища
+
+### Формат сеанса
+
+[Описание](../storage/session-v1.md).
+
+```sh
+. build/env.sh
+go test ./internal/session -run '^Test(Session|Manifest)' -count=1
+go test -tags integration ./integration -run '^Test(SessionManifest|SessionRoot)' -count=1
+```
+
+Тесты проверяют чтение больших сеансов, UTF-8 на границе частей, незнакомые версии,
+ошибки отдельных документов, отказ по ресурсам, изменение настроек и повторное
+чтение результата. Интеграционные тесты проверяют реальные файлы и позиции Unicode.
+
+### Журнал предварительной записи
+
+[Описание](../storage/wal-v1.md).
+
+```sh
+. build/env.sh
+go test ./internal/session -run '^Test(WAL|Journal)' -count=1
+go test -tags integration ./integration -run '^Test(RecoverRootHistory|Generations)' -count=1
+```
+
+Тесты проверяют обрыв и повреждение кадров, отказ записи, несогласованные ссылки
+на историю и восстановление только подтверждённого префикса.
+
+### Прежний журнал сохранения
+
+[Описание](../storage/save-journal-v1.md).
+
+```sh
+. build/env.sh
+go test ./internal/session -run '^TestSaveJournal' -count=1
+```
+
+Тесты проверяют путь UTF-8 больше 2 МиБ, обрыв последней записи, повреждение
+середины, неизвестную версию, смену привязки и запрет повторного дописывания
+после ошибки. Результаты прежней интеграции на Btrfs и границы платформенных
+проверок приведены в [историческом отчёте](us1.md).
+
+### Уплотнение хранилища страниц
+
+[Описание](../storage/compaction.md).
+
+```sh
+. build/env.sh
+go test -race ./internal/document -run '^Test(RecoveryPageStore|PinnedPages)' -count=1
+go test -race -tags integration ./integration -run '^Test(Compaction|Generations)' -count=1
+```
+
+Интеграционные тесты `TestCompaction…` и `TestGenerations…` проверяют сохранение
+адресов и истории, исключение недостижимых страниц, отказ при повреждении данных
+и запрет удаления старого поколения, пока оно используется. Полный цикл
+подготовки и переключения поколения вызывается в интеграционных тестах.

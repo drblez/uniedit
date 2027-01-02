@@ -56,15 +56,4 @@ CRC32C (`uint32`) и четыре нулевых байта. CRC32C охваты
 обработчика не ведут к перезаписи журнала или удалению файлов. `Replay` читает
 исходные данные без изменения журнала и пользовательского файла.
 
-## Проверка
-
-```sh
-. build/env.sh
-go test ./internal/session -run '^Test(WAL|Journal)' -count=1
-go test -tags integration ./integration -run '^Test(RecoverRootHistory|Generations)' -count=1
-```
-
-Тесты проверяют обрыв и повреждение кадров, отказ записи, несогласованные ссылки
-на историю и восстановление только подтверждённого префикса.
-[Формат сеанса](session-v1.md), [уплотнение хранилища](compaction.md),
-[отчёт об интеграции](../validation/us1.md).
+[Формат сеанса](session-v1.md), [уплотнение хранилища](compaction.md).

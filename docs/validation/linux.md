@@ -62,7 +62,7 @@ IPv4/IPv6, оставляя AF_UNIX; ptrace наблюдает только со
 XXE не открывает sentinel, пользовательские строки/пути не попадают в product
 JSONL diagnostics. Права private state Unix 0700/0600 и no-follow проверены
 фактически. Подробности: [offline](offline-security.md), [отказы](resilience.md),
-[эксплуатация и откат](../operations.md).
+[запуск и восстановление](../operations.md) и [порядок отката](../development.md#очистка-и-откат).
 
 ## Фактический нативный прогон
 
