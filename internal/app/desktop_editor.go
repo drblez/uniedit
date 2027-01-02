@@ -942,7 +942,7 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 		return DesktopEvent{Kind: "OpenEncoding", Format: formats[choice-1]}, nil
 	}
 	if job.action == qt.NewAction {
-		return o.newDocument(ctx)
+		return o.newDocument(ctx, false)
 	}
 	if job.action == qt.CloseAction {
 		return o.closeAll(ctx)
@@ -1088,7 +1088,11 @@ func (o *desktopOwner) action(ctx context.Context, job desktopJob) (event Deskto
 		return DesktopEvent{Kind: "Action", DocumentID: r.source.Document.Snapshot().ID}, err
 	}
 	if job.action == qt.CloseTabAction {
-		return o.closeDocument(ctx, job)
+		event, err := o.closeDocument(ctx, job)
+		if err == nil && event.Kind == "Closed" && r.source.Source.ID != 0 && len(o.records) == 0 {
+			_, err = o.newDocument(ctx, true)
+		}
+		return event, err
 	}
 	if r.filter != nil && r.editor == nil && job.action == qt.PrepareEditAction {
 		return o.filterPrepareEdit(ctx, r, job)
@@ -1357,7 +1361,7 @@ func (o *desktopOwner) copySelection(ctx context.Context, r *desktopRecord) (fai
 }
 
 // newDocument готовит пустую защищённую модель, а не временный файл пользователя.
-func (o *desktopOwner) newDocument(ctx context.Context) (DesktopEvent, error) {
+func (o *desktopOwner) newDocument(ctx context.Context, automatic bool) (DesktopEvent, error) {
 	lease, err := o.reserve(ctx, true)
 	if err != nil {
 		return DesktopEvent{}, err
@@ -1384,10 +1388,14 @@ func (o *desktopOwner) newDocument(ctx context.Context) (DesktopEvent, error) {
 	if err = o.prepareRecord(ctx, r); err != nil {
 		return DesktopEvent{}, err
 	}
+	state := doc.Snapshot()
+	if automatic {
+		r.blankRevision = state.Revision
+	}
 	if _, err = o.client.Call(ctx, o.request(r, qt.ShowViewCommand), nil); err != nil {
 		return DesktopEvent{}, err
 	}
-	return DesktopEvent{Kind: "Opened", DocumentID: document.DocumentID(id), Mode: doc.Snapshot().Mode}, nil
+	return DesktopEvent{Kind: "Opened", DocumentID: state.ID, Mode: state.Mode}, nil
 }
 
 // pageLocal находит локальный UTF-8 offset логической границы без полного индекса.

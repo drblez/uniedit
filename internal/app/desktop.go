@@ -145,6 +145,7 @@ type desktopResult struct {
 	job     desktopJob
 	event   DesktopEvent
 	failure error
+	tabs    int
 }
 
 // desktopRecord связывает одну Go-модель с текущей native проекцией и pending I/O.
@@ -194,9 +195,11 @@ type desktopRecord struct {
 	saveTarget string
 	saveAs     bool
 	discard    bool
-	source     *OpenedSource
-	handle     qt.Handle
-	generation uint64
+	// blankRevision отличает автоматически открытую пустую вкладку от пользовательского черновика.
+	blankRevision document.Revision
+	source        *OpenedSource
+	handle        qt.Handle
+	generation    uint64
 	// revision/root описывают показанную native проекцию, даже если модель уже продвинулась.
 	revision uint64
 	root     document.RootID
@@ -657,7 +660,8 @@ drainPrompts:
 		}
 	}
 	for _, record := range records {
-		id := record.source.Document.Snapshot().ID
+		state := record.source.Document.Snapshot()
+		id := state.ID
 		if record.filterPending != nil {
 			releaseFilterMoves(record.filterPending.old.moves)
 		}
@@ -671,7 +675,10 @@ drainPrompts:
 		if record.editor != nil {
 			failure = errors.Join(failure, stageError("WAL", record.editor.Log.Sync(ctx)))
 		}
-		failure = errors.Join(failure, stageError("checkpoint документа", o.checkpointRecord(ctx, record, false)))
+		// Не восстанавливаем нетронутую автосозданную вкладку после штатного выхода.
+		closeBlank := record.blankRevision != 0 && state.Revision == record.blankRevision && state.SourceID == 0 &&
+			record.heldSave == nil && record.pendingSave.ID == 0 && failure == nil
+		failure = errors.Join(failure, stageError("checkpoint документа", o.checkpointRecord(ctx, record, closeBlank)))
 		failure = errors.Join(failure, stageError("Follow Close", errors.Join(o.stopIndex(ctx, record), o.stopFollow(ctx, record))))
 		if record.filter != nil {
 			_, e := o.client.Call(ctx, o.request(record.filter.original, qt.DisposeViewCommand), nil)
@@ -912,6 +919,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 						})
 					}
 					result.failure = err
+					result.tabs = len(owner.records)
 					var nativeTimeout *qt.CallTimeoutError
 					if errors.As(err, &nativeTimeout) {
 						result.event.NativeTimeoutCommand = nativeTimeout.Command
@@ -966,7 +974,7 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 	var edits []desktopJob
 	var token uint64
 	notice := ""
-	var failedCount, openedCount uint64
+	var failedCount uint64
 	lastFailure := ""
 	openDialog, enableOpen := false, true
 	var explicitFormat *document.Format
@@ -1178,20 +1186,14 @@ func RunDesktop(ctx context.Context, native *qt.Application, options DesktopOpti
 					format := result.event.Format
 					explicitFormat = &format
 					openDialog = true
-				case "Opened":
-					openedCount++
 				case "Exit":
 					closing = true
 					cancel()
-				case "Closed":
-					if openedCount > 0 {
-						openedCount--
-					}
 				}
 			}
 			notice = "Готово"
 			if failedCount != 0 {
-				notice = fmt.Sprintf("Вкладок: %d. Ошибок: %d. %s", openedCount, failedCount, lastFailure)
+				notice = fmt.Sprintf("Вкладок: %d. Ошибок: %d. %s", result.tabs, failedCount, lastFailure)
 			} else if updateNotice != "" {
 				notice = updateNotice
 			}

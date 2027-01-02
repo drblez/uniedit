@@ -149,6 +149,46 @@ func TestDesktopClosedTabStaysClosed(t *testing.T) {
 	}
 }
 
+// TestDesktopClosingLastFileOpensEditableBlank проверяет вкладку после закрытия и восстановление её правок.
+func TestDesktopClosingLastFileOpensEditableBlank(t *testing.T) {
+	base := localDesktopDir(t)
+	options := app.DesktopOptions{BasePath: base, StatePath: filepath.Join(base, "state")}
+	for _, name := range []string{"first.txt", "second.txt"} {
+		path := filepath.Join(base, name)
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		options.Startup.Paths = append(options.Startup.Paths, path)
+	}
+	h := sessionDesktop(t, options)
+	first, second := h.wait("Opened"), h.wait("Opened")
+	for _, opened := range []app.DesktopEvent{first, second} {
+		if !closeTab(0) {
+			t.Fatal("крестик вкладки недоступен")
+		}
+		if closed := h.wait("Closed"); closed.DocumentID != opened.DocumentID {
+			t.Fatal(closed)
+		}
+		if opened.DocumentID == first.DocumentID {
+			h.clipboard("second.txt")
+		}
+	}
+	if !commitIME(h.handle(), "Новый текст") {
+		t.Fatal("пустая вкладка недоступна для ввода")
+	}
+	if edited := h.wait("Edited"); edited.DocumentID == first.DocumentID || edited.DocumentID == second.DocumentID {
+		t.Fatal(edited)
+	}
+	h.clipboard("Новый текст")
+	h.stop()
+	options.Startup.Paths = nil
+	h, restored := sessionStart(t, options)
+	if restored.Kind != "Restored" || restored.Bytes != 1 {
+		t.Fatal(restored)
+	}
+	h.clipboard("Новый текст")
+}
+
 // TestDesktopPanelVisibilityPersists проверяет F2 и панель строковых команд:
 // runtime переключатели должны переживать выход, а не сбрасываться к имени профиля.
 func TestDesktopPanelVisibilityPersists(t *testing.T) {
